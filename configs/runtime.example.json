@@ -1,0 +1,9 @@
+{
+  "model_path": "/absolute/path/to/Qwen3-8B-snapshot",
+  "revision": "REPLACE_WITH_MODEL_COMMIT",
+  "data_dir": "data",
+  "output_dir": "runs",
+  "gpu": "0",
+  "gpu_memory_utilization": 0.85,
+  "ram_kv_gib": 2
+}

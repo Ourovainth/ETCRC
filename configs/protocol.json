@@ -1,0 +1,93 @@
+{
+  "model": "Qwen/Qwen3-8B",
+  "formal_main_budget": 16384,
+  "think_ratio": 0.6,
+  "context": 32768,
+  "dtype": "bfloat16",
+  "seed": 2026103005,
+  "main_temperature": 0,
+  "top_p": 1,
+  "prompt_system": "Please reason step by step, and put your final answer within \\boxed{}.",
+  "sr18": {
+    " but": 714,
+    " But": 1988,
+    " wait": 3783,
+    "But": 3983,
+    "but": 8088,
+    " BUT": 10915,
+    "wait": 11489,
+    " Wait": 13824,
+    "Wait": 14190,
+    " Alternatively": 38478,
+    "\twait": 48750,
+    " WAIT": 54390,
+    " alternatively": 68387,
+    "WAIT": 71032,
+    "Hmm": 80022,
+    " hmm": 87501,
+    " Hmm": 88190,
+    "Alternatively": 92014
+  },
+  "source": {
+    "trigger_ids": [
+      714,
+      1988,
+      3783,
+      3983,
+      8088,
+      10915,
+      11489,
+      13824,
+      14190,
+      38478,
+      48750,
+      54390,
+      68387,
+      71032,
+      80022,
+      87501,
+      88190,
+      92014
+    ],
+    "close_think_id": 151668,
+    "eos_ids": [
+      151645,
+      151643
+    ]
+  },
+  "collection": {
+    "depth": 3,
+    "root_seed": 2026111306,
+    "utility_beta": 0.1,
+    "L_ref": 2048
+  },
+  "evaluation": {
+    "DEER_threshold": 0.95,
+    "CGRS_delta": 0.9,
+    "probe_limit": 20
+  },
+  "training": {
+    "method": "HiddenCheapTree",
+    "pca_components": 32,
+    "pca_seed": 2026111309,
+    "network_widths": [
+      32,
+      16
+    ],
+    "learning_rate": 0.003,
+    "weight_decay": 0.03,
+    "clip": 5,
+    "epochs": [
+      40,
+      160,
+      600
+    ],
+    "seeds": [
+      2026110401,
+      2026110402,
+      2026110403
+    ],
+    "primary_seed": 2026110401,
+    "validation_epsilon": 0.01
+  }
+}

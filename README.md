@@ -1,0 +1,59 @@
+# ETCRC · Qwen3-8B
+
+在能够读取本仓库的 Linux NVIDIA GPU 服务器上，先下载项目和依赖，然后用一条命令运行一种方法。默认使用 GPU 0，每个方法在同一组 798 道题上评测。
+
+## 1. 拉取代码，准备环境
+
+需要 Python 3.11（含 venv）、Git 和支持所选 PyTorch/vLLM CUDA 构建的 NVIDIA 驱动。每个实例在单张卡上加载完整 BF16 模型。确保服务器可以访问 PyPI、Hugging Face 和 GitHub。
+
+```bash
+git clone https://github.com/Ourovainth/ETCRC.git
+cd ETCRC
+bash setup.sh
+```
+
+安装脚本按 [requirements](requirements/) 创建采集/训练、vLLM 推理和判分环境，下载 Qwen3-8B、记录实际模型提交号，并从固定上游版本重建题目，校验与原 7B 面板的 SHA-256。运行时用 `--gpu N` 指定卡号；省略时使用运行配置中的默认卡。已有模型或需要调整显存占比时，可填写 `configs/runtime.local.json`，参考 [示例](configs/runtime.example.json)。再次运行安装会复用已有配置。
+
+## 2. 一条命令运行一种方法
+
+| 方法 | 在项目目录执行 |
+|---|---|
+| **ETCRC：Hidden + Cheap 树策略** | `python3 run.py tree --gpu 0 --background` |
+| Vanilla | `python3 run.py vanilla --gpu 1 --background` |
+| Always Suppress（SR18） | `python3 run.py as --gpu 2 --background` |
+| CGRS | `python3 run.py cgrs --gpu 3 --background` |
+| DEER | `python3 run.py deer --gpu 0 --background` |
+
+卡号为示例。用 `--background` 启动后即可在同一终端输入下一条命令，或退出 SSH。各方法使用独立日志和进程锁。省略该参数会在当前终端前台运行。
+
+### 查看进度与故障恢复
+
+以 tree 为例，默认输出目录下执行：
+
+```bash
+cat runs/.jobs/tree/status.json
+tail -f runs/.jobs/tree/run.log
+```
+
+状态记录当前阶段、尝试次数及异常退出。生成阶段发生可识别的 CUDA OOM 或阶段子进程被 SIGKILL 时，调度器分两次退避重试（60、120 秒）；持续显存不足需释放资源或换卡。科学数据校验失败会停止并保留错误。主机重启或调度器被终止后，重新执行同一条启动命令，已写入结果的题目会跳过，未完成题目会建立新尝试。重启后的旧状态文件可能仍显示 running，以实际进程和日志为准。轻量训练如在保存完整模型清单前中断，将从训练阶段重新开始。
+
+安装阶段也可重复执行 `bash setup.sh`。先确认可用磁盘能容纳两套 GPU 软件、权重、树数据（包括逐事件全词表 Logits）和结果。可先用底层采集脚本的 `--limit 1` 在选定卡上估测实际磁盘与显存。服务器若按管理员策略在退出登录时清理用户全部进程，应通过该服务器的作业系统提交前台命令。
+
+每条命令自动完成五集生成、判分和分数据集汇总。结果在 `runs/<方法名>/summary.json`，包括答题数、待复核数、正确率、平均主生成 Token、含试答的平均总 Token。中断后重新执行原命令，复用已完成的题目。快速检查面板可运行 `python3 run.py tree --check`。
+
+### tree 命令额外完成的工作
+
+1. **采集**。用 Qwen3-8B 在原 500 道 MATH 训练题上生成 Vanilla 主干和 K3 反事实树，记录决策前 Hidden、Cheap 特征及完整路径效用。KV 保留在内存中。
+2. **训练**。仅用训练状态拟合 PCA，把 4096 维 Hidden 降到 32 维，与 19 个 Cheap 特征拼接，另加固定为零的 NoH 占位。两层 MLP 以树上路径概率加权的期望效用为目标。沿用三个训练种子及第 40、160、600 轮候选权重。
+3. **选轮**。在独立 100 题上运行 Vanilla 和九个候选权重，按 7B 主实验规则选三种子共享轮次，冻结预设主种子的权重。若均未通过验证集的经验风险门槛，记录回退建议；仍按研究协议评测预设候选，并保留该标记。
+4. **测试**。用冻结策略从新提示开始，在线决策次数不限。按题保存轨迹和评分。三个基线及 AS 直接进入测试。
+
+## 实验配置
+
+[科学配置](configs/protocol.json) 固定 B16384、think_ratio=0.6 和 Qwen3 原生 thinking 模板。采集、验证和测试均使用该思考比例。Vanilla、AS 和学习策略在已生成 9830 个主 Token 后按同一规则闭合思考。DEER、CGRS 保留各自的试答及转段。评测使用 DEER 对应数据集的判分逻辑，试答成本单列。
+
+| MATH-500 | AIME24 | AIME25 | AMC23 | GPQA-D |
+|---:|---:|---:|---:|---:|
+| 500 | 30 | 30 | 40 | 198 |
+
+逐题索引和固定来源见 [数据来源](configs/data_sources.json)。安装脚本默认解析一次 Qwen3-8B 的当前快照并保存版本；指定 `ETCRC_REVISION` 可复用已有实验的模型提交。现有目录若含其他模型或协议的结果，程序会在续跑前检查。需要分卡或限制题数时，各阶段的底层脚本保留在 scripts/。
