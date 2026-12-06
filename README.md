@@ -20,7 +20,6 @@ bash setup.sh
 |---|---|
 | **ETCRC：全维 Hidden 线性树策略** | `python3 run.py tree --gpu 0 --background` |
 | Vanilla | `python3 run.py vanilla --gpu 1 --background` |
-| Always Suppress（SR18） | `python3 run.py as --gpu 2 --background` |
 | CGRS | `python3 run.py cgrs --gpu 3 --background` |
 | DEER | `python3 run.py deer --gpu 0 --background` |
 
@@ -46,11 +45,11 @@ tail -f runs/.jobs/tree/run.log
 1. **采集**。用 Qwen3-8B 在原 500 道 MATH 训练题上生成 Vanilla 主干和 K3 反事实树，记录决策前 Hidden、Cheap 特征及完整路径效用。KV 保留在内存中。
 2. **训练**。在训练物理状态上逐维估计均值和标准差。用完整的 4096 维决策前 Hidden 训练一个带偏置的线性层，以 K3 树上完整路径的期望效用为目标。固定种子 2026110401，保存第 40、160、600 轮候选。
 3. **选轮**。在独立 100 题上运行 Vanilla 和三个候选，按验证正确率损失与 Token 节省门槛选轮，冻结权重和标准化参数。若均未通过经验门槛，记录回退建议并标记诊断性评测。推理时 Sigmoid 输出严格大于 0.5 执行 Suppress。
-4. **测试**。用冻结策略从新提示开始，在线决策次数不限。按题保存轨迹和评分。三个基线及 AS 直接进入测试。
+4. **测试**。用冻结策略从新提示开始，在线决策次数不限。按题保存轨迹和评分。Vanilla、DEER 和 CGRS 直接进入测试。
 
 ## 实验配置
 
-[科学配置](configs/protocol.json) 固定 B16384、think_ratio=0.6 和 Qwen3 原生 thinking 模板。采集、验证和测试均使用该思考比例。Vanilla、AS 和学习策略在已生成 9830 个主 Token 后按同一规则闭合思考。DEER、CGRS 保留各自的试答及转段。评测使用 DEER 对应数据集的判分逻辑，试答成本单列。
+[科学配置](configs/protocol.json) 固定 B16384、think_ratio=0.6 和 Qwen3 原生 thinking 模板。采集、验证和测试均使用该思考比例。Vanilla 和学习策略在已生成 9830 个主 Token 后按同一规则闭合思考。DEER、CGRS 保留各自的试答及转段。评测使用 DEER 对应数据集的判分逻辑，试答成本单列。
 
 | MATH-500 | AIME24 | AIME25 | AMC23 | GPQA-D |
 |---:|---:|---:|---:|---:|

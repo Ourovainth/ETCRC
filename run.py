@@ -15,7 +15,7 @@ from runner.cli import load, panel, write
 from runner.supervision import acquire, detach, status
 
 METHODS={'tree':('FullHiddenLinearTree','run_tree'),'vanilla':('VanillaRatio06','run_vanilla'),
-         'as':('AlwaysSuppress','run_always_suppress'),'deer':('DEER','run_deer'),'cgrs':('CGRS','run_cgrs')}
+         'deer':('DEER','run_deer'),'cgrs':('CGRS','run_cgrs')}
 
 
 def stage(env,script,*args,extra=None):
