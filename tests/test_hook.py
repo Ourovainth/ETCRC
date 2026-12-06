@@ -23,3 +23,17 @@ class ControlsTest(unittest.TestCase):
                 worker.amc_begin(method,'toy',0,None,{}, {})
                 for _ in range(5):worker.model.compute_logits(torch.tensor([[5.,4.,3.,2.,1.]]))
                 self.assertEqual(worker.amc_end()['tokens'],expected)
+
+    def test_full_hidden_actor_receives_precommit_state_and_tie_allows(self):
+        hidden=torch.tensor([[5.,4.,3.,2.,1.]])
+        worker=FakeWorker()
+        actor=unittest.mock.Mock()
+        worker.tree_actor=actor
+        actor.predict.side_effect=[.5,.51]
+        with patch.dict(CFG,source={'close_think_id':3,'eos_ids':[4]}),patch('runner.hook.SR',[0,1]):
+            worker.amc_begin('FullHiddenLinearTree','toy',0,None,{}, {})
+            for _ in range(2):
+                worker.model.compute_logits(hidden)
+            self.assertEqual(worker.amc_end()['tokens'],[0,2])
+        for (state,),kwargs in actor.predict.call_args_list:
+            torch.testing.assert_close(torch.from_numpy(state),hidden[0])
