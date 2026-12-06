@@ -18,7 +18,7 @@ bash setup.sh
 
 | 方法 | 在项目目录执行 |
 |---|---|
-| **ETCRC：Hidden + Cheap 树策略** | `python3 run.py tree --gpu 0 --background` |
+| **ETCRC：全维 Hidden 线性树策略** | `python3 run.py tree --gpu 0 --background` |
 | Vanilla | `python3 run.py vanilla --gpu 1 --background` |
 | Always Suppress（SR18） | `python3 run.py as --gpu 2 --background` |
 | CGRS | `python3 run.py cgrs --gpu 3 --background` |
@@ -44,8 +44,8 @@ tail -f runs/.jobs/tree/run.log
 ### tree 命令额外完成的工作
 
 1. **采集**。用 Qwen3-8B 在原 500 道 MATH 训练题上生成 Vanilla 主干和 K3 反事实树，记录决策前 Hidden、Cheap 特征及完整路径效用。KV 保留在内存中。
-2. **训练**。仅用训练状态拟合 PCA，把 4096 维 Hidden 降到 32 维，与 19 个 Cheap 特征拼接，另加固定为零的 NoH 占位。两层 MLP 以树上路径概率加权的期望效用为目标。沿用三个训练种子及第 40、160、600 轮候选权重。
-3. **选轮**。在独立 100 题上运行 Vanilla 和九个候选权重，按 7B 主实验规则选三种子共享轮次，冻结预设主种子的权重。若均未通过验证集的经验风险门槛，记录回退建议；仍按研究协议评测预设候选，并保留该标记。
+2. **训练**。在训练物理状态上逐维估计均值和标准差。用完整的 4096 维决策前 Hidden 训练一个带偏置的线性层，以 K3 树上完整路径的期望效用为目标。固定种子 2026110401，保存第 40、160、600 轮候选。
+3. **选轮**。在独立 100 题上运行 Vanilla 和三个候选，按验证正确率损失与 Token 节省门槛选轮，冻结权重和标准化参数。若均未通过经验门槛，记录回退建议并标记诊断性评测。推理时 Sigmoid 输出严格大于 0.5 执行 Suppress。
 4. **测试**。用冻结策略从新提示开始，在线决策次数不限。按题保存轨迹和评分。三个基线及 AS 直接进入测试。
 
 ## 实验配置
@@ -57,3 +57,5 @@ tail -f runs/.jobs/tree/run.log
 | 500 | 30 | 30 | 40 | 198 |
 
 逐题索引和固定来源见 [数据来源](configs/data_sources.json)。安装脚本默认解析一次 Qwen3-8B 的当前快照并保存版本；指定 `ETCRC_REVISION` 可复用已有实验的模型提交。现有目录若含其他模型或协议的结果，程序会在续跑前检查。需要分卡或限制题数时，各阶段的底层脚本保留在 scripts/。
+
+从早期 Hidden + Cheap 协议切换时，请给新运行指定独立的 `output_dir`。当前协议会核验运行清单，旧版控制器权重与新版线性层的格式不同。

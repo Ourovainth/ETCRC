@@ -67,13 +67,7 @@
     "probe_limit": 20
   },
   "training": {
-    "method": "HiddenCheapTree",
-    "pca_components": 32,
-    "pca_seed": 2026111309,
-    "network_widths": [
-      32,
-      16
-    ],
+    "method": "FullHiddenLinearTree",
     "learning_rate": 0.003,
     "weight_decay": 0.03,
     "clip": 5,
@@ -83,11 +77,10 @@
       600
     ],
     "seeds": [
-      2026110401,
-      2026110402,
-      2026110403
+      2026110401
     ],
     "primary_seed": 2026110401,
-    "validation_epsilon": 0.01
+    "validation_epsilon": 0.01,
+    "hidden_dimension": 4096
   }
 }
