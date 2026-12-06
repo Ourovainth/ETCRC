@@ -10,7 +10,7 @@ from runner.cli import ROOT,load,panel,write
 def main():
     p=argparse.ArgumentParser()
     p.add_argument('--runtime',type=Path,required=True)
-    p.add_argument('--method',choices=['VanillaRatio06','AlwaysSuppress','DEER','CGRS','FullHiddenLinearTree'],required=True)
+    p.add_argument('--method',choices=['VanillaRatio06','DEER','CGRS','FullHiddenLinearTree'],required=True)
     p.add_argument('--self-test',action='store_true')
     args=p.parse_args()
     scorer=Path(os.environ.get('ETCRC_SCORER',ROOT/'.scorer'))
