@@ -456,86 +456,102 @@
     "TALE": {
       "label": "TALE-EP",
       "run_id": "20261207T112822Z-prompt-baselines",
-      "code_commit": "31ea6e92029049dc83adfbf1fe2edb6b64d50138",
+      "code_commit": "026e40d2c6d8dbe0c94bdde480e0cc9e0ddbf9a0",
       "protocol_sha256": "53a4e25cae6ca7a47a5a9258b0beecdf834fa271cc4eaab914cc528fed1361f5",
-      "automatic_summary": {
-        "math": {
-          "questions": 500,
-          "graded": 500,
-          "pending_review": 0,
-          "accuracy": 0.918,
-          "mean_main_tokens": 3100.106,
-          "mean_total_tokens": 3149.462,
-          "mean_estimate_tokens": 49.356,
-          "invalid_budgets": 14,
-          "forced_closures": 28
-        },
-        "aime": {
-          "questions": 30,
-          "graded": 30,
-          "pending_review": 0,
-          "accuracy": 0.6,
-          "mean_main_tokens": 9279.566666666668,
-          "mean_total_tokens": 9355.0,
-          "mean_estimate_tokens": 75.43333333333334,
-          "invalid_budgets": 1,
-          "forced_closures": 12
-        },
-        "aime25": {
-          "questions": 30,
-          "graded": 30,
-          "pending_review": 0,
-          "accuracy": 0.4666666666666667,
-          "mean_main_tokens": 10449.7,
-          "mean_total_tokens": 10515.466666666667,
-          "mean_estimate_tokens": 65.76666666666667,
-          "invalid_budgets": 1,
-          "forced_closures": 18
-        },
-        "amc": {
-          "questions": 40,
-          "graded": 40,
-          "pending_review": 0,
-          "accuracy": 0.875,
-          "mean_main_tokens": 5897.375,
-          "mean_total_tokens": 5973.95,
-          "mean_estimate_tokens": 76.575,
-          "invalid_budgets": 1,
-          "forced_closures": 9
-        },
-        "gpqa": {
-          "questions": 198,
-          "graded": 198,
-          "pending_review": 0,
-          "accuracy": 0.3888888888888889,
-          "mean_main_tokens": 3543.919191919192,
-          "mean_total_tokens": 3745.8030303030305,
-          "mean_estimate_tokens": 201.8838383838384,
-          "invalid_budgets": 63,
-          "forced_closures": 18
-        }
-      },
-      "reviewed_correct_by_dataset": {
-        "math": 459,
-        "aime": 18,
-        "aime25": 14,
-        "amc": 35,
-        "gpqa": 77
-      },
-      "manual_reviews": 0,
       "overall": {
         "questions": 798,
-        "correct": 603,
-        "accuracy": 0.7556390977443609,
-        "mean_main_tokens": 3859.0501253132834,
-        "mean_total_tokens": 3949.2130325814537,
-        "mean_estimate_tokens": 90.16290726817043
+        "repaired": 80,
+        "confirmed_correct": 657,
+        "pending_review": 0,
+        "accuracy": 0.8233082706766918,
+        "mean_main_tokens": 4542.501253132832,
+        "mean_total_tokens": 4632.664160401003
       },
-      "prompt_config": {
-        "source": "Heart-Meng/TALE@2ffdf22531a292f75a653ecc4c381ef97c56df99, TALE-EP",
-        "estimator_instruction": "Task: Analyze the given question and estimate the minimum number of tokens required to generate a complete and accurate response. Please Give the response by strictly following this format: [[budget]],for example: Budget: [[12]].",
-        "estimate_max_tokens": 256,
-        "budget_instruction": "Let's think step by step and use less than {budget} tokens:"
+      "repair_summary": "tale-repair-summary.json",
+      "historical": {
+        "label": "TALE-EP",
+        "run_id": "20261207T112822Z-prompt-baselines",
+        "code_commit": "31ea6e92029049dc83adfbf1fe2edb6b64d50138",
+        "protocol_sha256": "53a4e25cae6ca7a47a5a9258b0beecdf834fa271cc4eaab914cc528fed1361f5",
+        "automatic_summary": {
+          "math": {
+            "questions": 500,
+            "graded": 500,
+            "pending_review": 0,
+            "accuracy": 0.918,
+            "mean_main_tokens": 3100.106,
+            "mean_total_tokens": 3149.462,
+            "mean_estimate_tokens": 49.356,
+            "invalid_budgets": 14,
+            "forced_closures": 28
+          },
+          "aime": {
+            "questions": 30,
+            "graded": 30,
+            "pending_review": 0,
+            "accuracy": 0.6,
+            "mean_main_tokens": 9279.566666666668,
+            "mean_total_tokens": 9355.0,
+            "mean_estimate_tokens": 75.43333333333334,
+            "invalid_budgets": 1,
+            "forced_closures": 12
+          },
+          "aime25": {
+            "questions": 30,
+            "graded": 30,
+            "pending_review": 0,
+            "accuracy": 0.4666666666666667,
+            "mean_main_tokens": 10449.7,
+            "mean_total_tokens": 10515.466666666667,
+            "mean_estimate_tokens": 65.76666666666667,
+            "invalid_budgets": 1,
+            "forced_closures": 18
+          },
+          "amc": {
+            "questions": 40,
+            "graded": 40,
+            "pending_review": 0,
+            "accuracy": 0.875,
+            "mean_main_tokens": 5897.375,
+            "mean_total_tokens": 5973.95,
+            "mean_estimate_tokens": 76.575,
+            "invalid_budgets": 1,
+            "forced_closures": 9
+          },
+          "gpqa": {
+            "questions": 198,
+            "graded": 198,
+            "pending_review": 0,
+            "accuracy": 0.3888888888888889,
+            "mean_main_tokens": 3543.919191919192,
+            "mean_total_tokens": 3745.8030303030305,
+            "mean_estimate_tokens": 201.8838383838384,
+            "invalid_budgets": 63,
+            "forced_closures": 18
+          }
+        },
+        "reviewed_correct_by_dataset": {
+          "math": 459,
+          "aime": 18,
+          "aime25": 14,
+          "amc": 35,
+          "gpqa": 77
+        },
+        "manual_reviews": 0,
+        "overall": {
+          "questions": 798,
+          "correct": 603,
+          "accuracy": 0.7556390977443609,
+          "mean_main_tokens": 3859.0501253132834,
+          "mean_total_tokens": 3949.2130325814537,
+          "mean_estimate_tokens": 90.16290726817043
+        },
+        "prompt_config": {
+          "source": "Heart-Meng/TALE@2ffdf22531a292f75a653ecc4c381ef97c56df99, TALE-EP",
+          "estimator_instruction": "Task: Analyze the given question and estimate the minimum number of tokens required to generate a complete and accurate response. Please Give the response by strictly following this format: [[budget]],for example: Budget: [[12]].",
+          "estimate_max_tokens": 256,
+          "budget_instruction": "Let's think step by step and use less than {budget} tokens:"
+        }
       }
     }
   },

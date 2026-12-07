@@ -1,0 +1,56 @@
+{
+  "math": {
+    "questions": 500,
+    "repaired": 14,
+    "confirmed_correct": 472,
+    "pending_review": 0,
+    "accuracy": 0.944,
+    "mean_main_tokens": 3187.266,
+    "mean_total_tokens": 3236.622
+  },
+  "aime": {
+    "questions": 30,
+    "repaired": 1,
+    "confirmed_correct": 18,
+    "pending_review": 0,
+    "accuracy": 0.6,
+    "mean_main_tokens": 9825.7,
+    "mean_total_tokens": 9901.133333333333
+  },
+  "aime25": {
+    "questions": 30,
+    "repaired": 1,
+    "confirmed_correct": 14,
+    "pending_review": 0,
+    "accuracy": 0.4666666666666667,
+    "mean_main_tokens": 10995.833333333334,
+    "mean_total_tokens": 11061.6
+  },
+  "amc": {
+    "questions": 40,
+    "repaired": 1,
+    "confirmed_correct": 36,
+    "pending_review": 0,
+    "accuracy": 0.9,
+    "mean_main_tokens": 5998.875,
+    "mean_total_tokens": 6075.45
+  },
+  "gpqa": {
+    "questions": 198,
+    "repaired": 63,
+    "confirmed_correct": 117,
+    "pending_review": 0,
+    "accuracy": 0.5909090909090909,
+    "mean_main_tokens": 5892.333333333333,
+    "mean_total_tokens": 6094.217171717171
+  },
+  "overall": {
+    "questions": 798,
+    "repaired": 80,
+    "confirmed_correct": 657,
+    "pending_review": 0,
+    "accuracy": 0.8233082706766918,
+    "mean_main_tokens": 4542.501253132832,
+    "mean_total_tokens": 4632.664160401003
+  }
+}
