@@ -67,7 +67,7 @@ def summary(method,rt):
 
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('method',choices=METHODS)
+    p=argparse.ArgumentParser();p.add_argument('method',choices=[*METHODS, "tale-repair"])
     p.add_argument('--background',action='store_true',help='断开 SSH 后继续，日志写入输出目录')
     p.add_argument('--check',action='store_true',help='仅检查冻结面板并显示流程')
     p.add_argument('--gpu', type=int, metavar='N', help='本次运行使用的 GPU 编号，覆盖 runtime 中的默认值')
@@ -82,6 +82,9 @@ def main():
     os.environ.update(ETCRC_RUN_GPU=gpu, CUDA_DEVICE_ORDER='PCI_BUS_ID', CUDA_VISIBLE_DEVICES=gpu)
     print(f'{name} · GPU {gpu}', flush=True)
     if args.check:
+        if name=='tale-repair':
+            from runner.tale_repair import prepare
+            print('Verified original TALE panel;', len(prepare(rt)['targets']), 'repair targets');return
         if name=='tree':
             rows=panel('collect',ROOT/rt['data_dir'])
             print('训练 / 验证:',*[sum(q['partition']==s for q in rows) for s in ('train','validation')])
@@ -103,6 +106,9 @@ def main():
 
 
 def execute(name,runtime,rt):
+    if name=='tale-repair':
+        from runner.tale_repair import run
+        run(rt,stage);return
     if name=='tree':
         stage('collect','collect_trees.py','--runtime',runtime)
         stage('collect','fit_tree.py',runtime)

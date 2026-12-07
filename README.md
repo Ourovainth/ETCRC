@@ -65,3 +65,18 @@ tail -f runs/.jobs/tree/run.log
 逐题索引和固定来源见 [数据来源](configs/data_sources.json)。安装脚本默认解析一次 Qwen3-8B 的当前快照并保存版本；指定 `ETCRC_REVISION` 可复用已有实验的模型提交。现有目录若含其他模型或协议的结果，程序会在续跑前检查。需要分卡或限制题数时，各阶段的底层脚本保留在 scripts/。
 
 从早期 Hidden + Cheap 协议切换时，请给新运行指定独立的 `output_dir`。当前协议会核验运行清单，旧版控制器权重与新版线性层的格式不同。
+
+### Qwen3-8B 历史 TALE 的 80 题定向补跑
+
+在保存了原始逐题产物和原环境的试验机上使用本分支。沿用原 runtime，令 `output_dir` 指向包含旧 `TALE/` 的父目录。仅有 results 分支汇总表无法恢复题号和估算 Token。已有安装可直接执行：
+
+```bash
+git fetch origin
+git switch repair/tale-invalid-80
+python3 run.py tale-repair --check
+python3 run.py tale-repair --gpu 0 --background
+```
+
+两条 Python 命令都支持 `--runtime /path/to/runtime.json`。预检读取旧运行的 798 条结果与评分，核对冻结面板、旧成绩和分数据集失败数。仅选取历史终止原因是 `INVALID_BUDGET` 的 80 题（MATH-500 14、AIME24 1、AIME25 1、AMC23 1、GPQA-D 63）。修复时复用原估算请求的完整输出 Token，校验估算提示，重新解析完整回复，再生成正式答案并按既定协议评分。旧估算成本在合并口径中计一次。若原始记录缺失，预检会报错。
+
+补跑结果位于 `<output_dir>/tale-repair-80/TALE/`，冻结补跑清单为同级 `plan.json`（含估算 Token）。`merged_rows.json` 和 `merged_summary.json` 合并原来 718 题与这次 80 题，分别提供逐题来源及五数据集与总体统计。若出现待人工复核项，准确率保持为空。进度见 `<output_dir>/.jobs/tale-repair/status.json` 和 `run.log`。中断后重复启动命令即可。

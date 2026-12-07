@@ -59,3 +59,23 @@ class PromptTest(unittest.TestCase):
                 prompt, limit = self.session.generate.call_args.args
                 self.assertIn(f'less than {expected} tokens'.encode(), bytes(prompt))
                 self.assertEqual(limit, 16384)
+
+    def test_replay_uses_original_full_tokens_and_only_generates_answer(self):
+        for reply, expected in [(b'missing', -1), (b'[[0]]', 0), (b'[[7]]</think>unknown', 7)]:
+            with self.subTest(reply=reply):
+                self.setUp()
+                self.cfg['source']['eos_ids'] = [33]
+                self.evaluate('TALE', [reply, b'4!'])
+                request = dict(self.session.requests[0], ids=list(reply), limit=256)
+                self.session.reset_mock()
+                self.session.requests = []
+                self.question['replay_estimate'] = request
+                result = self.evaluate('TALE', [b'4!'])
+                self.assertEqual(self.session.generate.call_count, 1)
+                self.assertEqual(result['G_estimate'], len(reply))
+                self.assertEqual(result['estimated_budget'], expected)
+                self.assertTrue(self.session.requests[0]['reused'])
+                self.assertIn(f'less than {expected} tokens'.encode(), bytes(self.session.requests[1]['prompt_ids']))
+                request['prompt_ids'] = []
+                with self.assertRaisesRegex(ValueError, 'prompt'):
+                    self.evaluate('TALE', [])

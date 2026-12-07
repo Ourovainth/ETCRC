@@ -30,7 +30,14 @@ def generate_prompt_baseline(session, tok, cfg, method, question, settings):
         body = settings['estimator_instruction'] + '\n\nBelow is the question:\n\nQuestion: "' + question['question'] + '"\n'
         estimate_prompt = tok.apply_chat_template([dict(role='user', content=body)], tokenize=True,
                                                   add_generation_prompt=True, enable_thinking=False)
-        output = generate('estimate', estimate_prompt, settings['estimate_max_tokens'])
+        replay = question.get('replay_estimate')
+        if replay is None:
+            output = generate('estimate', estimate_prompt, settings['estimate_max_tokens'])
+        else:
+            if replay['prompt_ids'] != estimate_prompt or replay['limit'] != settings['estimate_max_tokens']:
+                raise ValueError('Original estimate prompt or generation limit differs')
+            output = replay['ids']
+            session.requests.append(dict(replay, reused=True))
         estimate_cost = len(output)
         reply = tok.decode(output, skip_special_tokens=False)
         match = re.search(r'\[\[(\d+)\]\]', reply)

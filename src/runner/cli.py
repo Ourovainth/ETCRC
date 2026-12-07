@@ -71,6 +71,7 @@ def main(method):
     parser.add_argument('--check',action='store_true',help='Validate frozen protocol and panel without loading a model')
     parser.add_argument('--shards',type=int,default=1)
     parser.add_argument('--shard',type=int,default=0)
+    parser.add_argument('--repair-plan',type=Path)
     parser.add_argument('--limit',type=int)
     parser.add_argument('--dataset',choices=['math','aime','aime25','amc','gpqa'])
     parser.add_argument('--partition',choices=['train','validation'],default='train')
@@ -89,6 +90,13 @@ def main(method):
     chosen=[(i,q) for i,q in enumerate(rows) if i%args.shards==args.shard and
             (method!='collect' or q['partition']==args.partition) and
             (not args.dataset or q['dataset']==args.dataset)][:args.limit]
+    repair = None
+    if args.repair_plan:
+        if method != 'TALE' or validation or args.repair_plan.resolve().parent != (ROOT/rt['output_dir']).resolve():
+            raise ValueError('Invalid TALE repair destination')
+        repair = load(args.repair_plan)
+        chosen = [(i,dict(q, replay_estimate=repair['targets'][f'{i:04}']['request']))
+                  for i,q in chosen if f'{i:04}' in repair['targets']]
     if args.check:
         print(method,'panel OK;',len(chosen),'assigned; think boundary =',int(cfg['think_ratio']*cfg['formal_main_budget']))
         return
@@ -115,6 +123,11 @@ def main(method):
         packages={k:packages.version(k) for k in (['torch','transformers','math-verify'] if method=='collect' else ['torch','transformers','vllm'])})
     if method in ('NoThinking','TALE'):
         manifest['prompt_baseline']=load(ROOT/'configs/prompt_baselines.json')[method]
+    if repair is not None:
+        original = repair['source_manifest']
+        if any(manifest[k] != original[k] for k in manifest if k != 'prompt_baseline'):
+            raise ValueError('Repair runtime differs from historical TALE runtime')
+        manifest['repair_plan_sha256'] = digest(args.repair_plan.read_bytes())
     if method=='FullHiddenLinearTree':
         ck=Path(os.environ['ETCRC_CHECKPOINT'])
         manifest['actor']=[digest(ck.read_bytes()),digest((ck.parent/'prep.npz').read_bytes())]
