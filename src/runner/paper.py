@@ -105,6 +105,12 @@ class PaperBackend:
 def evaluate(engine,tok,m,q,folder):
     s=Session(engine,tok,m,q['qid']);start=time.monotonic()
     try:
+        if m in ('NoThinking','TALE'):
+            from .prompt_baselines import generate_prompt_baseline
+            settings=json.loads((ROOT/'configs/prompt_baselines.json').read_text())[m]
+            result=generate_prompt_baseline(s,tok,CFG,m,q,settings)
+            return dict(**result, qid=q['qid'],method=m,G_probe=0,seconds=time.monotonic()-start,
+                        forced_close=any(e.get('forced_close') for r in s.requests for e in r['events']))
         if m in ['DEER','CGRS']:
             b=PaperBackend(s,q["dataset"]);deer=m=='DEER'
             harness=(DeerHarness if deer else AuthorHFHarness)(tok,[{'id':q['qid'],'prompt_ids':q['prompt']}],b)

@@ -10,7 +10,7 @@ from runner.cli import ROOT,load,panel,write
 def main():
     p=argparse.ArgumentParser()
     p.add_argument('--runtime',type=Path,required=True)
-    p.add_argument('--method',choices=['VanillaRatio06','DEER','CGRS','FullHiddenLinearTree'],required=True)
+    p.add_argument('--method',choices=['VanillaRatio06','DEER','CGRS','FullHiddenLinearTree','TALE','NoThinking'],required=True)
     p.add_argument('--self-test',action='store_true')
     args=p.parse_args()
     scorer=Path(os.environ.get('ETCRC_SCORER',ROOT/'.scorer'))
@@ -40,7 +40,7 @@ def main():
         pred=extract_answer(r['visible'],q['dataset'])
         gold=parse_ground_truth({'answer':q['reference']},q['dataset'])[1]
         review=any(unsafe.search(x) or unsafe.search(strip_string(x)) for x in (pred,gold))
-        score=0 if r['termination']=='METHOD_CONFIDENCE_FAILURE' else None if review else int(check_is_correct(pred,gold))
+        score=0 if r['termination'] in ('METHOD_CONFIDENCE_FAILURE','INVALID_BUDGET') else None if review else int(check_is_correct(pred,gold))
         write(f.parent/'grade.json',dict(qid=r['qid'],correct=score,pred=pred,gold=gold,
-              termination=r['termination'],G_main=r['G_main'],G_probe=r['G_probe']))
+              termination=r['termination'],G_main=r['G_main'],G_probe=r['G_probe'], **({'G_estimate':r['G_estimate'], 'forced_close':r['forced_close']} if args.method=='TALE' else {})))
 if __name__=='__main__':main()

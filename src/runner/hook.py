@@ -36,7 +36,7 @@ class AMCControls:
             scores=original(hidden,*args,**kwargs)
             assert scores.shape[0]==hidden.shape[0]==1
             raw=scores[0]; step=len(tokens); top=int(raw.argmax())
-            if (method in ('VanillaRatio06','FullHiddenLinearTree')) and not closed and step==think_limit and top not in [close_id,*CFG['source']['eos_ids']]:
+            if (method in ('VanillaRatio06','FullHiddenLinearTree','TALE')) and not closed and step==think_limit and top not in [close_id,*CFG['source']['eos_ids']]:
                 raw.fill_(-float('inf'))
                 raw[close_id]=0
                 events.append(dict(step=step,original_top=top,forced_close=True))

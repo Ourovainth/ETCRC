@@ -1,0 +1,12 @@
+{
+  "NoThinking": {
+    "source": "Ma et al., arXiv:2504.09858, section 2",
+    "thought": "Okay, I think I have finished thinking."
+  },
+  "TALE": {
+    "source": "Heart-Meng/TALE@2ffdf22531a292f75a653ecc4c381ef97c56df99, TALE-EP",
+    "estimator_instruction": "Task: Analyze the given question and estimate the minimum number of tokens required to generate a complete and accurate response. Please Give the response by strictly following this format: [[budget]],for example: Budget: [[12]].",
+    "estimate_max_tokens": 256,
+    "budget_instruction": "Let's think step by step and use less than {budget} tokens:"
+  }
+}

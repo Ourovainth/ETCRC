@@ -113,6 +113,8 @@ def main(method):
     manifest=dict(protocol=cfg,model_revision=rt['revision'],model_config=digest((path/'config.json').read_bytes()),
         tokenizer=digest((path/'tokenizer.json').read_bytes()),panel_sha=load(ROOT/'configs/panels.json'),
         packages={k:packages.version(k) for k in (['torch','transformers','math-verify'] if method=='collect' else ['torch','transformers','vllm'])})
+    if method in ('NoThinking','TALE'):
+        manifest['prompt_baseline']=load(ROOT/'configs/prompt_baselines.json')[method]
     if method=='FullHiddenLinearTree':
         ck=Path(os.environ['ETCRC_CHECKPOINT'])
         manifest['actor']=[digest(ck.read_bytes()),digest((ck.parent/'prep.npz').read_bytes())]

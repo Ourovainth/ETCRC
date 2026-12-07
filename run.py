@@ -15,7 +15,8 @@ from runner.cli import load, panel, write
 from runner.supervision import acquire, detach, status
 
 METHODS={'tree':('FullHiddenLinearTree','run_tree'),'vanilla':('VanillaRatio06','run_vanilla'),
-         'deer':('DEER','run_deer'),'cgrs':('CGRS','run_cgrs')}
+         'deer':('DEER','run_deer'),'cgrs':('CGRS','run_cgrs'),
+         'nothinking':('NoThinking','run_nothinking'),'tale':('TALE','run_tale')}
 
 
 def stage(env,script,*args,extra=None):
@@ -55,7 +56,11 @@ def summary(method,rt):
         report[ds]=dict(questions=n,graded=len(graded),pending_review=n-len(graded),
             accuracy=sum(r['correct'] for r in graded)/n if n==len(graded) else None,
             mean_main_tokens=sum(r['G_main'] for r in rows)/n,
-            mean_total_tokens=sum(r['G_main']+r['G_probe'] for r in rows)/n)
+            mean_total_tokens=sum(r['G_main']+r['G_probe']+r.get('G_estimate',0) for r in rows)/n)
+        if method == 'TALE':
+            report[ds]['mean_estimate_tokens'] = sum(r['G_estimate'] for r in rows)/n
+            report[ds]['invalid_budgets'] = sum(r['termination']=='INVALID_BUDGET' for r in rows)
+            report[ds]['forced_closures'] = sum(r['forced_close'] for r in rows)
     write(out/'summary.json',report)
     print(json.dumps(report,indent=2))
 
