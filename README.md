@@ -1,4 +1,4 @@
-# ETCRC · Qwen3-8B / Qwen3-14B
+# ETCRC · Qwen3-4B / Qwen3-8B / Qwen3-14B
 
 在能够读取本仓库的 Linux NVIDIA GPU 服务器上，先下载项目和依赖，然后用一条命令运行一种方法。默认使用 GPU 0，每个方法在同一组 798 道题上评测。
 
@@ -12,13 +12,13 @@ cd ETCRC
 bash setup.sh --model qwen3-14b
 ```
 
-示例使用 14B。选用 8B 时，将安装和运行命令中的 `qwen3-14b` 换成 `qwen3-8b`。两者共享依赖环境和冻结题集。环境已装好后，添加另一模型只需执行：
+示例使用 14B。选用原版 Qwen3-4B 或 Qwen3-8B 时，将安装和运行命令中的 `qwen3-14b` 换成 `qwen3-4b` 或 `qwen3-8b`。三个模型共享依赖环境和冻结题集。环境已装好后，添加另一模型只需执行：
 
 ```bash
-PYTHONPATH=src:vendor .venv-collect/bin/python scripts/prepare_downloads.py --model qwen3-8b
+PYTHONPATH=src:vendor .venv-collect/bin/python scripts/prepare_downloads.py --model qwen3-4b
 ```
 
-[模型配置](configs/models.json) 指定仓库、固定权重提交、原生模板摘要、特殊 Token 配置和 Hidden 维度。安装时按提交下载快照，生成 `configs/runtime.<model>.local.json`。已有快照时可参照 [runtime 示例](configs/runtime.example.json) 填写该文件，指定相同提交的本地路径。两种模型的 SR18、EOS 和思考标记共用 Qwen3 口径，分别校验其原生模板。运行结果、进程锁、训练权重和评测都按 `<output_dir>/<model>/` 分开。历史 8B 项目可以继续用原无模型参数的命令和 `runtime.local.json` 续跑旧目录。
+[模型配置](configs/models.json) 指定仓库、固定权重提交、原生模板摘要、特殊 Token 配置和 Hidden 维度。安装时按提交下载快照，生成 `configs/runtime.<model>.local.json`。已有快照时可参照 [runtime 示例](configs/runtime.example.json) 填写该文件，指定相同提交的本地路径。三个模型的 SR18、EOS 和思考标记共用 Qwen3 口径，分别校验其原生模板。运行结果、进程锁、训练权重和评测都按 `<output_dir>/<model>/` 分开。历史 8B 项目可以继续用原无模型参数的命令和 `runtime.local.json` 续跑旧目录。
 
 ## 2. 一条命令运行一种方法
 
@@ -56,7 +56,7 @@ tail -f runs/qwen3-14b/.jobs/tree/run.log
 ### tree 命令额外完成的工作
 
 1. **采集**。用所选模型在原 500 道 MATH 训练题上生成 Vanilla 主干和 K3 反事实树，记录决策前 Hidden、Cheap 特征及完整路径效用。KV 保留在内存中。
-2. **训练**。在训练物理状态上逐维估计均值和标准差。用完整的 4096 维（8B）或 5120 维（14B）决策前 Hidden 训练一个带偏置的线性层，以 K3 树上完整路径的期望效用为目标。固定种子 2026110401，保存第 40、160、600 轮候选。
+2. **训练**。在训练物理状态上逐维估计均值和标准差。用完整的 2560 维（4B）、4096 维（8B）或 5120 维（14B）决策前 Hidden 训练一个带偏置的线性层，以 K3 树上完整路径的期望效用为目标。固定种子 2026110401，保存第 40、160、600 轮候选。
 3. **选轮**。在独立 100 题上运行 Vanilla 和三个候选，按验证正确率损失与 Token 节省门槛选轮，冻结权重和标准化参数。若均未通过经验门槛，记录回退建议并标记诊断性评测。推理时 Sigmoid 输出严格大于 0.5 执行 Suppress。
 4. **测试**。用冻结策略从新提示开始，在线决策次数不限。按题保存轨迹和评分。Vanilla、DEER、CGRS、NoThinking 和 TALE 直接进入测试。
 

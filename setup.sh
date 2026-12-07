@@ -3,8 +3,8 @@ set -euo pipefail
 cd "$(dirname "$0")"
 model_args=()
 if [[ $# -gt 0 ]]; then
-  if [[ $# != 2 || $1 != --model || ! $2 =~ ^qwen3-(8b|14b)$ ]]; then
-    echo 'Usage: bash setup.sh [--model qwen3-8b|qwen3-14b]' >&2
+  if [[ $# != 2 || $1 != --model || ! $2 =~ ^qwen3-(4b|8b|14b)$ ]]; then
+    echo 'Usage: bash setup.sh [--model qwen3-4b|qwen3-8b|qwen3-14b]' >&2
     exit 2
   fi
   model_args=("$@")

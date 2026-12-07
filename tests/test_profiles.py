@@ -17,7 +17,7 @@ class ProfilesTest(unittest.TestCase):
             self.assertEqual(cfg['training']['hidden_dimension'], profile['hidden_size'])
             self.assertEqual(cfg['model'], profile['repo'])
             self.assertEqual(cfg['source'], load(ROOT/'configs/protocol.json')['source'])
-        self.assertEqual(paths, {'runs/qwen3-8b','runs/qwen3-14b'})
+        self.assertEqual(paths, {'runs/qwen3-4b','runs/qwen3-8b','runs/qwen3-14b'})
         with self.assertRaisesRegex(ValueError, 'Expected'):
             resolve_runtime(dict(revision=MODELS['qwen3-8b']['revision'], output_dir='runs'), 'qwen3-14b')
         self.assertEqual(protocol({}), load(ROOT/'configs/protocol.json'))
