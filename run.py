@@ -59,7 +59,8 @@ def summary(method,rt):
             mean_total_tokens=sum(r['G_main']+r['G_probe']+r.get('G_estimate',0) for r in rows)/n)
         if method == 'TALE':
             report[ds]['mean_estimate_tokens'] = sum(r['G_estimate'] for r in rows)/n
-            report[ds]['invalid_budgets'] = sum(r['termination']=='INVALID_BUDGET' for r in rows)
+            report[ds]['unmatched_estimates'] = sum(r['estimated_budget'] == -1 for r in rows)
+            report[ds]['zero_estimates'] = sum(r['estimated_budget'] == 0 for r in rows)
             report[ds]['forced_closures'] = sum(r['forced_close'] for r in rows)
     write(out/'summary.json',report)
     print(json.dumps(report,indent=2))

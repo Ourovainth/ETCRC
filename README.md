@@ -30,7 +30,7 @@ bash setup.sh
 两种提示基线共用五集题面、vLLM、主解题 B16384 和 DEER 判分。[方法配置](configs/prompt_baselines.json) 保存原始提示与估计上限。
 
 - [NoThinking（Ma 等）](https://arxiv.org/abs/2504.09858) 采用论文正文的完成思考声明，在 assistant 前缀预填思考区并闭合，接一次贪心回答。预填计入输入。
-- [TALE-EP](https://github.com/Heart-Meng/TALE/tree/2ffdf22531a292f75a653ecc4c381ef97c56df99) 先由同一模型估计预算，再将软预算指令追加在原题后。适配设置为估算阶段使用 Qwen3 非思考模板、贪心、最多 256 个生成 Token；解析回答区第一个双括号整数。缺失或非正预算按端到端失败计错，保留估算费用。正式解题保持 think_ratio=0.6。汇总的总生成量包括估算和解题，另外输出平均估算 Token、解析失败数和主解题强制闭合数。各阶段实际输入输出 Token 保存在逐题 requests.json。
+- [TALE-EP](https://github.com/Heart-Meng/TALE/tree/2ffdf22531a292f75a653ecc4c381ef97c56df99) 先由同一模型估计预算，再将软预算指令追加在原题后。适配设置为估算阶段使用 Qwen3 非思考模板、贪心、最多 256 个生成 Token；在估算回复中匹配第一个 `[[数字]]`，未匹配时用 -1，匹配到 `[[0]]` 时用 0；两者均将原值填入提示继续正式解题，并按生成答案判分。旧版 TALE 结果已存在时，须为新版运行选用新的输出目录（runtime 配置的 `output_dir`），防止混合两版结果。正式解题保持 think_ratio=0.6。汇总的总生成量包括估算和解题，另外输出平均估算 Token、未匹配数、零预算数和主解题强制闭合数。各阶段实际输入输出 Token 保存在逐题 requests.json。
 
 ### 查看进度与故障恢复
 

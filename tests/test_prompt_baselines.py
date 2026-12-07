@@ -39,12 +39,23 @@ class PromptTest(unittest.TestCase):
         self.cfg['source']['eos_ids'] = [33]
         reply = b'<think>[[99]]</think>Budget: [[3]]!'
         r = self.evaluate('TALE', [reply,b'four!'])
-        self.assertEqual((r['estimated_budget'], r['G_main'], r['G_estimate']), (3,5,len(reply)))
+        self.assertEqual((r['estimated_budget'], r['G_main'], r['G_estimate']), (99,5,len(reply)))
         prompt,limit = self.session.generate.call_args.args
-        self.assertIn(b'less than 3 tokens',bytes(prompt))
+        self.assertIn(b'less than 99 tokens',bytes(prompt))
         self.assertEqual(limit,16384)
 
-    def test_invalid_estimate(self):
-        r = self.evaluate('TALE',[b'unknown'])
-        self.assertEqual((r['termination'],r['G_main'],r['G_estimate']),('INVALID_BUDGET',0,7))
-        self.assertEqual(self.session.generate.call_count,1)
+    def test_missing_and_zero_estimates_reach_answer_generation(self):
+        for reply, expected in [(b'unknown', -1), (b'[[0]] then [[12]]', 0)]:
+            with self.subTest(reply=reply):
+                self.session.reset_mock()
+                self.session.requests = []
+                self.cfg['source']['eos_ids'] = [33]
+                result = self.evaluate('TALE', [reply, b'4!'])
+                self.assertEqual(result['estimated_budget'], expected)
+                self.assertEqual(result['termination'], 'EOS')
+                self.assertEqual(result['text'], '4!')
+                self.assertEqual((result['G_main'], result['G_estimate']), (2, len(reply)))
+                self.assertEqual([r['stage'] for r in self.session.requests], ['estimate', 'answer'])
+                prompt, limit = self.session.generate.call_args.args
+                self.assertIn(f'less than {expected} tokens'.encode(), bytes(prompt))
+                self.assertEqual(limit, 16384)

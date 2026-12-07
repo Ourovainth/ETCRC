@@ -6,6 +6,7 @@
   "TALE": {
     "source": "Heart-Meng/TALE@2ffdf22531a292f75a653ecc4c381ef97c56df99, TALE-EP",
     "estimator_instruction": "Task: Analyze the given question and estimate the minimum number of tokens required to generate a complete and accurate response. Please Give the response by strictly following this format: [[budget]],for example: Budget: [[12]].",
+    "budget_parser": "first_double_bracket_digits_or_minus_one_then_generate",
     "estimate_max_tokens": 256,
     "budget_instruction": "Let's think step by step and use less than {budget} tokens:"
   }

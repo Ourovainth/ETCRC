@@ -32,12 +32,10 @@ def generate_prompt_baseline(session, tok, cfg, method, question, settings):
                                                   add_generation_prompt=True, enable_thinking=False)
         output = generate('estimate', estimate_prompt, settings['estimate_max_tokens'])
         estimate_cost = len(output)
-        reply = tok.decode(output, skip_special_tokens=False).rsplit('</think>', 1)[-1]
+        reply = tok.decode(output, skip_special_tokens=False)
         match = re.search(r'\[\[(\d+)\]\]', reply)
-        predicted = int(match[1]) if match else None
+        predicted = int(match[1]) if match else -1
         details = dict(estimated_budget=predicted, estimate_reply=reply)
-        if predicted is None or predicted <= 0:
-            return dict(**details, text='', termination='INVALID_BUDGET', G_main=0, G_estimate=estimate_cost)
         instruction = settings['budget_instruction'].format(budget=predicted)
         prompt = encode(tok, cfg, question['question'] + '\n\n' + instruction)
 
