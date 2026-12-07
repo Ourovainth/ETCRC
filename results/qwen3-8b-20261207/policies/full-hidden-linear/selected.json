@@ -1,0 +1,11 @@
+{
+  "name": "s2026110401_e160",
+  "seed": 2026110401,
+  "epoch": 160,
+  "file": "s2026110401_e160.pt",
+  "sha256": "8c2697927764fe71cfe2d0025a2dc42bba5d523c02b2b2025f617bb474999af9",
+  "method": "TreeObjective-NoH",
+  "feature_family": "full_hidden",
+  "loss": -0.8413324356079102,
+  "empirically_deployable": true
+}

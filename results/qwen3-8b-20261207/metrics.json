@@ -1,0 +1,410 @@
+{
+  "model": "Qwen/Qwen3-8B",
+  "model_revision": "2069b3fae1114555f3c020c81410e51fa0f656f2",
+  "formal_main_budget": 16384,
+  "think_ratio": 0.6,
+  "panels_sha256": {
+    "evaluation.jsonl": "8dd01d76c4fb9d9c553b4d310ed35bc3b5df22308d2de12f715fe6084de9d4b9",
+    "collection.jsonl": "0f49f8c818b3dc4cae1917cf31e8897020841c58bf0ddd66d47fd48a529f3463"
+  },
+  "methods": {
+    "VanillaRatio06": {
+      "label": "Vanilla",
+      "run_id": "20261205T171652Z",
+      "code_commit": "03ebc2007ca0155bf6071bfc188bc6702a9dcf9e",
+      "protocol_sha256": "0e7a420833485c2b737fff20bbacbbad132de4983936f2819dde15d25ae218d6",
+      "automatic_summary": {
+        "math": {
+          "questions": 500,
+          "graded": 500,
+          "pending_review": 0,
+          "accuracy": 0.922,
+          "mean_main_tokens": 5020.55,
+          "mean_total_tokens": 5020.55
+        },
+        "aime": {
+          "questions": 30,
+          "graded": 30,
+          "pending_review": 0,
+          "accuracy": 0.6666666666666666,
+          "mean_main_tokens": 10607.733333333334,
+          "mean_total_tokens": 10607.733333333334
+        },
+        "aime25": {
+          "questions": 30,
+          "graded": 30,
+          "pending_review": 0,
+          "accuracy": 0.5666666666666667,
+          "mean_main_tokens": 11919.233333333334,
+          "mean_total_tokens": 11919.233333333334
+        },
+        "amc": {
+          "questions": 40,
+          "graded": 40,
+          "pending_review": 0,
+          "accuracy": 0.925,
+          "mean_main_tokens": 7592.875,
+          "mean_total_tokens": 7592.875
+        },
+        "gpqa": {
+          "questions": 198,
+          "graded": 198,
+          "pending_review": 0,
+          "accuracy": 0.5808080808080808,
+          "mean_main_tokens": 8237.838383838383,
+          "mean_total_tokens": 8237.838383838383
+        }
+      },
+      "reviewed_correct_by_dataset": {
+        "math": 461,
+        "aime": 20,
+        "aime25": 17,
+        "amc": 37,
+        "gpqa": 115
+      },
+      "manual_reviews": 0,
+      "overall": {
+        "questions": 798,
+        "correct": 650,
+        "accuracy": 0.8145363408521303,
+        "mean_main_tokens": 6417.1566416040105,
+        "mean_total_tokens": 6417.1566416040105
+      }
+    },
+    "AlwaysSuppress": {
+      "label": "Always Suppress (SR18)",
+      "run_id": "20261205T171652Z",
+      "code_commit": "03ebc2007ca0155bf6071bfc188bc6702a9dcf9e",
+      "protocol_sha256": "0e7a420833485c2b737fff20bbacbbad132de4983936f2819dde15d25ae218d6",
+      "automatic_summary": {
+        "math": {
+          "questions": 500,
+          "graded": 500,
+          "pending_review": 0,
+          "accuracy": 0.922,
+          "mean_main_tokens": 3882.536,
+          "mean_total_tokens": 3882.536
+        },
+        "aime": {
+          "questions": 30,
+          "graded": 30,
+          "pending_review": 0,
+          "accuracy": 0.6333333333333333,
+          "mean_main_tokens": 10236.033333333333,
+          "mean_total_tokens": 10236.033333333333
+        },
+        "aime25": {
+          "questions": 30,
+          "graded": 30,
+          "pending_review": 0,
+          "accuracy": 0.4666666666666667,
+          "mean_main_tokens": 11333.8,
+          "mean_total_tokens": 11333.8
+        },
+        "amc": {
+          "questions": 40,
+          "graded": 40,
+          "pending_review": 0,
+          "accuracy": 0.9,
+          "mean_main_tokens": 6046.65,
+          "mean_total_tokens": 6046.65
+        },
+        "gpqa": {
+          "questions": 198,
+          "graded": 198,
+          "pending_review": 0,
+          "accuracy": 0.5606060606060606,
+          "mean_main_tokens": 6745.69191919192,
+          "mean_total_tokens": 6745.69191919192
+        }
+      },
+      "reviewed_correct_by_dataset": {
+        "math": 461,
+        "aime": 19,
+        "aime25": 14,
+        "amc": 36,
+        "gpqa": 111
+      },
+      "manual_reviews": 0,
+      "overall": {
+        "questions": 798,
+        "correct": 641,
+        "accuracy": 0.8032581453634086,
+        "mean_main_tokens": 5220.395989974937,
+        "mean_total_tokens": 5220.395989974937
+      }
+    },
+    "CGRS": {
+      "label": "CGRS",
+      "run_id": "20261205T171652Z",
+      "code_commit": "03ebc2007ca0155bf6071bfc188bc6702a9dcf9e",
+      "protocol_sha256": "0e7a420833485c2b737fff20bbacbbad132de4983936f2819dde15d25ae218d6",
+      "automatic_summary": {
+        "math": {
+          "questions": 500,
+          "graded": 500,
+          "pending_review": 0,
+          "accuracy": 0.932,
+          "mean_main_tokens": 4500.924,
+          "mean_total_tokens": 6262.404
+        },
+        "aime": {
+          "questions": 30,
+          "graded": 30,
+          "pending_review": 0,
+          "accuracy": 0.5333333333333333,
+          "mean_main_tokens": 10252.766666666666,
+          "mean_total_tokens": 13626.766666666666
+        },
+        "aime25": {
+          "questions": 30,
+          "graded": 30,
+          "pending_review": 0,
+          "accuracy": 0.5,
+          "mean_main_tokens": 10301.9,
+          "mean_total_tokens": 13829.233333333334
+        },
+        "amc": {
+          "questions": 40,
+          "graded": 40,
+          "pending_review": 0,
+          "accuracy": 0.9,
+          "mean_main_tokens": 6692.125,
+          "mean_total_tokens": 9497.125
+        },
+        "gpqa": {
+          "questions": 198,
+          "graded": 198,
+          "pending_review": 0,
+          "accuracy": 0.5959595959595959,
+          "mean_main_tokens": 8144.843434343435,
+          "mean_total_tokens": 10773.631313131313
+        }
+      },
+      "reviewed_correct_by_dataset": {
+        "math": 466,
+        "aime": 16,
+        "aime25": 15,
+        "amc": 36,
+        "gpqa": 118
+      },
+      "manual_reviews": 0,
+      "overall": {
+        "questions": 798,
+        "correct": 651,
+        "accuracy": 0.8157894736842105,
+        "mean_main_tokens": 5949.205513784461,
+        "mean_total_tokens": 8105.195488721804
+      }
+    },
+    "DEER": {
+      "label": "DEER",
+      "run_id": "20261205T171652Z",
+      "code_commit": "03ebc2007ca0155bf6071bfc188bc6702a9dcf9e",
+      "protocol_sha256": "0e7a420833485c2b737fff20bbacbbad132de4983936f2819dde15d25ae218d6",
+      "automatic_summary": {
+        "math": {
+          "questions": 500,
+          "graded": 500,
+          "pending_review": 0,
+          "accuracy": 0.912,
+          "mean_main_tokens": 2027.69,
+          "mean_total_tokens": 2039.328
+        },
+        "aime": {
+          "questions": 30,
+          "graded": 30,
+          "pending_review": 0,
+          "accuracy": 0.4666666666666667,
+          "mean_main_tokens": 8403.933333333332,
+          "mean_total_tokens": 8434.2
+        },
+        "aime25": {
+          "questions": 30,
+          "graded": 30,
+          "pending_review": 0,
+          "accuracy": 0.4666666666666667,
+          "mean_main_tokens": 8520.366666666667,
+          "mean_total_tokens": 8562.433333333332
+        },
+        "amc": {
+          "questions": 40,
+          "graded": 40,
+          "pending_review": 0,
+          "accuracy": 0.725,
+          "mean_main_tokens": 4569.6,
+          "mean_total_tokens": 4584.625
+        },
+        "gpqa": {
+          "questions": 198,
+          "graded": 198,
+          "pending_review": 0,
+          "accuracy": 0.6060606060606061,
+          "mean_main_tokens": 8041.30303030303,
+          "mean_total_tokens": 8135.227272727273
+        }
+      },
+      "reviewed_correct_by_dataset": {
+        "math": 456,
+        "aime": 14,
+        "aime25": 14,
+        "amc": 29,
+        "gpqa": 120
+      },
+      "manual_reviews": 0,
+      "overall": {
+        "questions": 798,
+        "correct": 633,
+        "accuracy": 0.793233082706767,
+        "mean_main_tokens": 4130.997493734336,
+        "mean_total_tokens": 4165.0664160401
+      }
+    },
+    "HiddenCheapTree": {
+      "label": "旧版 ETCRC (Hidden + Cheap)",
+      "run_id": "20261205T171652Z",
+      "code_commit": "03ebc2007ca0155bf6071bfc188bc6702a9dcf9e",
+      "protocol_sha256": "0e7a420833485c2b737fff20bbacbbad132de4983936f2819dde15d25ae218d6",
+      "automatic_summary": {
+        "math": {
+          "questions": 500,
+          "graded": 500,
+          "pending_review": 0,
+          "accuracy": 0.936,
+          "mean_main_tokens": 3853.748,
+          "mean_total_tokens": 3853.748
+        },
+        "aime": {
+          "questions": 30,
+          "graded": 30,
+          "pending_review": 0,
+          "accuracy": 0.5666666666666667,
+          "mean_main_tokens": 9728.3,
+          "mean_total_tokens": 9728.3
+        },
+        "aime25": {
+          "questions": 30,
+          "graded": 30,
+          "pending_review": 0,
+          "accuracy": 0.5,
+          "mean_main_tokens": 11520.133333333333,
+          "mean_total_tokens": 11520.133333333333
+        },
+        "amc": {
+          "questions": 40,
+          "graded": 40,
+          "pending_review": 0,
+          "accuracy": 0.875,
+          "mean_main_tokens": 6180.5,
+          "mean_total_tokens": 6180.5
+        },
+        "gpqa": {
+          "questions": 198,
+          "graded": 198,
+          "pending_review": 0,
+          "accuracy": 0.6111111111111112,
+          "mean_main_tokens": 7019.974747474747,
+          "mean_total_tokens": 7019.974747474747
+        }
+      },
+      "reviewed_correct_by_dataset": {
+        "math": 468,
+        "aime": 17,
+        "aime25": 15,
+        "amc": 35,
+        "gpqa": 121
+      },
+      "manual_reviews": 0,
+      "overall": {
+        "questions": 798,
+        "correct": 656,
+        "accuracy": 0.8220551378446115,
+        "mean_main_tokens": 5265.040100250627,
+        "mean_total_tokens": 5265.040100250627
+      }
+    },
+    "FullHiddenLinearTree": {
+      "label": "新版 ETCRC (Full Hidden Linear)",
+      "run_id": "20261207T014251Z-fullhidden",
+      "code_commit": "7ac2dabcfec0354914016f79eccbacda05299839",
+      "protocol_sha256": "53a4e25cae6ca7a47a5a9258b0beecdf834fa271cc4eaab914cc528fed1361f5",
+      "automatic_summary": {
+        "math": {
+          "questions": 500,
+          "graded": 499,
+          "pending_review": 1,
+          "accuracy": null,
+          "mean_main_tokens": 3873.252,
+          "mean_total_tokens": 3873.252
+        },
+        "aime": {
+          "questions": 30,
+          "graded": 30,
+          "pending_review": 0,
+          "accuracy": 0.6666666666666666,
+          "mean_main_tokens": 9747.133333333333,
+          "mean_total_tokens": 9747.133333333333
+        },
+        "aime25": {
+          "questions": 30,
+          "graded": 30,
+          "pending_review": 0,
+          "accuracy": 0.4666666666666667,
+          "mean_main_tokens": 10753.666666666666,
+          "mean_total_tokens": 10753.666666666666
+        },
+        "amc": {
+          "questions": 40,
+          "graded": 40,
+          "pending_review": 0,
+          "accuracy": 0.875,
+          "mean_main_tokens": 6312.35,
+          "mean_total_tokens": 6312.35
+        },
+        "gpqa": {
+          "questions": 198,
+          "graded": 198,
+          "pending_review": 0,
+          "accuracy": 0.5959595959595959,
+          "mean_main_tokens": 7144.262626262626,
+          "mean_total_tokens": 7144.262626262626
+        }
+      },
+      "reviewed_correct_by_dataset": {
+        "aime": 20,
+        "aime25": 14,
+        "amc": 35,
+        "gpqa": 118,
+        "math": 464
+      },
+      "manual_reviews": 1,
+      "overall": {
+        "questions": 798,
+        "correct": 651,
+        "accuracy": 0.8157894736842105,
+        "mean_main_tokens": 5286.601503759399,
+        "mean_total_tokens": 5286.601503759399
+      }
+    }
+  },
+  "policies": {
+    "hidden-cheap": {
+      "code_commit": "03ebc2007ca0155bf6071bfc188bc6702a9dcf9e",
+      "selected_epoch": 600,
+      "seed": 2026110401,
+      "checkpoint": "policies/hidden-cheap/s2026110401_e600.pt",
+      "checkpoint_sha256": "f4a6c1530297c9ae252ed556e019218d764901efb20c69db8b4649b6244a63ec",
+      "preprocessing": "policies/hidden-cheap/prep.npz",
+      "preprocessing_sha256": "39f3f19f5507c784a899abf81f115f0d2a60f34ab2b3997557351e57e776fcf1"
+    },
+    "full-hidden-linear": {
+      "code_commit": "7ac2dabcfec0354914016f79eccbacda05299839",
+      "selected_epoch": 160,
+      "seed": 2026110401,
+      "checkpoint": "policies/full-hidden-linear/s2026110401_e160.pt",
+      "checkpoint_sha256": "8c2697927764fe71cfe2d0025a2dc42bba5d523c02b2b2025f617bb474999af9",
+      "preprocessing": "policies/full-hidden-linear/prep.npz",
+      "preprocessing_sha256": "9f035c046babb6070a02f6fc6ebc2cf4c1c3f918cde743d0bca9f91aa1768022"
+    }
+  }
+}

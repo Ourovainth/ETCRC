@@ -1,0 +1,10 @@
+{
+  "method": "full_hidden_linear_tree",
+  "question_id": "MATH500:test/intermediate_algebra/558.json",
+  "test_index": 103,
+  "extracted_prediction": "\\lambda \\in (3, 4]",
+  "reference": "(3,4]",
+  "automatic_correct": null,
+  "reviewed_correct": 1,
+  "reason": "The prediction denotes the reference interval. The LaTeX lambda command triggered the keyword filter before automatic scoring."
+}

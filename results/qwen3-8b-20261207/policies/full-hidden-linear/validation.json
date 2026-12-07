@@ -1,0 +1,70 @@
+[
+  {
+    "feature_family": "full_hidden",
+    "method": "TreeObjective-NoH",
+    "epoch": 160,
+    "mean_validation_J": 0.80681884765625,
+    "correctness_loss": -0.0,
+    "tokens_saved": 1197.97,
+    "empirical_feasible": true,
+    "per_seed": [
+      {
+        "seed": 2026110401,
+        "correctness_loss": -0.0,
+        "tokens_saved": 1197.97
+      }
+    ],
+    "deployment_fallback": null,
+    "formal_risk_guarantee": false,
+    "all_candidates": [
+      {
+        "feature_family": "full_hidden",
+        "method": "TreeObjective-NoH",
+        "epoch": 40,
+        "mean_validation_J": 0.798525390625,
+        "correctness_loss": -0.0,
+        "tokens_saved": 1028.12,
+        "empirical_feasible": true,
+        "per_seed": [
+          {
+            "seed": 2026110401,
+            "correctness_loss": -0.0,
+            "tokens_saved": 1028.12
+          }
+        ]
+      },
+      {
+        "feature_family": "full_hidden",
+        "method": "TreeObjective-NoH",
+        "epoch": 160,
+        "mean_validation_J": 0.80681884765625,
+        "correctness_loss": -0.0,
+        "tokens_saved": 1197.97,
+        "empirical_feasible": true,
+        "per_seed": [
+          {
+            "seed": 2026110401,
+            "correctness_loss": -0.0,
+            "tokens_saved": 1197.97
+          }
+        ]
+      },
+      {
+        "feature_family": "full_hidden",
+        "method": "TreeObjective-NoH",
+        "epoch": 600,
+        "mean_validation_J": 0.7703305664062498,
+        "correctness_loss": 0.03,
+        "tokens_saved": 1065.09,
+        "empirical_feasible": false,
+        "per_seed": [
+          {
+            "seed": 2026110401,
+            "correctness_loss": 0.03,
+            "tokens_saved": 1065.09
+          }
+        ]
+      }
+    ]
+  }
+]
