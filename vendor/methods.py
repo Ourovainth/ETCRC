@@ -21,7 +21,7 @@ class DeerHarness(AuthorHFHarness):
         tree=ast.parse(source);names={'main','calculate_average_max_prob_from_logprobs','seq_rep_n'}
         nodes=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in names]
         outer=DeerOuter();module=ast.fix_missing_locations(ObserveAuthorQuota().visit(outer.visit(ast.Module(body=nodes,type_ignores=[]))))
-        args=SimpleNamespace(model_name_or_path='Qwen3-8B',dtype='bfloat16',max_len=16384,model_context_len=32768,
+        args=SimpleNamespace(model_name_or_path=self.backend.settings['model'].split('/')[-1],dtype='bfloat16',max_len=16384,model_context_len=32768,
             gpu_memory_utilization=.9,trust_remote_code=False,dataset='math',dataset_dir='SEALED',output_path=str(output_dir),run_time=1,
             no_thinking=0,rep=0,points=1,af=0,max_judge_steps=10,policy='avg1',threshold=self.backend.settings["evaluation"]["DEER_threshold"],think_ratio=self.backend.settings["think_ratio"],batch_size=1,temperature=0.,top_p=1.,prob_check_max_tokens=20)
         ns=dict(torch=torch,np=np,math=math,os=os,sys=sys,time=time,List=List,Dict=Dict,Any=Any,

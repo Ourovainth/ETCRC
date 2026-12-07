@@ -7,3 +7,4 @@ configs/runtime.local.json
 data/*.jsonl
 
 .cache/
+configs/runtime.*.local.json

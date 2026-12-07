@@ -12,6 +12,7 @@ ROOT=Path(__file__).resolve().parent
 sys.path.insert(0,str(ROOT/'src'))
 from runner.cli import load, panel, write
 
+from runner.profiles import MODELS, resolve_runtime, runtime_path
 from runner.supervision import acquire, detach, status
 
 METHODS={'tree':('FullHiddenLinearTree','run_tree'),'vanilla':('VanillaRatio06','run_vanilla'),
@@ -71,13 +72,25 @@ def main():
     p.add_argument('--background',action='store_true',help='断开 SSH 后继续，日志写入输出目录')
     p.add_argument('--check',action='store_true',help='仅检查冻结面板并显示流程')
     p.add_argument('--gpu', type=int, metavar='N', help='本次运行使用的 GPU 编号，覆盖 runtime 中的默认值')
-    p.add_argument('--runtime',type=Path,default=ROOT/'configs/runtime.local.json')
-    args=p.parse_args();name=args.method;runtime=args.runtime.resolve()
+    p.add_argument('--model',choices=MODELS,help='固定模型版本并隔离输出目录')
+    p.add_argument('--runtime',type=Path)
+    args=p.parse_args()
+    name=args.method
+    default_runtime=runtime_path(args.model) if args.model else ROOT/'configs/runtime.local.json'
+    runtime=(args.runtime or default_runtime).resolve()
+    if args.model=='qwen3-8b' and not args.runtime and not runtime.exists():
+        runtime=ROOT/'configs/runtime.local.json'
     if args.gpu is not None and args.gpu < 0:
         p.error('--gpu 需要非负整数')
-    if args.check and not runtime.exists():runtime=ROOT/'configs/runtime.example.json'
-    if not runtime.is_file():raise SystemExit('请先运行 bash setup.sh')
+    if args.check and args.runtime is None and not runtime.exists():runtime=ROOT/'configs/runtime.example.json'
+    if not runtime.is_file():raise SystemExit(f'未找到 {runtime}，请先为所选模型运行 setup.sh')
     rt=load(runtime)
+    model=args.model or rt.get('model_profile')
+    if model:
+        if args.check and runtime.name=='runtime.example.json':
+            rt['revision']=MODELS[model]['revision']
+        rt=resolve_runtime(rt,model)
+        print(MODELS[model]['repo'],rt['revision'],rt['output_dir'],flush=True)
     gpu=str(rt['gpu'] if args.gpu is None else args.gpu)
     os.environ.update(ETCRC_RUN_GPU=gpu, CUDA_DEVICE_ORDER='PCI_BUS_ID', CUDA_VISIBLE_DEVICES=gpu)
     print(f'{name} · GPU {gpu}', flush=True)
@@ -91,8 +104,11 @@ def main():
         inherited=os.environ.pop('ETCRC_LOCK_FD',None)
         lock=stack.enter_context(os.fdopen(int(inherited),'a') if inherited is not None else acquire(directory))
         if args.background:
-            detach([str(ROOT/'run.py'),name,'--runtime',str(runtime),'--gpu',gpu],directory,lock)
+            detach([str(ROOT/'run.py'),name,'--runtime',str(runtime),'--gpu',gpu,*(['--model',model] if model else [])],directory,lock)
             return
+        if model:
+            runtime=directory/'runtime.json'
+            write(runtime,rt)
         os.environ['ETCRC_STATUS_DIR']=str(directory)
         try:
             execute(name,runtime,rt)

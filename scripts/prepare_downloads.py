@@ -9,6 +9,7 @@ import urllib.error
 import shutil
 import time
 
+from runner.profiles import MODELS, runtime_path, resolve_runtime
 from runner.cli import ROOT, load, write
 from treecore.evaluation import last_boxed
 
@@ -52,13 +53,21 @@ def prepare_data(cache, target):
 
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('--data-only',action='store_true');args=p.parse_args()
-    dest=ROOT/'configs/runtime.local.json'
+    p=argparse.ArgumentParser();p.add_argument('--data-only',action='store_true');p.add_argument('--model',choices=MODELS);args=p.parse_args()
+    dest=runtime_path(args.model) if args.model else ROOT/'configs/runtime.local.json'
     rt=load(dest if dest.exists() else ROOT/'configs/runtime.example.json')
     prepare_data(ROOT/'.cache/sources',ROOT/rt['data_dir'])
+    if args.model and dest.exists():
+        resolve_runtime(rt,args.model)
     if not args.data_only and not dest.exists():
-        from huggingface_hub import HfApi,snapshot_download
-        model=load(ROOT/'configs/protocol.json')['model']
-        revision=HfApi().model_info(model,revision=os.getenv('ETCRC_REVISION','main')).sha
+        from huggingface_hub import snapshot_download
+        profile=MODELS[args.model or 'qwen3-8b']
+        model=profile['repo']
+        revision=profile['revision']
+        if args.model:
+            rt['model_profile']=args.model
+        elif os.getenv('ETCRC_REVISION'):
+            from huggingface_hub import HfApi
+            revision=HfApi().model_info(model,revision=os.environ['ETCRC_REVISION']).sha
         rt.update(model_path=snapshot_download(model,revision=revision),revision=revision,gpu=os.getenv('ETCRC_GPU','0'))
         write(dest,rt)

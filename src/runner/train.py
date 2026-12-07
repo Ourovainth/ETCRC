@@ -1,5 +1,6 @@
 """Optimize exact expected utility over the stored K3 leaves."""
 from pathlib import Path
+from runner.profiles import protocol
 import hashlib
 import json
 import numpy as np
@@ -11,7 +12,7 @@ from treecore.value_dataset import file_sha
 
 
 def train(runtime):
-    cfg=load(ROOT/'configs/protocol.json')
+    cfg=protocol(runtime)
     tc=cfg['training'];root=ROOT/runtime['output_dir'];collection=root/'collect'
     out=root/'training';out.mkdir(parents=True,exist_ok=True)
     rows=panel('collect',ROOT/runtime['data_dir'])
@@ -51,7 +52,7 @@ def train(runtime):
             if old['prep_sha256']!=file_sha(out/'prep.npz'):raise ValueError('Changed preprocessing')
             return
         h=np.asarray(hidden,dtype=np.float32)
-        if h.shape[1]!=tc['hidden_dimension']:raise ValueError('Expected Qwen3-8B hidden width')
+        if h.shape[1]!=tc['hidden_dimension']:raise ValueError('Hidden width differs from selected model profile')
         x,prep=fit_preprocessing(h,groups)
         np.savez(out/'prep.npz',**prep)
         x=torch.from_numpy(x)

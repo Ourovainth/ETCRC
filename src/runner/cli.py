@@ -11,6 +11,7 @@ import re
 import sys
 import time
 import traceback
+from .profiles import protocol
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -55,8 +56,14 @@ def encode(tok, cfg, question):
 
 def check_model(path, cfg, tok):
     model = load(path/'config.json')
-    if model['model_type']!='qwen3' or (model['hidden_size'],model['num_hidden_layers'])!=(4096,36):
-        raise ValueError('Expected dense Qwen3-8B architecture')
+    profile=cfg.get('model_profile')
+    layers=profile['layers'] if profile else 36
+    if model['model_type']!='qwen3' or (model['hidden_size'],model['num_hidden_layers'])!=(cfg['training']['hidden_dimension'],layers):
+        raise ValueError(f"Architecture mismatch for {cfg['model']}")
+    if profile and (not isinstance(tok.chat_template,str) or digest(tok.chat_template.encode())!=profile['template_sha256']):
+        raise ValueError('Unexpected tokenizer chat template')
+    if profile and (model['bos_token_id']!=151643 or tok.encode('<think>',add_special_tokens=False)!=[151667]):
+        raise ValueError('Unexpected Qwen3 BOS or opening think token')
     eos = load(path/'generation_config.json')['eos_token_id']
     if sorted(eos if isinstance(eos,list) else [eos])!=sorted(cfg['source']['eos_ids']):
         raise ValueError('Unexpected EOS IDs')
@@ -66,7 +73,7 @@ def check_model(path, cfg, tok):
 
 
 def main(method):
-    parser=argparse.ArgumentParser(description=f'Qwen3-8B / {method}')
+    parser=argparse.ArgumentParser(description=f'ETCRC / {method}')
     parser.add_argument('--runtime',type=Path,default=ROOT/'configs/runtime.example.json')
     parser.add_argument('--check',action='store_true',help='Validate frozen protocol and panel without loading a model')
     parser.add_argument('--shards',type=int,default=1)
@@ -78,7 +85,7 @@ def main(method):
     if not 0<=args.shard<args.shards or (args.limit is not None and args.limit<1):
         parser.error('Invalid shard or limit')
     if method=='collect' and args.dataset: parser.error('Use --partition for collection')
-    rt=load(args.runtime);cfg=load(ROOT/'configs/protocol.json')
+    rt=load(args.runtime);cfg=protocol(rt)
     if (cfg['think_ratio'],cfg['formal_main_budget'],cfg['context'])!=(.6,16384,32768):
         raise ValueError('Frozen budget protocol changed')
     rt['gpu']=os.environ.get('ETCRC_RUN_GPU',rt['gpu'])

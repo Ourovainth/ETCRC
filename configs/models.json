@@ -1,0 +1,18 @@
+{
+  "qwen3-8b": {
+    "repo": "Qwen/Qwen3-8B",
+    "revision": "2069b3fae1114555f3c020c81410e51fa0f656f2",
+    "hidden_size": 4096,
+    "layers": 36,
+    "template_sha256": "87a2728cb8dc9fe424d624542f6060ec05a1d285ebbec578bb078900e33396b5",
+    "token_profile": "qwen3"
+  },
+  "qwen3-14b": {
+    "repo": "Qwen/Qwen3-14B",
+    "revision": "40c069824f4251a91eefaf281ebe4c544efd3e18",
+    "hidden_size": 5120,
+    "layers": 40,
+    "template_sha256": "a55ee1b1660128b7098723e0abcd92caa0788061051c62d51cbe87d9cf1974d8",
+    "token_profile": "qwen3"
+  }
+}

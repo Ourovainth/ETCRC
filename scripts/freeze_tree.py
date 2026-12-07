@@ -1,11 +1,12 @@
 from pathlib import Path
+from runner.profiles import protocol
 import sys
 from runner.cli import ROOT,load,panel,write
 from runner.policy import select_checkpoints
 
 
 def freeze(rt):
-    tc=load(ROOT/'configs/protocol.json')['training']
+    tc=protocol(rt)['training']
     out=ROOT/rt['output_dir'];training=out/'training'
     models=load(training/'models.json')['models'];rows=[]
     questions=[q for q in panel('collect',ROOT/rt['data_dir']) if q['partition']=='validation']
