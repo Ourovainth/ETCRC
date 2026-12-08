@@ -1,0 +1,79 @@
+{
+  "model": "Qwen/Qwen3-4B",
+  "model_revision": "1cfa9a7208912126459214e8b04321603b3df60c",
+  "formal_main_budget": 16384,
+  "think_ratio": 0.6,
+  "panels_sha256": {
+    "evaluation.jsonl": "8dd01d76c4fb9d9c553b4d310ed35bc3b5df22308d2de12f715fe6084de9d4b9",
+    "collection.jsonl": "0f49f8c818b3dc4cae1917cf31e8897020841c58bf0ddd66d47fd48a529f3463"
+  },
+  "methods": {
+    "VanillaRatio06": {
+      "label": "Vanilla",
+      "eval_batch_size": 8,
+      "enable_prefix_caching": false,
+      "packages": {
+        "torch": "2.8.0",
+        "transformers": "4.55.4",
+        "vllm": "0.10.2"
+      },
+      "automatic_summary": {
+        "math": {
+          "questions": 500,
+          "graded": 500,
+          "pending_review": 0,
+          "accuracy": 0.92,
+          "mean_main_tokens": 4701.818,
+          "mean_total_tokens": 4701.818
+        },
+        "aime": {
+          "questions": 30,
+          "graded": 30,
+          "pending_review": 0,
+          "accuracy": 0.6333333333333333,
+          "mean_main_tokens": 10271.233333333334,
+          "mean_total_tokens": 10271.233333333334
+        },
+        "aime25": {
+          "questions": 30,
+          "graded": 30,
+          "pending_review": 0,
+          "accuracy": 0.4666666666666667,
+          "mean_main_tokens": 12343.966666666667,
+          "mean_total_tokens": 12343.966666666667
+        },
+        "amc": {
+          "questions": 40,
+          "graded": 40,
+          "pending_review": 0,
+          "accuracy": 0.875,
+          "mean_main_tokens": 6720.95,
+          "mean_total_tokens": 6720.95
+        },
+        "gpqa": {
+          "questions": 198,
+          "graded": 198,
+          "pending_review": 0,
+          "accuracy": 0.5909090909090909,
+          "mean_main_tokens": 7721.893939393939,
+          "mean_total_tokens": 7721.893939393939
+        }
+      },
+      "reviewed_correct_by_dataset": {
+        "math": 460,
+        "aime": 19,
+        "aime25": 14,
+        "amc": 35,
+        "gpqa": 117
+      },
+      "manual_reviews": 0,
+      "overall": {
+        "questions": 798,
+        "correct": 645,
+        "accuracy": 0.8082706766917294,
+        "mean_main_tokens": 6049.045112781955,
+        "mean_total_tokens": 6049.045112781955
+      }
+    }
+  }
+}
