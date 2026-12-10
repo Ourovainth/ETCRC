@@ -125,13 +125,38 @@ def main(method):
     if method=='FullHiddenLinearTree':
         ck=Path(os.environ['ETCRC_CHECKPOINT'])
         manifest['actor']=[digest(ck.read_bytes()),digest((ck.parent/'prep.npz').read_bytes())]
+        state = torch.load(ck, map_location='cpu', weights_only=True)
+        if state['dimension'] != cfg['training']['hidden_dimension']:
+            raise ValueError('Controller hidden width differs from selected model')
+        if 'model_revision' in state and (state['model_revision'], state['model_repo'], state['prep_sha256']) != (
+                rt['revision'], cfg['model'], manifest['actor'][1]):
+            raise ValueError('Controller model revision or normalization mismatch')
     with locked(out/'run.lock'):
+        from .profiles import execution_settings
+        existing = load(out/'manifest.json') if (out/'manifest.json').exists() else None
+        executor = execution_settings(rt, method, existing)
+        if executor:
+            manifest['executor'] = executor
         if (out/'manifest.json').exists() and load(out/'manifest.json')!=manifest:
             raise ValueError('Output already belongs to a different run')
         write(out/'manifest.json',manifest)
     write(out/f'worker-{time.time_ns()}.json',dict(runtime=rt,args=sys.argv,device=torch.cuda.get_device_name(0)))
     if all((out/f'{i:04}'/'result.json').is_file() for i,_ in chosen):
         print('All assigned questions already committed.',flush=True)
+        return
+    if executor:
+        os.environ['VLLM_WORKER_MULTIPROC_METHOD'] = 'spawn'
+        if method == 'collect':
+            import subprocess
+            env = dict(os.environ, ETCRC_SCIENCE_PY=sys.executable)
+            proc = subprocess.run([ROOT/'.venv-eval/bin/python', ROOT/'scripts/collect_continuous.py',
+                                   args.runtime.resolve()], input=json.dumps([i for i,_ in chosen]),
+                                  text=True, env=env)
+            if proc.returncode:
+                raise SystemExit(75 if proc.returncode == -9 else proc.returncode)
+        else:
+            from .batched_baselines import run
+            run(method,rt,cfg,out,chosen,executor['batch_size'])
         return
     if method=='collect':
         from transformers import AutoModelForCausalLM

@@ -45,7 +45,7 @@ def evaluate(name,runtime,extra=None):
     stage('grade','grade_results.py','--method',method,'--runtime',runtime,extra=extra)
 
 
-def summary(method,rt):
+def build_summary(method,rt):
     out=ROOT/rt['output_dir']/method;groups={}
     for i,q in enumerate(panel(method,ROOT/rt['data_dir'])):
         g=load(out/f'{i:04}'/'grade.json')
@@ -63,6 +63,12 @@ def summary(method,rt):
             report[ds]['unmatched_estimates'] = sum(r['estimated_budget'] == -1 for r in rows)
             report[ds]['zero_estimates'] = sum(r['estimated_budget'] == 0 for r in rows)
             report[ds]['forced_closures'] = sum(r['forced_close'] for r in rows)
+    return report
+
+
+def summary(method,rt):
+    report=build_summary(method,rt)
+    out=ROOT/rt['output_dir']/method
     write(out/'summary.json',report)
     print(json.dumps(report,indent=2))
 

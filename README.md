@@ -1,5 +1,7 @@
 # ETCRC · Qwen3-4B / Qwen3-8B / Qwen3-14B
 
+本地已有该候选分支时，可直接从 `bash setup.sh` 开始。下方克隆命令适用于远端已提供该分支的情况。
+
 在能够读取本仓库的 Linux NVIDIA GPU 服务器上，先下载项目和依赖，然后用一条命令运行一种方法。默认使用 GPU 0，每个方法在同一组 798 道题上评测。
 
 ## 1. 拉取代码，准备环境
@@ -7,7 +9,7 @@
 需要 Python 3.11（含 venv）、Git 和支持所选 PyTorch/vLLM CUDA 构建的 NVIDIA 驱动。每个实例在单张卡上加载完整 BF16 模型。确保服务器可以访问 PyPI、Hugging Face 和 GitHub。
 
 ```bash
-git clone --branch feature/model-profiles https://github.com/Ourovainth/ETCRC.git
+git clone --branch feature/unified-executors https://github.com/Ourovainth/ETCRC.git
 cd ETCRC
 bash setup.sh --model qwen3-14b
 ```
@@ -37,6 +39,35 @@ PYTHONPATH=src:vendor .venv-collect/bin/python scripts/prepare_downloads.py --mo
 
 - [NoThinking（Ma 等）](https://arxiv.org/abs/2504.09858) 采用论文正文的完成思考声明，在 assistant 前缀预填思考区并闭合，接一次贪心回答。预填计入输入。
 - [TALE-EP](https://github.com/Heart-Meng/TALE/tree/2ffdf22531a292f75a653ecc4c381ef97c56df99) 先由同一模型估计预算，再将软预算指令追加在原题后。适配设置为估算阶段使用 Qwen3 非思考模板、贪心、最多 256 个生成 Token；在估算回复中匹配第一个 `[[数字]]`，未匹配时用 -1，匹配到 `[[0]]` 时用 0；两者均将原值填入提示继续正式解题，并按生成答案判分。旧版 TALE 结果已存在时，须为新版运行选用新的输出目录（runtime 配置的 `output_dir`），防止混合两版结果。正式解题保持 think_ratio=0.6。汇总的总生成量包括估算和解题，另外输出平均估算 Token、未匹配数、零预算数和主解题强制闭合数。各阶段实际输入输出 Token 保存在逐题 requests.json。
+
+### 执行配置
+
+新建的 Qwen3 模型运行采用以下默认设置，六个方法的命令保持一致。GPU 号由 `--gpu` 指定。显存比例使用对应 runtime 的 `gpu_memory_utilization`。模型宽度、根选择、SR18 和效用参数由科学配置决定。[执行设置](configs/execution.json) · [模型设置](configs/models.json)
+
+| 阶段 | 默认执行方式 |
+|---|---|
+| K3 采集 | vLLM 连续推进最多 8 道题，各题复用 Vanilla 主干和完成的分支。Suppress 在父检查点保存的原始 logits 上执行，续写复用显存中的前缀缓存。树的判分仍在采集环境中执行。 |
+| DEER、CGRS | 每个进程运行一个方法，最多 4 道题共享一个 vLLM 实例。普通续写合批，门控与试答逐请求执行，保留题目自己的随机流和 Token 账本。 |
+| Vanilla、冻结树策略、NoThinking、TALE | 沿用各自的单请求 vLLM 执行流程。训练和验证选轮沿用原树目标。 |
+
+如需在小显存卡上减少并发，可在对应模型的 runtime 里设置 `collect_batch_size`（1–8）、`deer_batch_size` 或 `cgrs_batch_size`（1–4）。设置 `"execution_mode": "reference"` 可在新结果目录中复跑原 Transformers 采集和单请求基线。已有运行默认沿用其清单记录的执行器和并发数。切换执行器或并发数请使用新的 `output_dir`。每次运行保存模型版本、协议、执行器和软件环境；不同批形状允许出现浮点及贪心轨迹差异。
+
+### 论文实验口径
+
+| 协议 | 训练树思考闭合 | 五集评测思考闭合与提示 |
+|---|---|---|
+| 历史 DeepSeek-R1-Distill-Qwen-7B | Transformers，思考自然闭合，主生成预算 16384 | 比例 0.6，双 BOS |
+| 历史 Qwen3-8B | Transformers，比例 0.6，主生成预算 16384 | 比例 0.6，Qwen3 原生模板 |
+| 当前 Qwen3 模型配置 | 比例 0.6，主生成预算 16384，采集执行器记录进清单 | 比例 0.6，各模型原生模板。DEER、CGRS、NoThinking、TALE 采用各自的转段或提示机制 |
+
+主方法以目标模型自身的 K3 树和全维 Hidden 训练线性控制器，默认报告相对同模型 Vanilla 的配对结果。7B 的 PCA、模仿目标和 Cheap 等消融保留在历史实验中，后续以独立入口维护。当前启动入口支持 Qwen3-4B、8B 和 14B。
+
+可在 CPU 上只读复核已有结果。第一条命令从已封存树的完整路径重新计算各状态的 Q/V，第二条按冻结题序重建该方法的五集汇总。
+
+```bash
+python3 scripts/verify_archive.py --trees runs/qwen3-14b/collect/0000/result.json
+python3 scripts/verify_archive.py --grades runs/qwen3-14b/VanillaRatio06 --data-dir data
+```
 
 ### 查看进度与故障恢复
 

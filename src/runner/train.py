@@ -14,6 +14,9 @@ from treecore.value_dataset import file_sha
 def train(runtime):
     cfg=protocol(runtime)
     tc=cfg['training'];root=ROOT/runtime['output_dir'];collection=root/'collect'
+    manifest = load(collection/'manifest.json')
+    if manifest['protocol'] != cfg or manifest['model_revision'] != runtime['revision']:
+        raise ValueError('Training trees belong to a different model or protocol')
     out=root/'training';out.mkdir(parents=True,exist_ok=True)
     rows=panel('collect',ROOT/runtime['data_dir'])
     hidden=[];groups=[];paths=[];actions=[];masks=[];gains=[]
@@ -69,7 +72,9 @@ def train(runtime):
                 loss.backward();torch.nn.utils.clip_grad_norm_(net.parameters(),tc['clip']);opt.step()
                 if epoch in tc['epochs']:
                     name=f's{seed}_e{epoch}';path=out/(name+'.pt')
-                    torch.save(dict(weights=net.state_dict(),dimension=x.shape[1],method=tc['method']),path)
+                    torch.save(dict(weights=net.state_dict(), dimension=x.shape[1], method=tc['method'],
+                                    model_revision=runtime['revision'], model_repo=cfg['model'],
+                                    prep_sha256=file_sha(out/'prep.npz')),path)
                     models.append(dict(name=name,seed=seed,epoch=epoch,file=path.name,sha256=file_sha(path),
                         method='TreeObjective-NoH',feature_family='full_hidden',loss=float(loss.detach())))
         write(out/'models.json',dict(inputs=receipt,models=models,prep_sha256=file_sha(out/'prep.npz')))

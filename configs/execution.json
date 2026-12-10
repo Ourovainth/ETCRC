@@ -1,0 +1,6 @@
+{
+  "version": "qwen3-b16384-k3-v1",
+  "collect": {"backend": "vllm_continuous", "batch_size": 8},
+  "DEER": {"backend": "vllm_grouped", "batch_size": 4},
+  "CGRS": {"backend": "vllm_grouped", "batch_size": 4}
+}

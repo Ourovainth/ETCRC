@@ -26,3 +26,22 @@ def protocol(rt):
         cfg.update(model=profile['repo'], model_profile=profile)
         cfg['training']['hidden_dimension'] = profile['hidden_size']
     return cfg
+
+
+def execution_settings(rt, method, existing=None):
+    """Preserve the engine of legacy directories. New profiled runs use the release settings."""
+    settings = json.loads((ROOT/'configs/execution.json').read_text())
+    if not rt.get('model_profile') or method not in settings:
+        return None
+    prior = existing.get('executor') if existing is not None else None
+    default = 'reference' if existing is not None and prior is None else 'batched'
+    mode = rt.get('execution_mode', default)
+    if mode not in ('reference', 'batched'):
+        raise ValueError('Expected reference or batched execution_mode')
+    if mode == 'reference':
+        return None
+    executor = dict(settings[method], version=settings['version'])
+    size = rt.get(method.lower()+'_batch_size', (prior or executor)['batch_size'])
+    if type(size) is not int or not 1 <= size <= executor['batch_size']:
+        raise ValueError(f"Invalid {method} batch size: {size}")
+    return dict(executor, batch_size=size)
