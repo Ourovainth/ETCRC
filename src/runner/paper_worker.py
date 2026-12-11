@@ -1,5 +1,6 @@
 """vLLM V1 eager head extension with independently scoped scientific streams."""
 from collections import defaultdict
+import math
 import torch
 from .paper_rng import ScientificStream
 
@@ -19,7 +20,24 @@ def probe_sample(raw, stream, width):
 
 
 class PaperWorker:
+    def finish_paper_prefill(self):
+        self.paper_accepting=False
+        return not self.paper_prefills
+
+    def take_paper_prefill(self,tag):
+        return self.paper_prefills.pop(tag)
+
+    def preload_paper_actor(self,path):
+        from .policy import Actor
+        device=next(self.get_model().parameters()).device
+        actor=Actor(path).to(device)
+        actor.predict_tensor(torch.zeros((1,actor.mean.numel()),device=device)).item()
+        self.paper_actors[path]=actor
+        return True
+
     def install_paper(self, cfg):
+        self.paper_accepting=True
+        self.paper_prefills = {}
         self.paper_cfg = cfg
         self.paper_traces = {}
         self.paper_actors = {}
@@ -34,11 +52,16 @@ class PaperWorker:
             ids = runner.input_batch.req_ids
             if len(ids) != len(hidden) or len(hidden) != len(logits):
                 raise RuntimeError("Unsupported vLLM multi-step/speculative layout")
+            if self.paper_accepting:
+                from .paper_prefill import capture
+                if capture(self,head,hidden,logits):return logits
             source = cfg["source"]
             triggers = source["trigger_ids"]
             close = source["close_think_id"]
             ends = {*source["eos_ids"], close}
             modes = [runner.requests[rid].sampling_params.extra_args["paper"]["mode"] for rid in ids]
+            from .paper_numerics import check_raw_logits
+            check_raw_logits(logits)
             if all(mode=="native" for mode in modes):
                 return logits
             candidates = logits.argmax(-1)
@@ -127,6 +150,8 @@ class PaperWorker:
                                            steps, [s["history"] for s in states], budget=cfg["formal_main_budget"])
                     ps=actor.predict_tensor(hidden[indices],cheap).reshape(-1).tolist()
                 for i,s,step,top,alt,valid,p in zip(indices,states,steps,candidates,alts,support,ps):
+                    if not math.isfinite(p) or not 0<=p<=1:
+                        raise ValueError("Invalid controller probability")
                     u=s["stream"].uniform() if mode=="RandomSuppress" else None
                     ask=u<.5 if u is not None else p>.5
                     use=ask and valid

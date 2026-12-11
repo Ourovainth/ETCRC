@@ -1,6 +1,7 @@
 """Protocol regressions with deterministic synthetic logits. No GPU or model needed."""
 import json
 import tempfile
+from paper_test_host import fixture_shard
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -80,6 +81,38 @@ class PaperTreeTest(unittest.TestCase):
                 out=Path(td)/fam
                 result=pt.fit(root,out,depth=1,family=fam,model_key='toy',revision='abc',expected_questions=2)
                 self.assertEqual(result['eligible_questions'],1)
+                self.assertGreater(pt.read(out/'training.json')['elapsed_seconds'],0)
+                from runner import paper_campaign as pc
+                row=dict(config_id='toy',model_key='toy',train_depth='1',feature_family=fam,
+                         train_archive='results/paper-v0.2/{campaign_id}/k4',
+                         controller_dir='results/paper-v0.2/{campaign_id}/controller')
+                base=Path(td)
+                if not (base/'k4').exists():(base/'k4').symlink_to(root)
+                (base/'controller').mkdir(exist_ok=True)
+                link=base/'controller/fit'
+                link.unlink(missing_ok=True);link.symlink_to(out)
+                with patch.dict(pc.PAPER_MODELS,{'toy':{'revision':'abc','hidden_size':40}}), patch.object(pc,'contract',return_value={'panels':dict(
+                        train_ids_sha256=pt.sha([r['question_id'] for r in rows]),train_rows_sha256=pt.sha(rows))}):
+                    self.assertEqual(pc.candidates(base,row),result['models'])
+                    with patch.object(pc,'contract',return_value={'panels':dict(train_ids_sha256=pt.sha(['other']),
+                            train_rows_sha256=pt.sha(rows))}), self.assertRaisesRegex(ValueError,'frozen training panel'):
+                        pc.candidates(base,row)
+                    with self.assertRaisesRegex(ValueError,'configuration mismatch'):
+                        pc.candidates(base,dict(row,train_depth='2'))
+                    valid=[dict(question_id='q')]
+                    if fam=='full_hidden':
+                        for c in result['models']:
+                            for rep in range(1,5):
+                                key=pc.ident(None,'campaign',row,'validation','MATH_validation',rep,valid,c['sha256'])
+                                shard=base/'controller'/'validation'/c['name']/f'r{rep:02d}'/'shards/s0000'
+                                fixture_shard(base,shard,key,0,valid,lambda qs:iter([dict(question_id='q',visible='42',
+                                    G_main=1,G_probe=0,G_estimate=0,calls=[dict(role='main',ids=[42])],events=[])]),
+                                    lambda q,a:dict(question_id='q',correct=1))
+                        pc.validate_receipts(base,row,valid,None,'campaign')
+                        self.assertEqual(pc.selected(base,row,None,'campaign',valid)['epoch'],40)
+                        (shard/'COMPLETE.json').unlink()
+                        with self.assertRaises(FileNotFoundError):
+                            pc.selected(base,row,None,'campaign',valid)
                 self.assertEqual([m['epoch'] for m in result['models']],[40,160,600])
                 score=Actor(out/'e600.pt').predict(np.zeros(40),np.zeros(19))
                 self.assertTrue(0<=score<=1)
@@ -103,11 +136,28 @@ class PaperTreeTest(unittest.TestCase):
             online=cheap_tensor(z[None,:],[0],[0,1],[0],[300],[[(1,0),(200,1)]])[0].numpy()
             np.testing.assert_allclose(offline,online,rtol=1e-6,atol=1e-6)
 
+    def test_shared_pca_fit_artifact(self):
+        rows=[dict(question_id=str(i),group_id=str(i),partition='train',reference='1',difficulty_level=1) for i in range(20)]
+        with tempfile.TemporaryDirectory() as td, patch.object(pt,'NaturalEngine',FakeEngine):
+            root=Path(td)/'archive'
+            pt.collect(dict(revision='abc'),root,rows,model_key='toy',depth=1,encode_prompt=lambda t,q:[4],
+                       profile=dict(hidden_size=40,trigger_ids=[0],close_think_id=2,eos_ids=[3]))
+            args=dict(depth=1,model_key='toy',revision='abc',expected_questions=len(rows))
+            for i,pair in enumerate([('PCA32','PCA32+Cheap'),('PCA32+Cheap','PCA32')]):
+                first=pt.fit(root,Path(td)/f'first{i}',family=pair[0],**args)
+                with patch('scipy.linalg.eigh',side_effect=AssertionError('duplicate PCA fit')):
+                    second=pt.fit(root,Path(td)/f'second{i}',family=pair[1],**args)
+                self.assertEqual(first['shared_pca_sha256'],second['shared_pca_sha256'])
+                self.assertEqual(first['shared_pca_sha256'],pt.file_sha(root/'transforms/k1/pca32.npz'))
+                import shutil
+                shutil.rmtree(root/'transforms')
+
     def test_pca_matching_heads(self):
         rng=np.random.default_rng(4)
         h=rng.normal(size=(50,40)).astype('float32'); c=rng.normal(size=(50,19)).astype('float32')
         x,p=pt.preprocess(h,c,'PCA32')
-        both,p2=pt.preprocess(h,c,'PCA32+Cheap')
+        with patch('scipy.linalg.eigh',side_effect=AssertionError('second PCA fit')):
+            both,p2=pt.preprocess(h,c,'PCA32+Cheap',shared=p)
         np.testing.assert_array_equal(x,both[:,:32])
         np.testing.assert_array_equal(p['basis'],p2['basis'])
         with tempfile.TemporaryDirectory() as td:
@@ -116,6 +166,9 @@ class PaperTreeTest(unittest.TestCase):
             torch.save(dict(method='PaperLinearTree-v0.2',weights=net.state_dict(),family='PCA32+Cheap',
                             dimension=51,prep_sha256=pt.file_sha(path.parent/'prep.npz')),path)
             scores=Actor(path).predict_tensor(torch.from_numpy(h),torch.from_numpy(c))
+            actor=Actor(path)
+            with self.assertRaisesRegex(ValueError,'Nonfinite controller score'):
+                actor.predict_tensor(torch.full((1,40),torch.inf),torch.zeros((1,19)))
             torch.testing.assert_close(scores,net(torch.from_numpy(both)).flatten().sigmoid())
 
     def test_worker_keeps_legal_event_at_eval_boundary_then_honors_natural_close(self):
@@ -138,6 +191,30 @@ class PaperTreeTest(unittest.TestCase):
             self.assertEqual([e['step'] for e in events],[9830,9831])
             self.assertEqual([s[4] for s in trace],[False]*5)
             self.assertEqual([s[5] for s in trace],[True,True,False,False,False])
+
+    def test_prefill_reprojection_and_batch_matches_solo(self):
+        from runner.paper_prefill import capture,verify
+        from types import SimpleNamespace as N
+        prompts=[[2,3],[1]]
+        # Both prompts greedily choose token 0. Swapping their hidden rows must still fail.
+        h=torch.tensor([[4.,1.],[3.,-1.]])
+        model=N(lm_head=torch.nn.Linear(2,2,bias=False))
+        with torch.no_grad():model.lm_head.weight.copy_(torch.eye(2))
+        records={}
+        for idx,group in enumerate([[0],[1],[0,1]]):
+            tags=[f'{idx}-{i}' for i in group]
+            req={t:N(prompt_token_ids=prompts[i],sampling_params=N(extra_args={'paper_prefill':t})) for t,i in zip(tags,group)}
+            w=N(paper_prefills={},model_runner=N(input_batch=N(req_ids=tags),requests=req))
+            self.assertTrue(capture(w,model,h[group],h[group].clone()))
+            for t,i in zip(tags,group):
+                records[t]=dict(w.paper_prefills[t],returned_prompt=prompts[i],tokens=[0])
+        self.assertEqual(len(verify(records,prompts,True)),4)
+        self.assertEqual(len(verify(records,prompts,False)),2)
+        records['2-0']['hidden'],records['2-1']['hidden']=records['2-1']['hidden'],records['2-0']['hidden']
+        with self.assertRaisesRegex(ValueError,'Batched hidden'):
+            verify(records,prompts,True)
+        with self.assertRaises(AssertionError):
+            capture(w,model,h,h.flip(0))
 
     def test_hand_computed_k2_expectation_and_gradient(self):
         # A terminates. S reaches a state in which both requests share one continuation.

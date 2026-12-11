@@ -44,6 +44,36 @@ def author_fixture(*args,**kwargs): return _author_fixture(*args,tok=Tokens(),**
 
 
 class OnlineTests(unittest.TestCase):
+    def test_bare_thinking_eos_resumes_author(self):
+        for model in ('qwen3-8b','deepseek-r1-distill-llama-8b'):
+            for method in ('DEER','CGRS'):
+                with self.subTest(model=model,method=method):
+                    result,calls=author_fixture(model,method,'AIME25',bare_eos=True)
+                    self.assertEqual(calls[0]['tokens'],Tokens().encode('x[EOS]'))
+                    self.assertGreater(calls[1]['probe'],0)
+                    self.assertEqual(result['termination'],'EOS')
+                    for probe,key in [(True,'G_probe'),(False,'G_main')]:
+                        self.assertEqual(result[key],sum(len(c['tokens']) for c in calls if bool(c['probe'])==probe))
+
+    def test_unexpected_confidence_exceptions_propagate(self):
+        for method,target,error in [('DEER','methods.torch.exp',RuntimeError),
+                                    ('CGRS','baseline58.cgrs_complete_v3.checked_certainty',MemoryError)]:
+            with self.subTest(method=method),patch(target,side_effect=error('test failure')):
+                with self.assertRaisesRegex(RuntimeError,'test failure'):
+                    author_fixture('qwen3-8b',method,'AIME25')
+
+    def test_warmed_author_avoids_source_reads_compilation_and_output_directories(self):
+        for method in ('DEER','CGRS'):
+            from runner.paper_online import Online
+            prep=Online.prepare_timing(N(model_key='qwen3-8b'),method,None)
+            self.assertTrue(prep['author_precompiled'])
+            self.assertEqual(len(prep['author_sha256']),64)
+            with patch('pathlib.Path.read_bytes',side_effect=AssertionError('source reread')), \
+                 patch('ast.parse',side_effect=AssertionError('author recompiled')), \
+                 patch('os.makedirs',side_effect=AssertionError('author output directory')):
+                result,_=author_fixture('qwen3-8b',method,'GPQA_D')
+            self.assertEqual(result['termination'],'EOS')
+
     def test_philox_golden_and_seek(self):
         identity=["etcrc-paper-v0.2",2026103005,"qwen3-8b","CGRS","E1","GPQA_D","测/1","cgrs_gate"]
         expected=[.8217682671355601,.6602781270105874,.6727209086822861,.10608799098304234,.01847363265679247]
@@ -165,6 +195,11 @@ class DispatchTests(unittest.TestCase):
         w.model_runner=N(input_batch=N(req_ids=keys),requests=req,seq_lens=N(np=[1]*5))
         raw=torch.tensor([[1.,0.,0.,0.,0.,0.]]*5)
         raw[2,2:]=-torch.inf
+        for invalid in (torch.nan,torch.inf):
+            bad=raw.clone();bad[0,1]=invalid
+            with self.assertRaisesRegex(ValueError,'Invalid raw logits'):
+                head.compute_logits(bad)
+        self.assertEqual(w.paper_traces,{})
         chosen=head.compute_logits(raw).argmax(-1).tolist()
         self.assertEqual(chosen[:4],[0,2,0,0])
         w.model_runner.input_batch.req_ids=list(reversed(keys))

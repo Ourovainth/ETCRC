@@ -1,10 +1,13 @@
 """Recoverable batched validation/test cells; publication requires every expected grade."""
 from pathlib import Path
+from .paper_attempt import Attempt
 import time
+import json
+from collections import Counter
 import shutil
 from .paper_store import canonical,digest,file_hash,json_rows,lock,once,put,put_rows,read
 
-FILES=('expected_keys.jsonl','answers.jsonl','calls.jsonl','events.jsonl','grades.jsonl','errors.jsonl')
+FILES=('expected_keys.jsonl','answers.jsonl','calls.jsonl','events.jsonl','grades.jsonl','errors.jsonl','executions.jsonl')
 
 
 def total(answer):
@@ -66,10 +69,57 @@ def check_seal(folder,identity=None):
     if any(g.get('correct') not in (0,1) or g.get('total_tokens')!=total(a) or
            g.get('answer_sha256')!=digest(a) or g.get('grader_release')!=receipt['identity']['release_digest']
            for a,g in zip(answers,grades)):raise ValueError('Unresolved or misaligned grade')
+    ops=json_rows(p/'executions.jsonl')
+    runs={x['attempt_id']:x for x in ops}
+    if (not ops or len(ops)!=len(runs) or sum(x['status']=='complete' for x in ops)!=1
+            or sorted({x['execution']['host_digest'] for x in ops if 'host_digest' in x['execution']})!=receipt.get('host_digests')
+            or any(a.get('execution_attempt_id') not in runs for a in answers)):
+        raise ValueError('Invalid per-shard execution provenance')
+    tally={qid:Counter() for qid in ids}
+    observed=set()
+    with (p/'calls.jsonl').open() as stream:
+        for line in stream:
+            item=json.loads(line);qid=item['question_id'];idx=item['ledger_call_index'];role=item['role']
+            if qid not in tally or role not in ('main','probe','estimate') or (qid,idx) in observed:
+                raise ValueError('Invalid call in sealed ledger')
+            observed.add((qid,idx))
+            tally[qid][role]+=len(item['output_ids'])
+    if any(any(tally[a['question_id']][k]!=a['G_'+k] for k in ('main','probe','estimate')) for a in answers):
+        raise ValueError('Sealed call ledger differs from attributed Token costs')
+    for a in answers:
+        executed=runs[a['execution_attempt_id']]['execution']
+        if 'host_digest' in executed and not a.get('engine_instance'):
+            raise ValueError('Missing engine prefill provenance')
+    engines=sorted({(runs[a['execution_attempt_id']]['execution']['host_digest'],a['engine_instance'])
+                    for a in answers if a.get('engine_instance') and 'host_digest' in runs[a['execution_attempt_id']]['execution']})
+    if [list(e) for e in engines]!=receipt.get('engines'):
+        raise ValueError('Sealed prefill identity differs')
+    if receipt['identity'].get('profile')=='eval_ratio06_b16384' and (
+            not engines or any(not r['execution'].get('host_digest') for r in ops)):
+        raise ValueError('Formal shard requires execution, host and prefill receipts')
+    engine_hashes={}
+    if receipt['host_digests']:
+        from .paper_store import check_host,safe_id
+        from .paper_prefill_receipt import verify_receipt
+        root=next((x for x in p.parents if (x/'release/hosts').is_dir()),None)
+        if root is None:raise ValueError('Missing referenced host evidence')
+        hosts={h:check_host(root,h,receipt['identity']['release_digest'],receipt['identity']['model_key'])
+               for h in receipt['host_digests']}
+        for h,instance in engines:
+            path=root/'release'/'hosts'/h/'prefill'/(safe_id(instance)+'.json')
+            engine_hashes[str(path.relative_to(root))]=file_hash(path)
+            evidence=read(path)
+            loads={runs[a['execution_attempt_id']]['execution']['concurrency'] for a in answers
+                   if a['engine_instance']==instance and runs[a['execution_attempt_id']]['execution']['host_digest']==h}
+            for concurrency in loads:
+                verify_receipt(evidence,model=receipt['identity']['model_key'],host=h,instance=instance,kind='online',
+                               concurrency=concurrency,host_revision=hosts[h]['revision'])
+    if engine_hashes!=receipt.get('engine_file_sha256'):
+        raise ValueError('Changed sealed prefill evidence')
     return receipt
 
 
-def run_shard(folder,ident,shard_index,questions,generate,grade):
+def run_shard(folder,ident,shard_index,questions,generate,grade,*,execution=None):
     folder=Path(folder);folder.mkdir(parents=True,exist_ok=True)
     ids=[q['question_id'] for q in questions]
     if not ids or len(set(ids))!=len(ids): raise ValueError('Expected unique question IDs')
@@ -82,10 +132,15 @@ def run_shard(folder,ident,shard_index,questions,generate,grade):
         once(folder/'assignment.json',dict(identity=ident,questions=ids))
         def cached(qid,name):return folder/'progress'/digest(qid)/(name+'.json')
         todo=[q for q in questions if not cached(q['question_id'],'answer').exists()]
+        # Recovery after a hard stop between recording timing and publishing the seal.
+        for old in (folder/'attempt_runs').glob('*/end.json'):
+            prev=read(old)
+            if prev['status']=='complete':put(old,dict(prev,status='completed_before_seal'))
+        attempt=Attempt(folder,execution)
         try:
             if todo:
                 pending={q['question_id'] for q in todo}
-                for a in generate(todo):
+                for a in (generate(todo,attempt.call) if execution is not None else generate(todo)):
                     qid=a['question_id']
                     if qid not in pending:raise ValueError('Unexpected or repeated generator output')
                     pending.remove(qid);total(a)
@@ -94,7 +149,12 @@ def run_shard(folder,ident,shard_index,questions,generate,grade):
                         if sum(len(c['ids']) for c in a['calls'] if c['role']==role)!=a[field]:
                             raise ValueError(f'Call ledger differs for {role}')
                     if any(c['role'] not in ('main','probe','estimate') for c in a['calls']):raise ValueError('Unknown call role')
+                    if execution is None:
+                        for i,c in enumerate(a['calls']):
+                            rid=digest([qid,i]);attempt.call('start',qid,rid,c['role']);attempt.call('end',qid,rid,c['role'],len(c['ids']))
+                    a=dict(a,execution_attempt_id=attempt.where.name)
                     put(cached(qid,'answer'),a)
+                    attempt.event('answer',qid)
                 if pending:raise RuntimeError('Backend returned incomplete work')
             answers=[];calls=[];events=[];grades=[]
             for q in questions:
@@ -114,17 +174,33 @@ def run_shard(folder,ident,shard_index,questions,generate,grade):
                                    grader_release=ident['release_digest']))
             log=folder/'attempts'
             errors=[read(p) for p in sorted(log.glob('*.json'))]+[g for g in grades if g['correct'] is None]
-            for filename,rows in zip(FILES,(expected,answers,calls,events,grades,errors)):put_rows(folder/filename,rows)
+            for filename,rows in zip(FILES[:6],(expected,answers,calls,events,grades,errors),strict=True):put_rows(folder/filename,rows)
             if any(g['correct'] not in (0,1) for g in grades):
                 raise RuntimeError('Pending grade; generation preserved. Inspect errors.jsonl before retrying.')
-            seal=dict(schema='paper-shard-v2',shard_id=shard_index,identity=ident,count=len(expected),
+            attempt.finish('complete'); executions=list(Attempt.rows(folder))
+            put_rows(folder/'executions.jsonl',executions)
+            run_by_id={e['attempt_id']:e['execution'] for e in executions}
+            engines=sorted({(run_by_id[a['execution_attempt_id']]['host_digest'],a['engine_instance'])
+                            for a in answers if a.get('engine_instance') and 'host_digest' in run_by_id[a['execution_attempt_id']]})
+            engine_hashes={}
+            if engines:
+                from .paper_store import safe_id
+                root=next(x for x in folder.parents if (x/'release/hosts').is_dir())
+                for h,instance in engines:
+                    rel=f'release/hosts/{safe_id(h)}/prefill/{safe_id(instance)}.json'
+                    engine_hashes[rel]=file_hash(root/rel)
+            seal=dict(engine_file_sha256=engine_hashes,engines=engines,host_digests=sorted({e['execution']['host_digest'] for e in executions if 'host_digest' in e['execution']}),schema='paper-shard-v2',shard_id=shard_index,identity=ident,count=len(expected),
                       file_sha256={n:file_hash(folder/n) for n in FILES})
             put(folder/'COMPLETE.json',seal)
-            check_seal(folder,ident)
+            try:check_seal(folder,ident)
+            except BaseException:
+                (folder/'COMPLETE.json').unlink()
+                raise
             # Only compact the working copies from this shard, after the permanent ledgers validate.
             shutil.rmtree(folder/'progress',ignore_errors=True)
             return seal
-        except Exception as e:
+        except BaseException as e:
+            attempt.finish('failed')
             put(folder/'attempts'/f'{time.time_ns()}.json',dict(error=type(e).__name__,detail=str(e)))
             raise
 

@@ -9,7 +9,7 @@ if __name__=='__main__':
     from argparse import ArgumentParser
     os.environ['PYTHONPATH']=os.pathsep.join([str(ROOT/'src'),str(ROOT/'vendor'),os.environ.get('PYTHONPATH','')])
     sys.path[:0]=[str(ROOT/'src'),str(ROOT/'vendor')]
-    cpu={'plan','status','report','export','import','select'}
+    cpu={'plan','status','export','import'}  # report/select verify CPU torch checkpoint contents in eval env
     env=os.getenv('ETCRC_EVAL_PY',str(ROOT/'.venv-eval/bin/python'))
     if (len(sys.argv)>1 and sys.argv[1] not in cpu and not any(s in sys.argv for s in ('--help','-h'))
         and Path(env).is_file() and not os.getenv('ETCRC_PAPER_EXEC')):

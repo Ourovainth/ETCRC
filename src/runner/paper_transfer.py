@@ -108,6 +108,50 @@ def _inspect(bundle, release_digest, campaign_id):
     return manifest, checksum
 
 
+def _fit_dependencies(root,name,fit,require):
+    """Bind the fit to its matrix archive. Verify the exact ordered view digests at both ends."""
+    from .paper_store import contract,csv_rows,digest,matrix_path
+    p=PurePosixPath(name)
+    rows=[r for r in csv_rows('RUN_MATRIX.csv') if r['method']=='ETCRC' and
+          matrix_path(PurePosixPath('.'),r['controller_dir'])/'fit/models.json'==p]
+    if len(rows)!=1:raise ValueError(f'unknown controller matrix placement: {p}')
+    row=rows[0]
+    spec=contract()
+    archive=PurePosixPath(matrix_path(Path('.'),row['train_archive']))
+    depth=int(row['train_depth'])
+    families={'full_hidden':'FullHidden','cheap':'Cheap','pca32_hidden':'PCA32','pca32_hidden_plus_cheap':'PCA32+Cheap'}
+    family=families[row['feature_family']]
+    if (fit['model_key'],fit['revision'],fit['family'],fit['depth'],fit['prep_file'])!=(
+            row['model_key'],row['audited_revision'],family,depth,'prep.npz'):
+        raise ValueError('fit identity differs from matrix')
+    def source(base,rel,h=None):
+        require(name,base,rel,h)
+        return _read(_path(root,str(base/rel)))
+    manifest=source(archive,'manifest.json')
+    version=digest(manifest)
+    ids=manifest['ids']
+    if (version!=fit['version'] or digest(ids)!=spec['panels']['train_ids_sha256']
+            or manifest['panel_sha256']!=spec['panels']['train_rows_sha256']
+            or (manifest['model_key'],manifest['revision'],manifest['depth'])!=(fit['model_key'],fit['revision'],int(archive.name[1:]))):
+        raise ValueError('fit archive differs from frozen training identity')
+    training=source(p.parent,'training.json',fit['training_sha256'])
+    checks=training['view_sha256']
+    if len(checks)!=len(ids) or fit['inputs']!=digest([version,checks,depth,family,spec['training']['seed']]):
+        raise ValueError('changed fit training view identity')
+    for i,(qid,h) in enumerate(zip(ids,checks,strict=True)):
+        receipt=source(archive,f'{i:04d}/result.json')
+        if (receipt['version'],receipt['question_id'],receipt['views'][f'k{depth}'])!=(version,qid,h):
+            raise ValueError('changed fit view receipt')
+        require(name,archive,f'views/k{depth}/{i:04d}.json',h)
+    if family.startswith('PCA32'):
+        base=archive/'transforms'/f'k{depth}'
+        h=fit['shared_pca_sha256']
+        if not isinstance(h,str) or not re.fullmatch('[0-9a-f]{64}',h):raise ValueError('missing shared PCA32 digest')
+        require(name,base,'pca32.npz',h)
+        if source(base,'identity.json')!=dict(source=digest([version,checks,depth]),sha256=h):
+            raise ValueError('wrong shared PCA32 identity')
+
+
 def _dependencies(root,objects,*,scan=None,discover=False):
     """Verify scientific objects at their declared locator, independently of the transport hashes."""
     deps={}
@@ -127,6 +171,31 @@ def _dependencies(root,objects,*,scan=None,discover=False):
         parts=p.parts
         data=_read(root/name)
         if not isinstance(data,dict):continue
+        hosts=set(data.get('host_digests',[]))
+        for obj in (data.get('execution',{}),data.get('task',{}).get('identity',{})):
+            if isinstance(obj,dict) and obj.get('host_digest'):hosts.add(obj['host_digest'])
+        for h in hosts:
+            if not isinstance(h,str) or not re.fullmatch('[a-f0-9]{64}',h):raise ValueError('Invalid host digest')
+            require(name,PurePosixPath('release/hosts')/h,'environment.json')
+        aux_execution=(parts[0]=='E5_score' and (p.name.startswith('candidate-') or p.name=='answer.json') or
+                       parts[0]=='E6_runtime' and p.name=='COMPLETE.json')
+        if aux_execution:
+            execution=data['execution'];host=execution['host_digest']
+            instance=data['summary']['engine_instance'] if parts[0]=='E6_runtime' else execution['engine_instance']
+            if data.get('engines')!=[[host,instance]]:raise ValueError('auxiliary engine dependency missing')
+        for h,instance in data.get('engines',[]):
+            if h not in hosts or not re.fullmatch('[a-f0-9]{32}',instance):raise ValueError('Invalid engine dependency')
+            base=PurePosixPath('release/hosts')/h/'prefill'
+            checksum=data.get('engine_file_sha256',{}).get(str(base/(instance+'.json')))
+            if not isinstance(checksum,str) or not re.fullmatch('[0-9a-f]{64}',checksum):
+                raise ValueError('missing engine prefill file checksum')
+            require(name,base,instance+'.json',checksum)
+            if aux_execution:
+                from .paper_prefill_receipt import verify_receipt
+                host_record=_read(_path(root,str(base.parent/'environment.json')))
+                verify_receipt(_read(_path(root,str(base/(instance+'.json')))),model=parts[1],host=h,instance=instance,
+                    kind='natural' if parts[0]=='E5_score' else 'online',concurrency=execution['concurrency'],
+                    host_revision=host_record['revision'])
         if p.name=='COMPLETE.json':
             for rel,h in {**data.get('files',{}),**data.get('file_sha256',{})}.items():require(name,p.parent,rel,h)
         if parts[0]=='collection' and len(parts)>=4:
@@ -145,19 +214,24 @@ def _dependencies(root,objects,*,scan=None,discover=False):
                 require(name,base,data['archive'],data['archive_sha256'])
             if p.name=='receipt.json' and 'sha256' in data:
                 require(name,p.parent,'outcome.json',data['sha256'])
+        elif parts[0]=='E6_runtime' and p.name=='COMPLETE.json':
+            base=p.parent
+            require(name,PurePosixPath(*parts[:2]),'hardware.json')
         elif parts[0]=='E5_score':
             base=PurePosixPath(*parts[:2])
             if p.name=='selected.json' and 'candidate_sha256' in data:
                 for rel,h in data['candidate_sha256'].items():require(name,p.parent,rel,h)
                 require(name,p.parent,'identity.json')
+                require(name,p.parent,'pool.json')
             if p.name=='COMPLETE.json' and 'paired' in parts:
                 require(name,base,'panel/selected.json')
         else:
             base=p.parent
         if p.name=='selected.json' and 'validation_seals' in data:
             for rel,h in data['validation_seals'].items():require(name,PurePosixPath(),rel,h)
-            require(name,p.parent,'models.json')
-        if p.name=='models.json' and 'prep_sha256' in data:
+            require(name,p.parent,'models.json',data['fit_sha256'])
+        if parts[0]=='controllers' and p.name=='models.json':
+            _fit_dependencies(root,name,data,require)
             require(name,p.parent,data['prep_file'],data['prep_sha256'])
             require(name,p.parent,'training.json',data['training_sha256'])
         def walk(v):
@@ -189,7 +263,7 @@ def _units(root, objects):
         base = name[:-len('COMPLETE.json')]
         unit = {'path':base.rstrip('/'), 'seal_sha256':objects[name]['sha256']}
         if 'shards' in parts:
-            required = ['expected_keys', 'answers', 'calls', 'grades', 'errors','events']
+            required = ['expected_keys', 'answers', 'calls', 'grades', 'errors','events','executions']
             for kind in required:
                 if base+kind+'.jsonl' not in objects:
                     raise ValueError(f'missing shard {kind} in {base}')
@@ -215,13 +289,14 @@ def _units(root, objects):
             timing=[k for k in files if k.endswith('/timing.json')]
             if len(answers)!=1 or len(timing)!=1 or not any(k.endswith('/warmup.json') for k in files):
                 raise ValueError('E6 incomplete block')
-            from .paper_audits import _timing_summary
-            rows=_read(root/(base+str(_plain(answers[0]))))
-            measured=_timing_summary(rows,task['concurrency'])
-            if (len(set(r['question_id'] for r in rows))!=50 or len(rows)!=50
-                    or any(data['summary'][k]!=v for k,v in measured.items())
-                    or _read(root/(base+str(_plain(timing[0]))))!=data['summary']):
-                raise ValueError('E6 incomplete or inconsistent timing')
+            ident=task['identity']
+            ck=ident['checkpoint_sha256']
+            if (task['model'] not in ('qwen3-8b','qwen3-32b') or not ident.get('campaign') or not ident.get('release_digest')
+                    or (not isinstance(ck,str) or len(ck)!=64 if task['method']=='ETCRC' else ck is not None)
+                    or _read(root/parts[0]/parts[1]/'hardware.json')!=task['hardware']):
+                raise ValueError('wrong E6 identity or hardware')
+            from .paper_audits import verify_timing_payload
+            verify_timing_payload(root/name,data)
         elif parts[0]=='E5_score' and 'paired' in parts:
             d=_read(root/name)
             if parts[-2]!=d['checkpoint_key'] or parts[-3]!=f"r{d['repeat']:02d}" or set(d['files'])!={'A/answer.json','S/answer.json','A/grade.json','S/grade.json'}:
@@ -318,6 +393,19 @@ def import_bundle(bundle, root, *, release_digest, campaign_id):
             for u in manifest['units']:
                 ident=u.get('identity',{})
                 ck=ident.get('checkpoint_sha256')
+                parts=PurePosixPath(u['path']).parts
+                if ck and parts[0] in ('E5_score','E6_runtime'):
+                    from .paper_store import resolve_config,matrix_path
+                    row=resolve_config(parts[1],'tree')
+                    fit=matrix_path(Path('.'),row['controller_dir'])/'fit'
+                    def combined(rel):
+                        name=str(rel)
+                        return _path(staged/'payload' if name in manifest['objects'] else root,name)
+                    selection=_read(combined(fit/'selected.json'))
+                    winner=selection['checkpoint']
+                    if (selection['release_digest']!=release_digest or winner['sha256']!=ck
+                            or winner['file']!=f"e{selection['selected_epoch']}.pt" or _digest(combined(fit/winner['file']))!=ck):
+                        raise ValueError('auxiliary delivery does not match main selected controller')
                 if ck:
                     delivered=any(n.startswith('controllers/') and n.endswith('.pt') and m['sha256']==ck for n,m in manifest['objects'].items())
                     received=any(p.is_file() and not p.is_symlink() and _digest(p)==ck for p in _path(root,'controllers').glob('*/*/fit/*.pt'))

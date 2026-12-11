@@ -13,6 +13,30 @@ GUARD = re.compile(r"""__|[\x00;'"\x60]|\b(import|eval|exec|compile|open|lambda|
 DATASETS = {'math','amc','aime','aime25','gpqa'}
 
 
+def checked_symbolic_call(func,*args,timeout=3,**kwargs):
+    """The pinned grader child writes one boolean. Missing output is an error."""
+    import multiprocessing
+    from queue import Empty
+    from contextlib import ExitStack
+    with ExitStack() as stack:
+        ctx=multiprocessing.get_context('fork')
+        queue=ctx.Queue()
+        stack.callback(queue.close)
+        child=ctx.Process(target=func,args=(*args,queue),kwargs=kwargs)
+        child.start()
+        try:
+            child.join(timeout)
+            if child.is_alive():
+                raise TimeoutError('symbolic comparison timed out')
+            if child.exitcode:
+                raise RuntimeError(f'symbolic comparison exited with status {child.exitcode}')
+            try:return queue.get(timeout=1)
+            except Empty as exc:raise RuntimeError('symbolic comparison returned no result') from exc
+        finally:
+            if child.is_alive():child.kill();child.join()
+            child.close()
+
+
 def load_grader():
     path=Path(os.getenv('ETCRC_SCORER',ROOT/'.scorer'))
     sys.path[:0]=[str(path/'antlr47'),str(path/'deps'),str(ROOT/'vendor/deer_score')]
@@ -20,7 +44,8 @@ def load_grader():
     sys.path.pop(0)
     for name in list(sys.modules):
         if name=='antlr4' or name.startswith('antlr4.'):sys.modules.pop(name)
-    from utils.grader import check_is_correct
+    from utils import grader
+    grader.call_with_timeout=checked_symbolic_call
     from utils.parser import extract_answer,parse_ground_truth,strip_string
 
     def grade(q, ans):
@@ -30,7 +55,7 @@ def load_grader():
         gold=parse_ground_truth({'answer':q['reference']},dataset)[1]
         review=any(GUARD.search(str(x)) for y in (gold,pred) for x in (y,strip_string(y)))
         failed=ans['termination']=='METHOD_CONFIDENCE_FAILURE'
-        correct=0 if failed else None if review else int(check_is_correct(pred,gold))
+        correct=0 if failed else None if review else int(grader.check_is_correct(pred,gold))
         return dict(question_id=q['question_id'],correct=correct,pred=pred,gold=gold,
                     status='review' if correct is None else 'graded',termination=ans['termination'])
     return grade
@@ -67,13 +92,13 @@ class Grader:
         if not data:raise RuntimeError('grader exited unexpectedly; check scorer environment')
         return json.loads(data)
     def __call__(self,q,ans):
-        if self.proc is None:self.start()
         payload=[{k:q[k] for k in ('question_id','dataset','reference') if k in q},
                  {k:ans[k] for k in ('visible','termination')}]
         try:
+            if self.proc is None:self.start()
             self.proc.stdin.write(json.dumps(payload)+'\n');self.proc.stdin.flush()
             return self.line(self.timeout)
-        except (TimeoutError,BrokenPipeError,RuntimeError) as exc:
+        except (OSError,RuntimeError,json.JSONDecodeError) as exc:
             self.close()
             return dict(question_id=q['question_id'],correct=None,status='grader_error',error=str(exc))
     def close(self):

@@ -1,0 +1,57 @@
+{
+  "scope": "Engineering acceptance only; no paper benchmark answers. GPQA constant probes use frozen evaluation labels to audit position distribution, not model performance.",
+  "gpqa": {
+    "source_questions": 198,
+    "verified_official_options": 198,
+    "constant_A_B_C_D_scores_out_of_198": [
+      50,
+      50,
+      49,
+      49
+    ],
+    "constant_forward_calls": 0,
+    "legacy_sha256": "8dd01d76c4fb9d9c553b4d310ed35bc3b5df22308d2de12f715fe6084de9d4b9",
+    "paper_sha256": "72ad715bc06c25e65eb98b3e8608ea0cd19324bd901ef49d47f9d3d788d72b33",
+    "other_test_records_byte_identical": 600
+  },
+  "cpu_fidelity": {
+    "profiles": 9,
+    "method_records": 45,
+    "fixtures": 247,
+    "adapter_hashes_checked": 468
+  },
+  "synthetic_tree": {
+    "status": "PASS",
+    "fixture_only": true,
+    "physical_carriers": 5,
+    "scored_hidden_width": 128,
+    "root_count": 3,
+    "leaf_count": 10,
+    "epochs": [
+      40,
+      160,
+      600
+    ],
+    "cpu_score": 0.8160054683685303,
+    "gpu_score": 0.8160054683685303
+  },
+  "real_7b_shard": {
+    "status": "PASS",
+    "synthetic_only": true,
+    "model": "deepseek-r1-distill-qwen-7b",
+    "revision": "916b56a44061fd5cd7d6a8fb632557ed4f724f60",
+    "method": "NoThinking",
+    "imported_grades": [
+      1,
+      1
+    ],
+    "finished_calls": 2,
+    "tokens": {
+      "estimate": 0,
+      "main": 161,
+      "probe": 0
+    },
+    "validated_engine_receipts": 1
+  },
+  "prefill": "audit-fix-prefill.json"
+}

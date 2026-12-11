@@ -62,7 +62,9 @@ def data_assets(data,sources,offline,check):
         from prepare_downloads import prepare_data
         prepare_data(sources,data)
     for name,digest in panels.items(): verify(data/name,digest)
-    print(f'Verified 2 question panels, 7 MATH training sources, E5/E6 indices and protocol artifacts. {data}')
+    from runner.paper_gpqa import materialize
+    paper_panel=materialize(data,PAPER_DIR,cfg['panels'],check=check)
+    print(f'Verified original panels, revised paper panel {paper_panel.name}, 7 MATH training sources and E5/E6 indices. {data}')
 
 
 def check_snapshot(path,profile):

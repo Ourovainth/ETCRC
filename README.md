@@ -4,6 +4,8 @@
 
 **[直接查看全部正式实验的 88 条启动命令](#paper-commands)**
 
+**论文题单修订。** 本版保留旧的 `data/evaluation.jsonl`，论文入口使用 `data/evaluation.gpqa-options-v2.jsonl`。安装命令自动重建两版。GPQA-D 的 198 个正确选项已逐题核对官方文本，重新排列后 A/B/C/D 分别是 50/50/49/49。其余 600 道测试题逐字节保持不变。升级已有主机请拉取本版，重新执行下方 setup（已有权重可复用）并使用新的 campaign 名称；不要向旧 campaign 续写。[修订依据、验证办法和复用范围](docs/PAPER_V02_AUDIT_FIXES.md)
+
 ## 在新主机上开始
 
 需要可读取仓库的账号、Git、Linux x86_64、Python 3.11（含 venv）、支持锁定 CUDA 构建的 NVIDIA 驱动，以及有权访问的数据和模型。以下命令以单张卡运行 Qwen3-8B。每个实例在单卡上放下 BF16 权重和 32,768 上下文的 KV；32B 需要相应容量。部署在多机时，先约定相同的 Git 提交和 campaign 名称。
@@ -11,7 +13,7 @@
 ```bash
 git clone --branch main https://github.com/Ourovainth/ETCRC.git
 cd ETCRC
-export ETCRC_CAMPAIGN=acl_v02_01
+export ETCRC_CAMPAIGN=acl_v02_gpqa_v2_01
 bash setup_paper.sh --model qwen3-8b
 python3.11 paper.py doctor --model qwen3-8b --gpu 0
 ```
@@ -207,7 +209,7 @@ python3.11 paper.py random --model qwq-32b --gpu 0
 
 ### E3　决策前输入消融（9 条）
 
-三个指定骨干各运行 Cheap、PCA-32 Hidden 和 PCA-32 Hidden + Cheap。全维 Hidden 的参照取自 E1。建议先完成同骨干的 E1 采树，这三条命令可共用其归档，各自训练、选轮并评测。
+三个指定骨干各运行 Cheap、PCA-32 Hidden 和 PCA-32 Hidden + Cheap。全维 Hidden 的参照取自 E1。建议先完成同骨干的 E1 采树，这三条命令可共用其归档，各自训练、选轮并评测。 每个骨干先启动的 PCA32 拟合任务会生成采树目录下的 `transforms/k3/pca32.npz` 和 `identity.json`。两臂读取同一份中心、投影基和尺度，允许任意启动顺序。跨机时需传送此目录。正式评测、E5 和 E6 在装入控制器前会重验训练清单、对应深度的视图及其逐题收据，并回放全部候选的验证评分。
 
 ```bash
 # Qwen3-8B
@@ -293,7 +295,7 @@ python3.11 scripts/paper_assign.py --campaign "$ETCRC_CAMPAIGN" --sites site_a,s
 
 五集规模依次为 MATH500 500、AMC23 40、AIME24 30、AIME25 30、GPQA_D 198。验收目标是 84 个唯一配置，正式五集共 268,128 个作答，另有 25,200 个验证作答。E2–E4 的引用不增加作答数。
 
-外机将已封存分片导出成目录，保留原样传到获授权的存储。下面的例子使用 Vanilla 的 MATH500 第一片。多片可重复传入 `--include`。涉及树或控制器时一同交付清单引用的 Hidden、视图、权重、预处理与验证证据。不要用 `git add -f results` 公开上传题面、参考答案或模型轨迹。
+外机将已封存分片导出成目录，保留原样传到获授权的存储。下面的例子使用 Vanilla 的 MATH500 第一片。多片可重复传入 `--include`。交付一个获选控制器时可单独指定矩阵中的 `<controller_dir>/fit/selected.json`（路径相对 campaign 根目录）。导出会按训练矩阵补齐 500 题的训练视图、采树回执及所引用的原始轨迹与 Hidden，并包含权重、预处理、共享 PCA 变换（如适用）和验证分片。包可能接近整份物理采树归档。建议同一归档的多个控制器在同一包中导出，避免跨包重复复制。不要用 `git add -f results` 公开上传题面、参考答案或模型轨迹。
 
 ```bash
 python3.11 paper.py export --bundle /tmp/etcrc-part-001 \

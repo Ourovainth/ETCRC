@@ -1,7 +1,7 @@
 """Paper v0.2. One resident engine, independent question programs and request-scoped hooks."""
 from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError
 from queue import Queue
-from tempfile import TemporaryDirectory
+from functools import lru_cache
 from threading import Event
 from time import perf_counter_ns
 from pathlib import Path
@@ -13,6 +13,11 @@ from .paper_rng import ScientificStream
 from .cli import ROOT, encode
 
 METHODS = {"Vanilla","NoThinking","TALE-EP","DEER","CGRS","ETCRC","AlwaysSuppress","RandomSuppress-0.5"}
+
+
+@lru_cache(maxsize=1)
+def prompt_settings():
+    return json.loads((ROOT/"configs/prompt_baselines.json").read_text())
 
 
 class Session:
@@ -36,7 +41,7 @@ class Session:
         stream = ("deer_probe" if self.method=="DEER" else "cgrs_probe") if probe else (
             "cgrs_gate" if mode=="gate" else "random_action" if mode=="RandomSuppress-0.5" else None)
         spec = dict(mode="RandomSuppress" if mode=="RandomSuppress-0.5" else mode,probe=probe,gate=gate,
-                    cgrs_ids=self.cgrs_ids,checkpoint=self.checkpoint)
+                    cgrs_ids=self.cgrs_ids,checkpoint=self.checkpoint,ledger_role=role)
         if stream:
             identity=["etcrc-paper-v0.2",self.seed,self.model_key,self.method,self.stage,self.q.get("paper_dataset") or {"gpqa":"GPQA_D","amc":"AMC23","aime":"AIME24","aime25":"AIME25","math":"MATH500"}.get(self.q["dataset"],self.q["dataset"]),self.q["question_id"],stream]
             cursor=self.cursors.get(stream,0)
@@ -89,6 +94,7 @@ class Online:
         self.engine=LLM(model=runtime["model_path"],dtype="bfloat16",max_model_len=self.cfg["context"],
             tensor_parallel_size=1,max_num_seqs=concurrency,max_num_batched_tokens=2048,enable_chunked_prefill=True,
             enable_prefix_caching=True,enforce_eager=True,gpu_memory_utilization=runtime["gpu_memory_utilization"],
+            kv_cache_memory_bytes=runtime.get("kv_cache_memory_bytes"),
             seed=seed,generation_config="vllm",worker_extension_cls="runner.paper_worker.PaperWorker")
         self.tok=self.engine.get_tokenizer()
         audits=json.loads((ROOT/"configs/paper/references/tokenizer_audit_2026-12-11.json").read_text())
@@ -99,6 +105,25 @@ class Online:
             self.close()
             raise ValueError("CGRS 14-ID tokenizer audit mismatch")
         self.engine.collective_rpc("install_paper",args=(self.cfg,))
+        from .paper_prefill import accept
+        try:
+            self.prefill=accept(self.engine,self.tok,runtime,model_key,'online',concurrency,
+                                Path(runtime.get('workspace',ROOT))/'logs'/'paper'/'prefill')
+        except BaseException:
+            self.close()
+            raise
+
+    def prepare_timing(self,method,checkpoint):
+        if method=="ETCRC":
+            results=self.engine.collective_rpc("preload_paper_actor",args=(str(Path(checkpoint).resolve()),))
+            if not results or not all(results):raise RuntimeError("ETCRC actor preload failed")
+        details={}
+        if method in ("DEER","CGRS"):
+            from .paper import prepare_author
+            details=prepare_author(self.model_key,method)
+        elif method in ("TALE-EP","NoThinking"):
+            prompt_settings()
+        return dict(method=method,actor_preloaded=method=="ETCRC",**details)
 
     def reset_prefix_cache(self):
         return self.engine.llm_engine.reset_prefix_cache()
@@ -121,11 +146,10 @@ class Online:
         q=dict(q,prompt=list(encode(self.tok,self.cfg,q["question"])))
         if method in ("TALE-EP","NoThinking"):
             code="TALE" if method=="TALE-EP" else method
-            settings=json.loads((ROOT/"configs/prompt_baselines.json").read_text())[code]
+            settings=prompt_settings()[code]
             r=generate_prompt_baseline(session,self.tok,self.cfg,code,q,settings)
         elif method in ("CGRS","DEER"):
-            with TemporaryDirectory(prefix="etcrc-author-") as tmp:
-                r=paper_author(session,self.model_key,method,q,tmp)
+            r=paper_author(session,self.model_key,method,q,"in-memory")
         else:
             _,ids,_=session.generate(q["prompt"],self.cfg["formal_main_budget"])
             eos=ids[-1] in self.cfg["source"]["eos_ids"]
@@ -142,13 +166,13 @@ class Online:
         end=perf_counter_ns()
         return dict(dict(G_probe=0,G_estimate=0),**r) | dict(question_id=q["question_id"],qid=q["question_id"],
             dataset=q["dataset"],method=method,repeat=repeat,stage=stage,prompt_ids=q["prompt"],output_ids=main,
-            calls=calls,events=events,visible=visible,forced_close=any(e.get("forced_close") for e in events),
+            calls=calls,events=events,visible=visible,engine_instance=getattr(self,'prefill',{}).get('engine_instance'),forced_close=any(e.get("forced_close") for e in events),
             rng=session.snapshots,started_ns=start,finished_ns=end,seconds=(end-start)/1e9,
             prefill_requests=len(calls),prompt_tokens=sum(c["input_length"] for c in calls),
             cached_prompt_tokens=(sum(c["num_cached_tokens"] for c in calls) if all(isinstance(c["num_cached_tokens"],int) for c in calls) else None),
             committed_decode_tokens=sum(len(c["ids"]) for c in calls),uncommitted_head_steps=sum(len(c["uncommitted_head_tokens"]) for c in calls))
 
-    def run(self,method,questions,*,stage,repeat,checkpoint=None,concurrency=None):
+    def run(self,method,questions,*,stage,repeat,checkpoint=None,concurrency=None,call_observer=None):
         from vllm import SamplingParams
         from vllm.sampling_params import RequestOutputKind
         repeat=int(str(repeat).removeprefix("r"))
@@ -207,13 +231,17 @@ class Online:
                     sp=SamplingParams(temperature=0.,top_p=1.,max_tokens=limit,stop=stops or None,
                         stop_token_ids=self.cfg["source"]["eos_ids"],skip_special_tokens=False,spaces_between_special_tokens=False,
                         extra_args={"paper":spec},output_kind=RequestOutputKind.FINAL_ONLY)
+                    if call_observer:
+                        call_observer("start",key[1],rid,spec["ledger_role"])
                     self.engine.llm_engine.add_request(rid,dict(prompt_token_ids=ids),sp)
-                    pending[rid]=(future,spec["mode"])
+                    pending[rid]=(future,spec["mode"],key[1],spec.get("ledger_role","main"))
                 if not pending: continue
                 for answer in self.engine.llm_engine.step():
                     if not answer.finished: continue
                     rid=answer.request_id
-                    future,mode=pending.pop(rid)
+                    future,mode,qid,role=pending.pop(rid)
+                    if call_observer:
+                        call_observer("end",qid,rid,role,len(answer.outputs[0].token_ids))
                     trace=(dict(tokens=list(answer.outputs[0].token_ids),events=[],rows=[]) if mode=="native"
                            else self.engine.collective_rpc("take_paper_trace",args=(rid,))[0])
                     future.set_result((answer,trace))

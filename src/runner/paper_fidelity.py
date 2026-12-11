@@ -14,7 +14,7 @@ from .paper import GPQA_SUFFIX,paper_author
 from .paper_online import Session
 from .profiles import PAPER_MODELS,paper_config
 
-def author_fixture(model,method,dataset,*,probe_score=1.,marker=True,low_loops=0,short=False,near=False,tok=None):
+def author_fixture(model,method,dataset,*,probe_score=1.,marker=True,low_loops=0,short=False,near=False,bare_eos=False,tok=None):
     if tok is None: raise ValueError('Supply a tokenizer')
     encode_ids=lambda text: tok.encode(text,add_special_tokens=False)
     cfg=paper_config(dict(revision=PAPER_MODELS[model]["revision"]),model)
@@ -30,6 +30,7 @@ def author_fixture(model,method,dataset,*,probe_score=1.,marker=True,low_loops=0
             if not any(x in reply for x in stops) and len(tok.encode(reply))<limit:
                 reply='x'*(limit-len(tok.encode(reply)))+reply
             if short: reply=tok.eos_token
+        elif bare_eos and not calls: reply='x'+tok.eos_token
         elif not calls or len([c for c in calls if c['probe']])<low_loops:
             text='z'
             if near:
@@ -143,6 +144,11 @@ def author_cases(model,method,tok):
         check(sum(len(c['tokens']) for c in calls if c['probe'])==r['G_probe'] and
               sum(len(c['tokens']) for c in calls if not c['probe'])==r['G_main'],'Author ledger mismatch')
         cases.append(dict(case=dataset,requests=calls,observations=r['author_events'],terminal=r['author_terminal']))
+    r,c=author_fixture(model,method,'AIME25',bare_eos=True,tok=tok)
+    check(r['termination']=='EOS' and c[0]['tokens'][-1]==tok.eos_token_id and c[1]['probe']
+          and r['G_main']==sum(len(x['tokens']) for x in c if not x['probe'])
+          and r['G_probe']==sum(len(x['tokens']) for x in c if x['probe']), 'Bare EOS interrupted author flow')
+    cases.append(dict(case='bare thinking EOS',requests=c,termination=r['termination']))
     if method=='DEER':
         r,c=author_fixture(model,method,'AIME25',short=True,tok=tok)
         check(r['termination']=='METHOD_CONFIDENCE_FAILURE','Undefined GM should be reported')
@@ -182,9 +188,9 @@ def report(runtime,model_key,method,destination):
                'TALE-EP':dict(estimator_T=0,estimator_limit=256,parse='first [[nonnegative ASCII integer]], missing=-1'),
                'NoThinking':dict(fixed_prefix='Okay, I think I have finished thinking.'),'Vanilla':dict(extra_calls=0)}
     relevant={paths[method],'src/runner/paper.py','src/runner/paper_worker.py','src/runner/paper_online.py','src/runner/paper_fidelity.py',
-              'src/runner/paper_rng.py','src/runner/prompt_baselines.py','configs/prompt_baselines.json'}
+              'src/runner/paper_rng.py','src/runner/paper_numerics.py','src/runner/prompt_baselines.py','configs/prompt_baselines.json'}
     if method in ('DEER','CGRS'):
-        relevant.update(['vendor/methods.py','vendor/baseline58/cgrs_cpu.py','vendor/baseline58/cgrs_complete_v3.py'])
+        relevant.update(['vendor/methods.py','vendor/baseline58/cgrs_cpu.py','vendor/baseline58/cgrs_complete_v3.py','vendor/baseline58/cgrs_v3_components.py'])
     if method=='CGRS':relevant.add('vendor/upstream_patched/cgrs/crgs.py')
     hashes={str(p):hashlib.sha256((ROOT/p).read_bytes()).hexdigest() for p in sorted(relevant)}
     folder=Path(destination)/model_key/method;folder.mkdir(parents=True,exist_ok=True)

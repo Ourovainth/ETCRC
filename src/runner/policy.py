@@ -166,7 +166,10 @@ class Actor(nn.Module):
             if cheap is None or cheap.shape[-1]!=19:
                 raise ValueError('Expected 19 causal Cheap fields')
             parts.append((cheap.double()-self.cheap_mean)/self.cheap_scale)
-        return self.network(torch.cat(parts,dim=-1).float()).squeeze(-1).sigmoid()
+        score=self.network(torch.cat(parts,dim=-1).float()).squeeze(-1)
+        if not torch.isfinite(score).all():
+            raise ValueError('Nonfinite controller score')
+        return score.sigmoid()
 
     def predict(self, hidden, cheap=None):
         h=torch.as_tensor(hidden,device=self.network.weight.device)

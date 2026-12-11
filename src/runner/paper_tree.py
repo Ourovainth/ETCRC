@@ -21,7 +21,7 @@ from runner.carriers import CarrierDecoder, Missing
 from runner.policy import (CHEAP_KEYS, FAMILIES, cheap_from_observation, path_probabilities)
 from treecore.greedy_stage1 import family as token_family, COMPACT_LOGITS, compact_action
 from treecore.main_tree import QuestionTree, immutable_json
-from treecore.math500_policy import grade_math500, GRADER_VERSION
+from treecore.math500_policy import grade_paper_leaf as grade_math500, PAPER_GRADER_VERSION as GRADER_VERSION
 from treecore.value_dataset import atomic_json, encoded, file_sha
 
 PROFILE = 'collect_natural_b16384'
@@ -61,6 +61,13 @@ class NaturalEngine:
                           worker_extension_cls='runner.carrier_hook.CarrierControls')
         self.engine.collective_rpc('install_carriers',args=(str(self.root),dict(
             formal_main_budget=BUDGET,think_ratio=None,source=dict(profile,paper_capture=True))))
+        from .paper_prefill import accept
+        try:
+            self.prefill=accept(self.engine,self.tokenizer,runtime,runtime.get('_model_key',runtime.get('model_profile',str(runtime['model_path']))),
+                                'natural',batch_size,self.root/'prefill')
+        except BaseException:
+            self.close()
+            raise
         self.active={}
         self.ready=[]
 
@@ -401,7 +408,7 @@ def _scale(a):
     return np.where(a<1e-9,1.,a)
 
 
-def preprocess(hidden, cheap, family):
+def preprocess(hidden, cheap, family, shared=None):
     """All input rows must be unique decision nodes reachable in this view."""
     family=ALIASES.get(family,family)
     prep={}
@@ -411,18 +418,21 @@ def preprocess(hidden, cheap, family):
         h=np.array(hidden,dtype=np.float64,copy=True)
         if h.ndim!=2 or not np.isfinite(h).all():
             raise ValueError('Invalid hidden observations')
-        prep['mean']=h.mean(0)
+        prep['mean']=h.mean(0) if shared is None else shared['mean']
         h-=prep['mean']
         if family.startswith('PCA32'):
             if min(h.shape)<32: raise ValueError('PCA-32 requires at least 32 observations and hidden dimensions')
-            from scipy.linalg import eigh
-            _, vectors=eigh(h.T @ h, subset_by_index=[h.shape[1]-32,h.shape[1]-1],check_finite=False)
-            basis=vectors[:,::-1].T.copy()
-            pivot=basis[np.arange(32),np.argmax(abs(basis),axis=1)]
-            basis*=np.where(pivot<0,-1.,1.)[:,None]
+            if shared is None:
+                from scipy.linalg import eigh
+                _, vectors=eigh(h.T @ h, subset_by_index=[h.shape[1]-32,h.shape[1]-1],check_finite=False)
+                basis=vectors[:,::-1].T.copy()
+                pivot=basis[np.arange(32),np.argmax(abs(basis),axis=1)]
+                basis*=np.where(pivot<0,-1.,1.)[:,None]
+            else:
+                basis=shared['basis']
             prep['basis']=basis
             projected=h @ basis.T
-            prep['pca_scale']=_scale(projected.std(0))
+            prep['pca_scale']=_scale(projected.std(0)) if shared is None else shared['pca_scale']
             parts.append(projected/prep['pca_scale'])
         else:
             prep['scale']=_scale(h.std(0))
@@ -437,8 +447,9 @@ def preprocess(hidden, cheap, family):
     return np.concatenate(parts,axis=1).astype(np.float32),prep
 
 
-def fit(collection_dir, fit_dir, *, depth, family, model_key, revision, expected_questions=500, expected_ids=None):
+def fit(collection_dir, fit_dir, *, depth, family, model_key, revision, expected_questions=500, expected_ids=None, expected_panel=None, release_digest=None):
     """Fit once for 600 full-batch epochs and publish three checksum-bound candidates."""
+    start=time.monotonic()
     root=Path(collection_dir).resolve()
     out=Path(fit_dir)
     out.mkdir(parents=True,exist_ok=True)
@@ -449,6 +460,8 @@ def fit(collection_dir, fit_dir, *, depth, family, model_key, revision, expected
         manifest.get('model_key'),manifest.get('revision'),manifest.get('budget')) != (
             'etcrc-paper-v0.2-tree',PROFILE,None,False,model_key,revision,BUDGET):
         raise ValueError('Expected natural collection for the selected model')
+    if expected_panel is not None and manifest['panel_sha256']!=sha(expected_panel):
+        raise ValueError('Training panel content differs from frozen data')
     ids=manifest['ids']
     if len(ids)!=len(set(ids)) or len(ids)!=expected_questions or (expected_ids is not None and list(expected_ids)!=ids):
         raise ValueError('Training panel membership changed')
@@ -512,9 +525,15 @@ def fit(collection_dir, fit_dir, *, depth, family, model_key, revision, expected
     with locked(out/'fit.lock'):
         if (out/'models.json').exists():
             saved=read(out/'models.json')
-            if saved['inputs']!=identity or any(file_sha(out/m['file'])!=m['sha256'] for m in saved['models']) or (
+            if saved.get('release_digest')!=release_digest or saved['inputs']!=identity or any(file_sha(out/m['file'])!=m['sha256'] for m in saved['models']) or (
                     file_sha(out/'prep.npz')!=saved['prep_sha256'] or file_sha(out/'training.json')!=saved['training_sha256']):
                 raise ValueError('Different inputs or corrupt fit')
+            if family.startswith('PCA32'):
+                transform=root/'transforms'/f'k{depth}'/'pca32.npz'
+                checksum=file_sha(transform)
+                if saved['shared_pca_sha256']!=checksum or read(transform.parent/'identity.json')!=dict(
+                        source=sha([version,view_checks,depth]),sha256=checksum):
+                    raise ValueError('Shared PCA32 transform mismatch')
             return saved
         import contextlib
         try:
@@ -523,7 +542,25 @@ def fit(collection_dir, fit_dir, *, depth, family, model_key, revision, expected
         except ImportError:
             limit=contextlib.nullcontext()
         with limit:
-            x,prep=preprocess(hidden,cheap,family)
+            shared_sha=None
+            if family.startswith('PCA32'):
+                tdir=root/'transforms'/f'k{depth}'
+                tdir.mkdir(parents=True,exist_ok=True)
+                artifact=tdir/'pca32.npz'
+                meta=tdir/'identity.json'
+                source=sha([version,view_checks,depth])
+                with locked(tdir/'write.lock'):
+                    if not meta.exists():
+                        _,basis_prep=preprocess(hidden,None,'PCA32')
+                        np.savez(artifact,**basis_prep)
+                        atomic_json(meta,dict(source=source,sha256=file_sha(artifact)))
+                    if read(meta)!=dict(source=source,sha256=file_sha(artifact)):
+                        raise ValueError('Shared PCA32 transform mismatch')
+                    with np.load(artifact,allow_pickle=False) as transform:
+                        x,prep=preprocess(hidden,cheap,family,transform)
+                    shared_sha=file_sha(artifact)
+            else:
+                x,prep=preprocess(hidden,cheap,family)
         reference=x[0].tolist()
         np.savez(out/'prep.npz',**prep)
         prep_sha=file_sha(out/'prep.npz')
@@ -552,16 +589,16 @@ def fit(collection_dir, fit_dir, *, depth, family, model_key, revision, expected
                 name=f'e{epoch}'
                 fp=out/(name+'.pt')
                 tmp=fp.with_suffix('.tmp')
-                torch.save(dict(weights=net.state_dict(),method='PaperLinearTree-v0.2',dimension=x.shape[1],
+                torch.save(dict(weights=net.state_dict(),epoch=epoch,release_digest=release_digest,method='PaperLinearTree-v0.2',dimension=x.shape[1],
                                 model_key=model_key,model_revision=revision,depth=depth,family=family,
                                 prep_sha256=prep_sha,prep_file='prep.npz',inputs=identity),tmp)
                 tmp.replace(fp)
                 models.append(dict(epoch=epoch,seed=TRAIN_SEED,name=name,file=fp.name,sha256=file_sha(fp)))
         atomic_json(out/'training.json',dict(view_sha256=view_checks,eligible_questions=eligible,depth=depth,
                     roots=root_count,leaves=len(gains),reached_nodes=sample_ids,preupdate_loss=losses,
-                    reference_vector=reference,reference_node=sample_ids[0],cheap_fields=list(CHEAP_KEYS)+list(FAMILIES),
+                    elapsed_seconds=time.monotonic()-start,reference_vector=reference,reference_node=sample_ids[0],cheap_fields=list(CHEAP_KEYS)+list(FAMILIES),
                     empty_support='original candidate probability, gap zero, rank one',seed=TRAIN_SEED))
-        result=dict(inputs=identity,version=version,family=family,depth=depth,model_key=model_key,revision=revision,
+        result=dict(release_digest=release_digest,shared_pca_sha256=shared_sha,inputs=identity,version=version,family=family,depth=depth,model_key=model_key,revision=revision,
                     models=models,prep_file='prep.npz',prep_sha256=prep_sha,training_sha256=file_sha(out/'training.json'),
                     eligible_questions=len(eligible),roots=root_count,leaves=len(paths))
         atomic_json(out/'models.json',result)

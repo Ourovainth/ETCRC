@@ -49,7 +49,8 @@ def options():
 
 def panels(data,spec):
     from collections import Counter
-    paths=[Path(data)/s for s in ('collection.jsonl','evaluation.jsonl')]
+    from .paper_gpqa import materialize
+    paths=[Path(data)/'collection.jsonl',materialize(data,PAPER_DIR,spec['panels'],check=True)]
     if [file_hash(p) for p in paths]!=[spec['panels'][k+'_sha256'] for k in ('collection','evaluation')]:
         raise ValueError('Wrong question panel bytes')
     c,e=[json_rows(p) for p in paths]
@@ -105,7 +106,10 @@ def preflight(rt,key,root,release_id):
               if env['packages'].get(k,'').split('+')[0]!=v}
     if mismatch:raise ValueError(f'Runtime differs from evaluation lock: {mismatch}')
     evidence=dict(environment=env,release=release_id,model=key,revision=rt['revision'],smoke_prompt_ids=ids)
-    once(root/'release'/'hosts'/digest(evidence)/'environment.json',evidence)
+    rt['_host_digest']=digest(evidence)
+    rt['_prefill_dir']=str(root/'release'/'hosts'/rt['_host_digest']/'prefill')
+    rt['_model_key']=key
+    once(root/'release'/'hosts'/rt['_host_digest']/'environment.json',evidence)
     return env
 
 
@@ -134,24 +138,69 @@ def controller(root,row):
     return matrix_path(root,row['controller_dir'])
 
 
-def candidates(cdir):
-    folder=cdir/'fit'
+def candidates(root,row):
+    from .paper_tree import ALIASES,TRAIN_SEED,sha
+    from .policy import Actor
+    import torch
+    import numpy as np
+    folder=controller(root,row)/'fit'
+    archive=matrix_path(root,row['train_archive'])
+    manifest=read(archive/'manifest.json')
+    frozen=contract()['panels']
+    if sha(manifest['ids'])!=frozen['train_ids_sha256'] or manifest['panel_sha256']!=frozen['train_rows_sha256']:
+        raise ValueError('Controller archive differs from frozen training panel')
+    version=sha(manifest)
+    model=row['model_key'];depth=int(row['train_depth']);family=ALIASES[row['feature_family']]
+    revision=PAPER_MODELS[model]['revision']
     fit=read(folder/'models.json')
-    if file_hash(folder/fit['prep_file'])!=fit['prep_sha256']:raise ValueError('Invalid normalization data')
+    if any(fit.get(k)!=v for k,v in dict(model_key=model,revision=revision,depth=depth,family=family,
+            version=version,prep_file='prep.npz').items()):
+        raise ValueError('Controller training configuration mismatch')
+    if (manifest['model_key'],manifest['revision'],manifest['depth'])!=(model,revision,int(archive.name[1:])):
+        raise ValueError('Wrong collection for controller')
+    if file_hash(folder/'prep.npz')!=fit['prep_sha256']:raise ValueError('Invalid normalization data')
     if file_hash(folder/'training.json')!=fit['training_sha256']:raise ValueError('Invalid training record')
+    training=read(folder/'training.json')
+    checks=[]
+    for i,qid in enumerate(manifest['ids']):
+        view=archive/'views'/f'k{depth}'/f'{i:04d}.json'
+        checksum=file_hash(view)
+        receipt=read(archive/f'{i:04d}'/'result.json')
+        if (receipt['question_id'],receipt['version'],receipt['views'][f'k{depth}'])!=(qid,version,checksum):
+            raise ValueError('Changed archive view receipt')
+        checks.append(checksum)
+    if checks!=training['view_sha256'] or fit['inputs']!=sha([version,checks,depth,family,TRAIN_SEED]):
+        raise ValueError('Controller training views changed')
+    if family.startswith('PCA32'):
+        path=archive/'transforms'/f'k{depth}'/'pca32.npz'
+        if (file_hash(path)!=fit['shared_pca_sha256'] or read(path.parent/'identity.json')!=
+                dict(source=sha([version,checks,depth]),sha256=file_hash(path))):
+            raise ValueError('Changed shared PCA32 artifact')
+        with np.load(path) as shared,np.load(folder/'prep.npz') as prep:
+            if any(not np.array_equal(shared[k],prep[k]) for k in ('mean','basis','pca_scale')):
+                raise ValueError('Controller preprocessing differs from shared PCA32')
+    if [c['epoch'] for c in fit['models']]!=[40,160,600]:raise ValueError('Wrong candidate epochs')
     for c in fit['models']:
-        if file_hash(folder/c['file'])!=c['sha256']:raise ValueError('Changed candidate')
+        name=f"e{c['epoch']}"
+        if c['name']!=name or c['file']!=name+'.pt' or c['seed']!=TRAIN_SEED or file_hash(folder/c['file'])!=c['sha256']:
+            raise ValueError('Changed candidate')
+        payload=torch.load(folder/c['file'],map_location='cpu',weights_only=True)
+        expected=dict(epoch=c['epoch'],release_digest=fit['release_digest'],model_key=model,model_revision=revision,depth=depth,family=family,inputs=fit['inputs'],
+                      prep_file='prep.npz',prep_sha256=fit['prep_sha256'],method='PaperLinearTree-v0.2')
+        if any(payload.get(k)!=v for k,v in expected.items()):raise ValueError('Checkpoint identity differs')
+        actor=Actor(folder/c['file'])
+        if family!='Cheap' and actor.mean.numel()!=PAPER_MODELS[model]['hidden_size']:
+            raise ValueError('Controller normalization width differs from backbone')
     return fit['models']
 
 
-def selected(cdir,release_id):
-    sel=read(cdir/'fit'/'selected.json')
-    if sel['release_digest']!=release_id or sel['checkpoint'] not in candidates(cdir):raise ValueError('Changed selected controller')
-    return sel['checkpoint']
+def selected(root,row,release_id,campaign,valid):
+    return validate_receipts(root,row,valid,release_id,campaign,verify_only=True)['checkpoint']
 
 
-def validate_receipts(root,row,valid,lock,campaign):
-    cd=controller(root,row);cs=candidates(cd);evidence={}
+def validate_receipts(root,row,valid,lock,campaign,verify_only=False):
+    cd=controller(root,row);cs=candidates(root,row);evidence={}
+    if read(cd/'fit'/'models.json').get('release_digest')!=lock:raise ValueError('Wrong training release')
     all_rows={}
     for c in cs:
         graded=[]
@@ -162,7 +211,10 @@ def validate_receipts(root,row,valid,lock,campaign):
                 f=v/'shards'/f's{i:04d}'/'COMPLETE.json';evidence[str(f.relative_to(root))]=file_hash(f)
         all_rows[c['epoch']]=graded
     selection=select_candidate(cs,all_rows,[q['question_id'] for q in valid])
-    once(cd/'fit'/'selected.json',dict(selection,release_digest=lock,validation_seals=evidence))
+    receipt=dict(selection,release_digest=lock,validation_seals=evidence,fit_sha256=file_hash(cd/'fit'/'models.json'))
+    if verify_only:
+        if read(cd/'fit'/'selected.json')!=receipt:raise ValueError('Changed selected controller or validation evidence')
+    else:once(cd/'fit'/'selected.json',receipt)
     return selection
 
 
@@ -172,9 +224,10 @@ def generate_cells(a,root,row,lock,rt,valid,tests,validation=False,all_options=F
     aliases=contract()['dataset_aliases']
     cd=controller(root,row) if row['method']=='ETCRC' else None
     if validation:
-        cs=candidates(cd)
+        cs=candidates(root,row)
+        if read(cd/'fit'/'models.json').get('release_digest')!=lock:raise ValueError('Wrong training release')
         if a.epoch and not all_options:cs=[c for c in cs if c['epoch']==a.epoch]
-    else:cs=[selected(cd,lock) if cd else None]
+    else:cs=[selected(root,row,lock,a.campaign,valid) if cd else None]
     loops=range(1,5) if all_options or a.repeat is None else [a.repeat]
     n=a.batch_size or (4 if row['method'] in ('DEER','CGRS') else 8)
     for repeat in loops:
@@ -188,13 +241,15 @@ def generate_cells(a,root,row,lock,rt,valid,tests,validation=False,all_options=F
                     stage='validation' if validation else row['experiment_owner']
                     cell=(cd/'validation'/c['name']/f'r{repeat:02d}') if validation else test_folder(root,row,ds,repeat)
                     key=ident(lock,a.campaign,row,stage,ds,repeat,qs,c['sha256'] if c else None)
-                    def generate(todo):
+                    def generate(todo,call_observer):
                         nonlocal eng
                         if eng is None:
                             eng=stack.enter_context(Online(rt,a.model,concurrency=n,seed=2026103004+repeat))
-                        yield from eng.run(row['method'],todo,stage=stage,repeat=repeat,checkpoint=cfile)
+                        yield from eng.run(row['method'],todo,stage=stage,repeat=repeat,checkpoint=cfile,call_observer=call_observer)
                     for i,b in blocks(qs,None if all_options else a.shard):
-                        run_shard(cell/'shards'/f's{i:04d}',key,i,b,generate,grader)
+                        run_shard(cell/'shards'/f's{i:04d}',key,i,b,generate,grader,execution=dict(
+                            host_digest=rt['_host_digest'],command=list(sys.argv),concurrency=n,gpu=rt['gpu'],
+                            seed=2026103004+repeat,chunked_prefill=True,prefix_caching=True,tp=1))
                         print(f'{stage} {row["config_id"]} {ds} r{repeat:02d} s{i:04d} sealed',flush=True)
 
 
@@ -220,7 +275,8 @@ def run(a):
         return export_bundle(root,a.bundle,a.include,**args)
     if a.command=='report':
         from .paper_reports import build
-        return build(root,a.campaign,lock,panels(a.data_dir or ROOT/'data',spec)[2])
+        _,valid,tests=panels(a.data_dir or ROOT/'data',spec)
+        return build(root,a.campaign,lock,tests,valid=valid)
     if not a.model:raise ValueError('Supply --model')
     method=a.command if a.command in METHODS else a.method or 'tree'
     row=resolve_config(a.model,method,a.feature,a.depth)
@@ -232,7 +288,7 @@ def run(a):
         train=panels(a.data_dir or ROOT/'data',spec)[0]
         cd=controller(root,row)
         fit(matrix_path(root,row['train_archive']),cd/'fit',depth=a.depth,family=a.feature,model_key=a.model,
-            revision=PAPER_MODELS[a.model]['revision'],expected_ids=[q['question_id'] for q in train])
+            revision=PAPER_MODELS[a.model]['revision'],expected_ids=[q['question_id'] for q in train],expected_panel=train,release_digest=lock)
         return dict(fit=str(cd/'fit'))
     rt=runtime(a)
     train,valid,tests=panels(a.data_dir or ROOT/rt.get('data_dir','data'),spec)
@@ -259,7 +315,7 @@ def run(a):
             if a.command=='collect':return dict(archive=str(col))
         if a.command in ('tree','fit'):
             fit(col,cd/'fit',depth=a.depth,family=a.feature,model_key=a.model,revision=rt['revision'],
-                expected_ids=[q['question_id'] for q in train])
+                expected_ids=[q['question_id'] for q in train],expected_panel=train,release_digest=lock)
             if a.command=='fit':return dict(fit=str(cd/'fit'))
         if a.command=='validate' or (a.command=='tree' and not (cd/'fit'/'selected.json').exists()):
             attest()
@@ -274,9 +330,10 @@ def run(a):
         return dict(test=str(matrix_path(root,row['output_dir'])))
     if a.command in ('e5','e6'):
         from .paper_audits import E5Backend,E6Backend,load_e5_pool,load_e6_panel,method_order,run_e5,run_e6
-        identity=dict(release_digest=lock,campaign=a.campaign)
+        identity=dict(release_digest=lock,campaign=a.campaign,host_digest=rt['_host_digest'])
         def frozen():
-            c=controller(root,resolve_config(a.model,'tree'));result=selected(c,lock)
+            tree_row=resolve_config(a.model,'tree');c=controller(root,tree_row)
+            result=selected(root,tree_row,lock,a.campaign,valid)
             return str(c/'fit'/result['file']),result['sha256']
         seeds=spec['repeats']['engine_seeds']
         if a.command=='e5':

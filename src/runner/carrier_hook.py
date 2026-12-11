@@ -9,7 +9,16 @@ from treecore.main_tree import MainTreeDecoder
 
 
 class CarrierControls:
+    def finish_paper_prefill(self):
+        self.paper_accepting=False
+        return not self.paper_prefills
+
+    def take_paper_prefill(self,tag):
+        return self.paper_prefills.pop(tag)
+
     def install_carriers(self, project, cfg):
+        self.paper_accepting=True
+        self.paper_prefills = {}
         self.carrier_states = {}
         decoder = MainTreeDecoder(
             Path(project),
@@ -31,7 +40,12 @@ class CarrierControls:
             runner = self.model_runner
             requests = runner.input_batch.req_ids
             assert len(requests) == len(logits) == len(hidden)
+            if compact and self.paper_accepting:
+                from .paper_prefill import capture
+                if capture(self,model,hidden,logits):return logits
             if compact:
+                from .paper_numerics import check_raw_logits
+                check_raw_logits(logits)
                 # Ordinary greedy tokens only need the committed ID. Event scores travel
                 # with the compact observation after the on-device full-vocabulary reduction.
                 tops = logits.argmax(dim=1).tolist()

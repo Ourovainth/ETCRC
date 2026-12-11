@@ -2,15 +2,23 @@
 from collections import Counter, defaultdict
 import json
 from pathlib import Path
-from .paper_audits import build_audit_reports
-from .paper_campaign import SIZES,blocks,candidates,controller,ident,selected,test_folder
+from .paper_audits import build_audit_reports,has_conflict
+from .paper_campaign import SIZES,blocks,controller,ident,selected,test_folder
 from .paper_cells import check_seal,total
-from .paper_store import (contract,csv_rows,file_hash,json_rows,matrix_path,put,put_rows,read,select_candidate)
+from .paper_store import (contract,csv_rows,file_hash,json_rows,matrix_path,put,put_rows,read)
 
 COSTS=('G_main','G_probe','G_estimate')
 
 
-def read_round(folder,identity,questions,root):
+def _verify_shard_hosts(root,seal,conflicts):
+    # check_seal validates hashes and engine identity. Suppress contested evidence even
+    # when the copy currently present on disk is intact.
+    paths=[root/'release/hosts'/h/'environment.json' for h in seal['host_digests']]
+    paths.extend(root/'release/hosts'/h/'prefill'/(instance+'.json') for h,instance in seal['engines'])
+    if has_conflict(root,paths,conflicts):raise ValueError('unresolved host dependency conflict')
+
+
+def read_round(folder,identity,questions,root,conflicts=()):
     counts=Counter()
     refs=[]
     missing=[]
@@ -23,6 +31,7 @@ def read_round(folder,identity,questions,root):
         if not seal_path.exists():
             missing.append(i);continue
         seal=check_seal(loc,identity)
+        _verify_shard_hosts(root,seal,conflicts)
         ids=[q['question_id'] for q in sub]
         if seal['shard_id']!=i or [q['question_id'] for q in json_rows(loc/'expected_keys.jsonl')]!=ids:
             raise ValueError('wrong shard or frozen question slice')
@@ -127,7 +136,31 @@ def _depth_cost(root,refs):
                 worker_invocations=len(gpu),views=costs,online_decisions='all eligible events')
 
 
-def _build(root,campaign,lock,evaluation_rows):
+def _offline_cost(root,row,cd,selection):
+    archive=matrix_path(root,row['train_archive'])
+    physical=[read(p) for p in archive.glob('[0-9][0-9][0-9][0-9]/result.json')]
+    workers=[read(p) for p in (archive/'workers').glob('*.json')]
+    training=read(cd/'fit/training.json')
+    attempts=[e for rel in selection['validation_seals'] for e in json_rows(root/Path(rel).parent/'executions.jsonl')]
+    return dict(model=row['model_key'],shared_physical_archive=str(archive.relative_to(root)),collection_questions=len(physical),
+                collection_complete=len(physical)==500,collection_sampled_tokens=sum(p['cost']['gpu_sampled_tokens'] for p in physical) if physical else None,
+                collection_worker_receipts=len(workers),
+                collection_worker_coverage_questions=len({i for w in workers for i in w['completed_indices']}),
+                collection_worker_recorded_tokens=sum(w['gpu_sampled_tokens'] for w in workers) if workers else None,
+                collection_worker_gpu_hours=sum(w['one_gpu_hours'] for w in workers) if workers else None,
+                fit_wall_seconds=training['elapsed_seconds'],validation_attempts=len(attempts),
+                validation_elapsed_is_lower_bound=any(a['elapsed_is_lower_bound'] for a in attempts),
+                validation_unresolved_calls=sum(a['unresolved_calls'] for a in attempts),
+                validation_token_counts_complete=all(a['exact_finished_call_tokens'] for a in attempts),
+                validation_shard_attempt_wall_seconds=sum(a['elapsed_seconds'] for a in attempts),
+                validation_observed_attempt_gpu_hours=sum(a['elapsed_seconds']*a['execution']['tp']/3600 for a in attempts),
+                validation_successful_tokens=sum(s['total_tokens'] for s in selection['candidate_scores']),
+                validation_successful_questions=sum(s['count'] for s in selection['candidate_scores']),
+                validation_observed_attempt_tokens={k:sum(a['generated_token_counts'][k] for a in attempts) for k in ('main','probe','estimate')},
+                timing_note='Validation sums shard attempt time including initialization and grading on the assigned TP=1 GPU. Parallel attempts overlap. Worker totals reflect received collection receipts.')
+
+
+def _build(root,campaign,lock,evaluation_rows,valid=None):
     root=Path(root)
     aliases=contract()['dataset_aliases']
     panel={k:[] for k in SIZES}
@@ -138,6 +171,8 @@ def _build(root,campaign,lock,evaluation_rows):
     cfgs={}
     dsdata={}
     owners={}
+    checkpoints={}
+    offline={}
     conf=[]
     for case in (root/'conflicts').glob('*.json'):
         conf.extend(read(case)['conflicts'])
@@ -152,50 +187,29 @@ def _build(root,campaign,lock,evaluation_rows):
                 record['missing'].append(dict(reason='missing selected controller'))
                 continue
             try:
-                winner=selected(cd,lock);ck=winner['sha256']
+                dependencies=[cd,matrix_path(root,row['train_archive']),root/'release/lock.json']
+                if has_conflict(root,dependencies,conf):raise ValueError('unresolved controller dependency conflict')
+                winner=selected(root,row,lock,campaign,valid);ck=winner['sha256']
+                selection=read(cd/'fit/selected.json')
+                for rel in selection['validation_seals']:_verify_shard_hosts(root,read(root/rel),conf)
                 for p in (cd/'fit/selected.json',cd/'fit/models.json',cd/'fit'/winner['file']):
                     record['refs'].append(dict(path=str(p.relative_to(root)),sha256=file_hash(p)))
-                selection=read(cd/'fit/selected.json')
-                recorded=selection['validation_seals']
-                graded=defaultdict(list)
-                seen=set()
-                valid_qids=None
-                for c in candidates(cd):
-                    for repeat in range(1,5):
-                        ids=[]
-                        for idx in range(4):
-                            loc=cd/'validation'/c['name']/f'r{repeat:02d}'/'shards'/f's{idx:04d}'
-                            f=loc/'COMPLETE.json'
-                            rel=str(f.relative_to(root))
-                            if file_hash(f)!=recorded.get(rel):
-                                raise ValueError('missing or changed selected validation evidence')
-                            seen.add(rel)
-                            seal=check_seal(loc)
-                            exp=json_rows(loc/'expected_keys.jsonl')
-                            ids.extend(x['question_id'] for x in exp)
-                            if (seal['identity']['checkpoint_sha256']!=c['sha256'] or seal['identity']['repeat']!=repeat
-                                    or seal['identity']['stage']!='validation' or seal['identity']['campaign']!=campaign
-                                    or seal['identity']['release_digest']!=lock or seal['identity']['config_id']!=cfg):
-                                raise ValueError('validation provenance mismatch')
-                            graded[c['epoch']].extend(json_rows(loc/'grades.jsonl'))
-                        if len(ids)!=100 or len(set(ids))!=100 or (valid_qids is not None and valid_qids!=ids):
-                            raise ValueError('validation panel mismatch')
-                        valid_qids=ids
-                replay=select_candidate(candidates(cd),graded,valid_qids)
-                if set(recorded)!=seen or any(selection[k]!=v for k,v in replay.items()):
-                    raise ValueError('selected winner disagrees with validation replay')
-                record['selection']=replay
-            except (KeyError,FileNotFoundError,ValueError) as exc:
+                record['selection']={k:selection[k] for k in ('selected_epoch','candidate_scores','checkpoint')}
+                if row['feature_family']=='full_hidden' and row['train_depth']=='3':
+                    checkpoints[model]=(cd/'fit'/winner['file'],ck)
+                    if model in ('qwen3-8b','qwen3-32b'):
+                        try:offline[model]=_offline_cost(root,row,cd,selection)
+                        except (KeyError,OSError,ValueError) as exc:offline[model]=dict(model=model,reason=str(exc))
+            except (KeyError,OSError,ValueError,TypeError,RuntimeError) as exc:
                 record['missing'].append(dict(reason=str(exc)));continue
         for ds,qs in panel.items():
             rounds=[]
             for repeat in range(1,5):
                 folder=test_folder(root,row,ds,repeat)
-                prefix=str(folder.relative_to(root))+'/'
-                if any(x.startswith(prefix) for x in conf):
+                if has_conflict(root,[folder,root/'release/lock.json',root/'release/fidelity'/model/row['method']],conf):
                     record['missing'].append(dict(dataset=ds,repeat=repeat,reason='unresolved delivery conflict'));continue
                 try:
-                    r,refs,gap=read_round(folder,ident(lock,campaign,row,owner,ds,repeat,qs,ck),qs,root)
+                    r,refs,gap=read_round(folder,ident(lock,campaign,row,owner,ds,repeat,qs,ck),qs,root,conf)
                 except (KeyError,ValueError,OSError) as exc:
                     record['missing'].append(dict(dataset=ds,repeat=repeat,reason=str(exc)));continue
                 record['refs'].extend(refs)
@@ -230,7 +244,9 @@ def _build(root,campaign,lock,evaluation_rows):
                     comparisons(cell,dsdata.get((main,ds)),'full_hidden_k3')
                 complete[ds]=cell;datasets.append(dict(info,dataset=ds,**cell))
             if set(complete)==set(SIZES):macros.append(dict(info,**macro_average(complete)))
-        if stage=='E4':put(path/'collection_cost.json',_depth_cost(root,refs))
+        if stage=='E4':
+            block=has_conflict(root,[root/'collection/qwen3-8b/k4',root/'release/lock.json'],conf)
+            put(path/'collection_cost.json',dict(reason='unresolved collection conflict') if block else _depth_cost(root,refs))
         # Best values are evaluated before rendering; retain all full-precision ties.
         for data,fields in ((macros,('model_key',)),(datasets,('model_key','dataset'))):
             groups=defaultdict(list)
@@ -247,15 +263,17 @@ def _build(root,campaign,lock,evaluation_rows):
                   command=f'python paper.py report --campaign {campaign}')
         put(path/'summary.json',meta)
         stages[stage]=meta
-    return dict(stages=stages,auxiliary=build_audit_reports(root),
+    auxiliary=build_audit_reports(root,campaign=campaign,lock=lock,checkpoints=checkpoints,evaluation_rows=evaluation_rows,conflicts=conf)
+    put(root/'reports/E6/offline_cost.json',[offline.get(m,dict(model=m,reason='missing verified main controller')) for m in ('qwen3-8b','qwen3-32b')])
+    return dict(stages=stages,auxiliary=auxiliary,
                 unique_complete_rounds=sum(len(r['raw']) for r in cfgs.values()),
                 unique_answers_in_complete_rounds=sum(v['questions'] for r in cfgs.values() for v in r['raw']))
 
 
-def build(root,campaign,lock,evaluation_rows):
+def build(root,campaign,lock,evaluation_rows,*,valid=None):
     from .paper_store import lock as campaign_lock
     from .paper_transfer import _recover
     root=Path(root)
     with campaign_lock(root/'.import.lock'):
         _recover(root)
-        return _build(root,campaign,lock,evaluation_rows)
+        return _build(root,campaign,lock,evaluation_rows,valid)

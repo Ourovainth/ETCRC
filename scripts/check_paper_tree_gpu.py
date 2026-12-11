@@ -20,7 +20,7 @@ def make_fixture(path):
     from tokenizers.models import WordLevel
     from transformers import PreTrainedTokenizerFast, Qwen3Config, Qwen3ForCausalLM
     vocab=['unk','pad','spare','eos','</think>','Wait','But','Alternatively','Hmm','answer',
-           'has_events','no_events']+[f'w{i}' for i in range(12,32)]
+           'has_events','no_events','2 + 3 =','The opposite of cold is']+[f'w{i}' for i in range(14,32)]
     tok=PreTrainedTokenizerFast(tokenizer_object=Tokenizer(WordLevel(dict(zip(vocab,range(32))),unk_token='unk')),
                                 unk_token='unk',pad_token='pad',eos_token='eos')
     cfg=Qwen3Config(vocab_size=32,hidden_size=128,intermediate_size=192,num_hidden_layers=1,

@@ -110,21 +110,85 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(import_bundle(self.bundle,self.dest,**self.identity)['added'],2)
 
     def test_selected_dependency_closure(self):
-        # A selected controller can be sent alone. Its candidate/preprocessor,
-        # logs, validation seals and all six shard ledgers are added transitively.
-        rel=self.shard(0,['a'])
-        fit=self.src/'controllers/m/config/fit'
+        from unittest.mock import patch
+        from runner.paper_store import resolve_config,matrix_path,put,digest,file_hash
+        row=resolve_config('qwen3-8b','tree','pca32_hidden',3)
+        arch=matrix_path(self.src,row['train_archive'])
+        fit=matrix_path(self.src,row['controller_dir'])/'fit'
+        ids=['q']
+        col=dict(model_key=row['model_key'],revision=row['audited_revision'],depth=4,ids=ids,panel_sha256=digest(['panel']))
+        put(arch/'manifest.json',col)
+        version=digest(col)
+        orig=arch/'0000/attempt/view.json'
+        put(orig,dict(carriers={}))
+        view=arch/'views/k3/0000.json'
+        put(view,dict(archive='0000/attempt/view.json',archive_sha256=file_hash(orig)))
+        checks=[file_hash(view)]
+        receipt=arch/'0000/result.json'
+        put(receipt,dict(attempt='attempt',archive_sha256=file_hash(orig),version=version,question_id='q',views=dict(k3=checks[0])))
+        transforms=arch/'transforms/k3'
+        transforms.mkdir(parents=True)
+        transform=transforms/'pca32.npz';transform.write_bytes(b'shared-pca-fixture')
+        put(transforms/'identity.json',dict(source=digest([version,checks,3]),sha256=file_hash(transform)))
         fit.mkdir(parents=True)
-        def digest(p):return hashlib.sha256(p.read_bytes()).hexdigest()
-        for n in ('prep.npz','training.json','e40.pt'):
-            (fit/n).write_bytes(b'{}')
-        c=dict(file='e40.pt',sha256=digest(fit/'e40.pt'))
-        (fit/'models.json').write_text(json.dumps(dict(models=[c],prep_file='prep.npz',prep_sha256=digest(fit/'prep.npz'),
-                                                       training_sha256=digest(fit/'training.json'))))
-        seal=rel+'/COMPLETE.json'
-        selection=dict(checkpoint=c,validation_seals={seal:digest(self.src/seal)})
-        (fit/'selected.json').write_text(json.dumps(selection))
-        manifest=export_bundle(self.src,self.bundle,['controllers/m/config/fit/selected.json'],**self.identity)
-        self.assertIn(rel+'/grades.jsonl',manifest['objects'])
-        self.assertIn('controllers/m/config/fit/prep.npz',manifest['objects'])
-        self.assertEqual(import_bundle(self.bundle,self.dest,**self.identity)['status'],'accepted')
+        (fit/'prep.npz').write_bytes(b'prep')
+        (fit/'e40.pt').write_bytes(b'candidate')
+        put(fit/'training.json',dict(view_sha256=checks))
+        c=dict(file='e40.pt',sha256=file_hash(fit/'e40.pt'))
+        put(fit/'models.json',dict(models=[c],prep_file='prep.npz',prep_sha256=file_hash(fit/'prep.npz'),
+            training_sha256=file_hash(fit/'training.json'),version=version,inputs=digest([version,checks,3,'PCA32',5]),
+            depth=3,family='PCA32',model_key=row['model_key'],revision=row['audited_revision'],shared_pca_sha256=file_hash(transform)))
+        seal=self.shard(0,['a'])+'/COMPLETE.json'
+        put(fit/'selected.json',dict(checkpoint=c,fit_sha256=file_hash(fit/'models.json'),validation_seals={seal:file_hash(self.src/seal)}))
+        entry=str((fit/'selected.json').relative_to(self.src))
+        spec=dict(panels=dict(train_ids_sha256=digest(ids),train_rows_sha256=col['panel_sha256']),training=dict(seed=5))
+        with patch('runner.paper_store.contract',return_value=spec):
+            manifest=export_bundle(self.src,self.bundle,[entry],**self.identity)
+            for required in [receipt,view,orig,transform,transforms/'identity.json',arch/'manifest.json',fit/'prep.npz',self.src/seal]:
+                self.assertIn(str(required.relative_to(self.src)),manifest['objects'])
+            self.assertEqual(import_bundle(self.bundle,self.dest,**self.identity)['status'],'accepted')
+            intact=view.read_bytes()
+            view.write_bytes(b'{}')
+            with self.assertRaisesRegex(ValueError,'changed dependency'):
+                export_bundle(self.src,self.tmpdir/'corrupt-view',[entry],**self.identity)
+            view.write_bytes(intact)
+            transform.write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError,'changed dependency'):
+                export_bundle(self.src,self.tmpdir/'wrong',[entry],**self.identity)
+            transform.unlink()
+            with self.assertRaisesRegex(ValueError,'missing or changed dependency'):
+                export_bundle(self.src,self.tmpdir/'missing',[entry],**self.identity)
+
+    def test_receiver_can_replay_controller_selection_from_selected_file_only(self):
+        from unittest.mock import patch
+        from test_paper_tree import FakeEngine
+        from paper_test_host import fixture_shard
+        from runner import paper_tree as tree,paper_campaign as campaign
+        from runner.paper_store import resolve_config,matrix_path,digest,contract
+        row=resolve_config('qwen3-8b','tree','full_hidden',1)
+        model=row['model_key'];rev=row['audited_revision']
+        archive=matrix_path(self.src,row['train_archive'])
+        cd=campaign.controller(self.src,row)
+        train=[dict(question_id=str(i),group_id=str(i),partition='train',reference='1',difficulty_level=1) for i in range(2)]
+        valid=[dict(question_id='v')]
+        frozen=contract()
+        frozen['panels'].update(train_ids_sha256=digest(['0','1']),train_rows_sha256=digest(train))
+        with patch.object(tree,'NaturalEngine',FakeEngine),patch.object(campaign,'contract',return_value=frozen),patch(
+                'runner.paper_store.contract',return_value=frozen),patch.dict(campaign.PAPER_MODELS[model],hidden_size=40):
+            tree.collect(dict(revision=rev),archive,train,depth=4,model_key=model,
+                profile=dict(hidden_size=40,trigger_ids=[0],close_think_id=2,eos_ids=[3]),
+                encode_prompt=lambda t,q:[4] if q['question_id']=='0' else [1])
+            fit=tree.fit(archive,cd/'fit',depth=1,family='full_hidden',model_key=model,revision=rev,
+                expected_questions=2,release_digest='freeze')
+            for c in fit['models']:
+                for rep in range(1,5):
+                    identity=campaign.ident('freeze','trial',row,'validation','MATH_validation',rep,valid,c['sha256'])
+                    shard=cd/'validation'/c['name']/f'r{rep:02d}'/'shards/s0000'
+                    fixture_shard(self.src,shard,identity,0,valid,
+                        lambda qs:iter([dict(question_id='v',visible='1',G_main=1,G_probe=0,G_estimate=0,
+                            calls=[dict(role='main',ids=[1])],events=[])]),lambda q,a:dict(question_id='v',correct=1))
+            campaign.validate_receipts(self.src,row,valid,'freeze','trial')
+            path=str((cd/'fit/selected.json').relative_to(self.src))
+            export_bundle(self.src,self.bundle,[path],**self.identity)
+            import_bundle(self.bundle,self.dest,**self.identity)
+            self.assertEqual(campaign.selected(self.dest,row,'freeze','trial',valid),fit['models'][0])

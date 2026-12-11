@@ -95,6 +95,16 @@ def contract():
     return spec
 
 
+def check_host(root,h,release_id,model):
+    if not isinstance(h,str) or not re.fullmatch('[0-9a-f]{64}',h):
+        raise ValueError('Invalid host digest')
+    record=read(Path(root)/'release'/'hosts'/h/'environment.json')
+    if digest(record)!=h or record.get('release')!=release_id or record.get('model')!=model:
+        raise ValueError('Host record does not match scientific release/model')
+    return record
+
+
+
 def campaign_root(workspace,campaign):
     return Path(workspace).resolve()/'results'/'paper-v0.2'/safe_id(campaign)
 

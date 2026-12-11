@@ -1,0 +1,321 @@
+{
+  "status": "pass",
+  "date": "2026-12-11",
+  "scope": "One offline pinned 7B snapshot, one shared device, synthetic one-token acceptance; no official examples or timing comparisons.",
+  "profiles": [
+    "collect_natural_b16384",
+    "eval_ratio06_b16384"
+  ],
+  "weight_files_verified": true,
+  "tp": 1,
+  "dtype": "bfloat16",
+  "max_model_len": 32768,
+  "max_num_seqs": 2,
+  "gpu_memory_utilization": 0.215,
+  "kv_cache_memory_bytes": 2147483648,
+  "prompts": [
+    "2 + 3 =",
+    "The opposite of cold is"
+  ],
+  "tokenizer_add_special_tokens": false,
+  "per_request_max_new_tokens": 1,
+  "hardware_columns": [
+    "uuid",
+    "name",
+    "driver_version",
+    "memory.free",
+    "memory.total",
+    "utilization.gpu"
+  ],
+  "prefill_check": "Each backend reprojects the pre-commit Hidden through the live head. Raw and independently projected top1 equal the returned token on each row. Compare the two physically batched vectors to independent solo references by L2 distance.",
+  "hidden_comparison": {
+    "max_relative_l2_to_own_solo": 0.05,
+    "max_own_l2_as_fraction_of_other": 0.5,
+    "maximum_logits_absolute_tolerance": 0.25,
+    "maximum_logits_relative_tolerance": 0.02
+  },
+  "observed_prior_attempts": [
+    "The async scheduler dispatched nominally co-submitted requests separately. The startup rendezvous now verifies actual shared forward membership.",
+    "Per-coordinate batched-versus-solo agreement was too strict for BF16. Evidence records whole-vector differences and checks row discrimination."
+  ],
+  "source_sha256": {
+    "src/runner/paper_prefill.py": "0990e47c59c255c49330eadb9ef9246245bd069fc500fbeff3b5e88811ab5334",
+    "src/runner/paper_numerics.py": "651ca15e96fa65e436555ef643912772e5fb98d0ab6b8ae46646f89b069398f4",
+    "src/runner/paper_worker.py": "e8b658a9207ac354f1ae53fac555007b1f599ecc7bdfc2e5fdfe30e47bed4972",
+    "src/runner/carrier_hook.py": "013e44dd5c3e7df7e69ea88974696161624dc8f0175c927f7d4abba5aa966617",
+    "src/runner/paper_tree.py": "78d4c74bf6119bb50c9323b1390c5cebc0068ebd74edae1ea7b39abb651314ef",
+    "src/runner/paper_online.py": "f03ec3d75dcb0c1b7cc6cf7bf24485d4614c743af9203d71ed68f4bc18e41482"
+  },
+  "backends": {
+    "natural": {
+      "receipt": {
+        "schema": "paper-engine-prefill-v1",
+        "engine": "natural",
+        "model_key": "deepseek-r1-distill-qwen-7b",
+        "revision": "916b56a44061fd5cd7d6a8fb632557ed4f724f60",
+        "host_digest": null,
+        "batch_checked": true,
+        "checks": [
+          {
+            "tag": "0-0",
+            "prompt": [
+              17,
+              488,
+              220,
+              18,
+              284
+            ],
+            "batch": [
+              "0-0"
+            ],
+            "raw": 220,
+            "projected": 220,
+            "max_logit_error": 0.0,
+            "returned_prompt": [
+              17,
+              488,
+              220,
+              18,
+              284
+            ],
+            "tokens": [
+              220
+            ],
+            "hidden_sha256": "fcedce12046c69664970802b55a4854dc4a6101903811f570bb6ae6f03e1e656"
+          },
+          {
+            "tag": "1-1",
+            "prompt": [
+              785,
+              14002,
+              315,
+              9255,
+              374
+            ],
+            "batch": [
+              "1-1"
+            ],
+            "raw": 1304,
+            "projected": 1304,
+            "max_logit_error": 0.0,
+            "returned_prompt": [
+              785,
+              14002,
+              315,
+              9255,
+              374
+            ],
+            "tokens": [
+              1304
+            ],
+            "hidden_sha256": "8bb115ca193cadafa1833764f8987a26a1c8c5ff613b4c70c2cee725411ca283"
+          },
+          {
+            "tag": "2-0",
+            "prompt": [
+              17,
+              488,
+              220,
+              18,
+              284
+            ],
+            "batch": [
+              "2-0",
+              "2-1"
+            ],
+            "raw": 220,
+            "projected": 220,
+            "max_logit_error": 0.0,
+            "returned_prompt": [
+              17,
+              488,
+              220,
+              18,
+              284
+            ],
+            "tokens": [
+              220
+            ],
+            "relative_hidden_l2": 0.044893099199281125,
+            "other_prompt_l2": 230.47445678710938,
+            "hidden_sha256": "6b141c3be55380d85d5bede2611fa8eb94bc9191820811bbdd0bc359dd45ab46"
+          },
+          {
+            "tag": "2-1",
+            "prompt": [
+              785,
+              14002,
+              315,
+              9255,
+              374
+            ],
+            "batch": [
+              "2-0",
+              "2-1"
+            ],
+            "raw": 1304,
+            "projected": 1304,
+            "max_logit_error": 0.0,
+            "returned_prompt": [
+              785,
+              14002,
+              315,
+              9255,
+              374
+            ],
+            "tokens": [
+              1304
+            ],
+            "relative_hidden_l2": 0.022984528824960056,
+            "other_prompt_l2": 230.550537109375,
+            "hidden_sha256": "7776a0a02ad60c1d2e2d55a89c6fc785bceeb91d9feebbef32ea4a09561a1aa5"
+          }
+        ],
+        "engine_instance": "97ea3730243e4eb8a0c651d6afb52657"
+      },
+      "gpu_before": "GPU-549131d5-7ea3-b579-70a8-3dc91f0206e7, NVIDIA RTX PRO 6000 Blackwell Server Edition, 580.196.07, 31347 MiB, 97887 MiB, 95 %",
+      "gpu_after": "GPU-549131d5-7ea3-b579-70a8-3dc91f0206e7, NVIDIA RTX PRO 6000 Blackwell Server Edition, 580.196.07, 31187 MiB, 97887 MiB, 77 %",
+      "versions": {
+        "torch": "2.8.0",
+        "vllm": "0.10.2",
+        "transformers": "4.55.4",
+        "numpy": "2.2.6"
+      }
+    },
+    "online": {
+      "receipt": {
+        "schema": "paper-engine-prefill-v1",
+        "engine": "online",
+        "model_key": "deepseek-r1-distill-qwen-7b",
+        "revision": "916b56a44061fd5cd7d6a8fb632557ed4f724f60",
+        "host_digest": null,
+        "batch_checked": true,
+        "checks": [
+          {
+            "tag": "0-0",
+            "prompt": [
+              17,
+              488,
+              220,
+              18,
+              284
+            ],
+            "batch": [
+              "0-0"
+            ],
+            "raw": 220,
+            "projected": 220,
+            "max_logit_error": 0.0,
+            "returned_prompt": [
+              17,
+              488,
+              220,
+              18,
+              284
+            ],
+            "tokens": [
+              220
+            ],
+            "hidden_sha256": "fcedce12046c69664970802b55a4854dc4a6101903811f570bb6ae6f03e1e656"
+          },
+          {
+            "tag": "1-1",
+            "prompt": [
+              785,
+              14002,
+              315,
+              9255,
+              374
+            ],
+            "batch": [
+              "1-1"
+            ],
+            "raw": 1304,
+            "projected": 1304,
+            "max_logit_error": 0.0,
+            "returned_prompt": [
+              785,
+              14002,
+              315,
+              9255,
+              374
+            ],
+            "tokens": [
+              1304
+            ],
+            "hidden_sha256": "8bb115ca193cadafa1833764f8987a26a1c8c5ff613b4c70c2cee725411ca283"
+          },
+          {
+            "tag": "2-0",
+            "prompt": [
+              17,
+              488,
+              220,
+              18,
+              284
+            ],
+            "batch": [
+              "2-0",
+              "2-1"
+            ],
+            "raw": 220,
+            "projected": 220,
+            "max_logit_error": 0.0,
+            "returned_prompt": [
+              17,
+              488,
+              220,
+              18,
+              284
+            ],
+            "tokens": [
+              220
+            ],
+            "relative_hidden_l2": 0.044893099199281125,
+            "other_prompt_l2": 230.47445678710938,
+            "hidden_sha256": "6b141c3be55380d85d5bede2611fa8eb94bc9191820811bbdd0bc359dd45ab46"
+          },
+          {
+            "tag": "2-1",
+            "prompt": [
+              785,
+              14002,
+              315,
+              9255,
+              374
+            ],
+            "batch": [
+              "2-0",
+              "2-1"
+            ],
+            "raw": 1304,
+            "projected": 1304,
+            "max_logit_error": 0.0,
+            "returned_prompt": [
+              785,
+              14002,
+              315,
+              9255,
+              374
+            ],
+            "tokens": [
+              1304
+            ],
+            "relative_hidden_l2": 0.022984528824960056,
+            "other_prompt_l2": 230.550537109375,
+            "hidden_sha256": "7776a0a02ad60c1d2e2d55a89c6fc785bceeb91d9feebbef32ea4a09561a1aa5"
+          }
+        ],
+        "engine_instance": "41be105fb4724e119d0989718e912844"
+      },
+      "gpu_before": "GPU-549131d5-7ea3-b579-70a8-3dc91f0206e7, NVIDIA RTX PRO 6000 Blackwell Server Edition, 580.196.07, 30987 MiB, 97887 MiB, 95 %",
+      "gpu_after": "GPU-549131d5-7ea3-b579-70a8-3dc91f0206e7, NVIDIA RTX PRO 6000 Blackwell Server Edition, 580.196.07, 30987 MiB, 97887 MiB, 98 %",
+      "versions": {
+        "torch": "2.8.0",
+        "vllm": "0.10.2",
+        "transformers": "4.55.4",
+        "numpy": "2.2.6"
+      }
+    }
+  }
+}

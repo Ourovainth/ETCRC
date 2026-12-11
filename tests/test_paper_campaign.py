@@ -1,5 +1,6 @@
 from pathlib import Path
 import tempfile
+from paper_test_host import fixture_shard
 import unittest
 from unittest.mock import patch
 from runner.paper_campaign import blocks,ident,test_folder as cell_folder,panels,SIZES
@@ -64,14 +65,14 @@ class Paper(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             cell=Path(tmp);shard=cell/'shards/s0000'
             def interrupt(qs):yield from gen(qs[:1]);raise RuntimeError('disconnect')
-            with self.assertRaises(RuntimeError):run_shard(shard,key,0,qs,interrupt,grade)
+            with self.assertRaises(RuntimeError):fixture_shard(cell,shard,key,0,qs,interrupt,grade)
             with self.assertRaisesRegex(RuntimeError,'Pending grade'):
-                run_shard(shard,key,0,qs,gen,lambda q,a:dict(q,correct=None))
+                fixture_shard(cell,shard,key,0,qs,gen,lambda q,a:dict(q,correct=None))
             self.assertFalse((shard/'COMPLETE.json').exists())
-            run_shard(shard,key,0,qs,gen,grade)
-            run_shard(shard,key,0,qs,gen,grade)
+            fixture_shard(cell,shard,key,0,qs,gen,grade)
+            fixture_shard(cell,shard,key,0,qs,gen,grade)
             self.assertEqual(calls,['q/1','q/2'])
             rows=validated_grades(cell,qs,key);self.assertEqual([r['total_tokens'] for r in rows],[3,3])
-            with self.assertRaises(ValueError):run_shard(shard,dict(key,repeat=2),0,qs,gen,grade)
+            with self.assertRaises(ValueError):fixture_shard(cell,shard,dict(key,repeat=2),0,qs,gen,grade)
             put_rows(shard/'answers.jsonl',[])
             with self.assertRaisesRegex(ValueError,'checksum'):check_seal(shard)

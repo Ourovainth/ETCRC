@@ -34,15 +34,33 @@ def answer_equivalent(predicted,gold):
     return bool(verify(expected,actual,strict=True,float_rounding=6,
                        numeric_precision=15,timeout_seconds=5)),'MATH_VERIFY_STRICT',True
 
-def grade_math500(text,reference,termination_reason,*,require_think_close=True):
+PAPER_GRADER_VERSION='eos_think_last_complete_box_scalar_exact_or_mathverify090_strict_v2'
+
+def last_complete_box(text):
+    stack=[]
+    latest=-1
+    end=None
+    for i,char in enumerate(text):
+        if char=='{':
+            stack.append(i)
+        elif char=='}' and stack:
+            start=stack.pop()
+            if start>latest and start>=6 and text.startswith(r'\boxed{',start-6):
+                latest,end=start,i
+    return text[latest+1:end] if end is not None else None
+
+def grade_paper_leaf(text,reference,termination_reason):
+    return grade_math500(text,reference,termination_reason,_extract=last_complete_box,_version=PAPER_GRADER_VERSION)
+
+def grade_math500(text,reference,termination_reason,*,require_think_close=True,_extract=last_boxed,_version=GRADER_VERSION):
     """EOS and Thinking-close gates unchanged; inspect only final complete box."""
     result={'correct':0,'parsed_answer':None,'gold_answer':reference,
-            'valid_final_answer':False,'failure_reason':None,'grader_version':GRADER_VERSION,
+            'valid_final_answer':False,'failure_reason':None,'grader_version':_version,
             'equivalence_method':None}
     if termination_reason!='EOS':result['failure_reason']=termination_reason;return result
     if require_think_close and '</think>' not in text:
         result['failure_reason']='THINKING_NOT_CLOSED';return result
-    final=text.rsplit('</think>',1)[-1];boxed=last_boxed(final)
+    final=text.rsplit('</think>',1)[-1];boxed=_extract(final)
     if boxed is None:result['failure_reason']='NO_COMPLETE_FINAL_BOX';return result
     correct,method,parsed=answer_equivalent(boxed,reference)
     result.update(correct=int(correct),parsed_answer=boxed,valid_final_answer=parsed,

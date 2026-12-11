@@ -97,7 +97,7 @@ class PaperBackend:
         elif len(tokens)!=limit:raise ValueError('Unexplained internal stop')
         if not probe:
             a.require(len(tokens));a.generated+=len(tokens);a.response(prompt,tokens,visible,full,marker)
-            if reason=='EOS':self.stopped[qid]='EOS'
+            if reason=='EOS' and (not getattr(self,'author_eos',False) or params.stop==[self.tok.eos_token]):self.stopped[qid]='EOS'
         rid=len(self.s.requests)
         for k in range(len(tokens)):self.journal.events.append(dict(kind='generated',stream=stream,request_id=rid,generated_index=k))
         rows=[{i:SimpleNamespace(logprob=v,decoded_token=self.tok.decode([i],skip_special_tokens=False,clean_up_tokenization_spaces=False)) for i,v in row} for row in info['rows']]
@@ -144,33 +144,63 @@ def evaluate(engine,tok,m,q,folder):
 
 
 
+from functools import lru_cache
+
+@lru_cache(maxsize=3)
+def author_source(path):
+    import hashlib
+    data=path.read_bytes()
+    return data.decode(),hashlib.sha256(data).hexdigest()
+
+def author_program(model_key,method):
+    if method=='CGRS':
+        path=VENDOR/'upstream_patched/cgrs/crgs.py'
+        harness=AuthorHFHarness
+    elif method=='DEER':
+        path=VENDOR/'upstream/DEER'/('vllm-deer-qwen3.py' if model_key.startswith('qwen3-') else 'vllm-deer.py')
+        harness=DeerHarness
+    else:raise ValueError(method)
+    code,digest=author_source(path)
+    return harness,path,code,digest
+
+
+def prepare_author(model_key,method):
+    harness,path,code,digest=author_program(model_key,method)
+    harness.compiled(code)
+    return dict(author_source=str(path.relative_to(ROOT)),author_sha256=digest,author_precompiled=True)
+
+
 def paper_author(session, model_key, method, question, workdir):
     """Execute a pinned author's main with the shared vLLM session injected."""
-    import hashlib
     qid, prompt = question['question_id'], question['prompt']
     dataset = 'gpqa' if question['dataset'].lower().startswith('gpqa') else 'math'
     backend = PaperBackend(session,dataset)
     backend.deer_policy = 'avg2'
-    is_qwen3 = model_key.startswith('qwen3-')
+    backend.author_eos = True
+    # Author output rows are captured by write_jsonl in memory.
+    backend.author_os = SimpleNamespace(path=os.path,makedirs=lambda *args,**kwargs: None)
+    harness,source,code,digest=author_program(model_key,method)
     if method == 'CGRS':
-        source = VENDOR / 'upstream_patched/cgrs/crgs.py'
-        harness = AuthorHFHarness
         # The original program adds an instruction to its Qwen / QwQ prompt.
         # Register the exact retokenized input once; the AST wrapper skips its second insertion.
         if 'Llama' not in session.cfg['model']:
             suffix = r" Let's think step by step and output the final answer within \boxed{}."
             prompt = session.tok.encode(decode(session.tok,prompt)+suffix,add_special_tokens=False)
-    else:
-        source = VENDOR / 'upstream/DEER' / ('vllm-deer-qwen3.py' if is_qwen3 else 'vllm-deer.py')
-        harness = DeerHarness
-    run = harness(session.tok,[{'id':qid,'prompt_ids':prompt}],backend).run(source.read_text(),workdir)
+    run = harness(session.tok,[{'id':qid,'prompt_ids':prompt}],backend).run(code,workdir)
     acc=backend.accounts[qid]
     events=backend.journal.events
-    confidence_failure=any(e['kind']=='certainty_failure' for e in events)
+    confidence_errors=set()
+    for e in events:
+        if e['kind']!='certainty_failure':continue
+        known=((e.get('error_type'),e['error'])==('ValueError','DEER_NONFINITE_CONFIDENCE') or
+               (e.get('error_type'),e['error'],e.get('undefined_mean'))==('ZeroDivisionError','float division by zero',True) or
+               e['error']=='ContractError' and e.get('message') in ('AUTHOR_ENTROPY_FIRST_ROW_WIDTH_LE_1','NONFINITE_AUTHOR_CERTAINTY'))
+        if not known:raise RuntimeError(f'Unexpected author confidence error {e}')
+        confidence_errors.add((e.get('error_type',e['error']),e.get('message',e['error'])))
     failure=run.get('failure')
-    if failure and failure['message'] not in ('EOS','MAX_NEW_TOKENS') and not confidence_failure:
+    if failure and failure['message'] not in ('EOS','MAX_NEW_TOKENS') and (failure['type'],failure['message']) not in confidence_errors:
         raise RuntimeError(failure)
-    term='METHOD_CONFIDENCE_FAILURE' if confidence_failure else classify_path(backend,run,qid,dict(G_main=acc.generated))
+    term='METHOD_CONFIDENCE_FAILURE' if confidence_errors else classify_path(backend,run,qid,dict(G_main=acc.generated))
     if term not in ('EOS','MAX_NEW_TOKENS','METHOD_CONFIDENCE_FAILURE','METHOD_TOO_LONG','METHOD_ANSWER_LENGTH_LIMIT','METHOD_CONTEXT_LIMIT'):
         raise RuntimeError(f'Unclassified author termination {term}: {failure}, {run["native_terminal_states"]}')
     trace=[{k:v for k,v in e.items() if k!='history_text'} for e in events if e['kind'] in
@@ -178,5 +208,5 @@ def paper_author(session, model_key, method, question, workdir):
     return dict(text=acc.text[len(acc.initial):],termination=term,G_main=acc.generated,G_estimate=0,
                 G_probe=sum(len(r['ids']) for r in session.requests if r['probe']),
                 method_input_ids=prompt,author_events=trace,author_terminal=run['native_terminal_states'],
-                author_log=run['stdout'],source=str(source.relative_to(ROOT)),source_sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
+                author_log=run['stdout'],source=str(source.relative_to(ROOT)),source_sha256=digest,
                 I_main=acc.injected,probe_suffix=backend.probe_suffix)

@@ -6,6 +6,7 @@ Real supplied models require a trusted caller's per-forward authorization gate.
 This module cannot load models or turn an authorization JSON into executable code.
 Full-text author requests use fresh caches; repeated inputs are fully charged.
 """
+from functools import lru_cache
 import ast
 import contextlib
 import copy
@@ -636,23 +637,29 @@ class AuthorHFHarness(Harness):
         return [dict(problem=c['id'],answer=None)
                 for c in self.cases]
 
-    def run(self,source,output_dir):
+    @staticmethod
+    @lru_cache(maxsize=8)
+    def compiled(source):
         fixed,diff = repair_native_closure(source)
         tree = ast.parse(fixed)
         nodes = [n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in {'main','calculate_certrainty_score'}
             or isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id.startswith(('QWEN_','LLAMA_')) for t in n.targets)]
         outer = OuterWrapper()
         module = ast.fix_missing_locations(ObserveAuthorQuota().visit(outer.visit(ast.Module(body=nodes,type_ignores=[]))))
+        return compile(module,'CGRS-official-main-HF-contract-v1','exec'),diff,ast.unparse(module),outer.changes
+
+    def run(self,source,output_dir):
+        code,diff,executed,changes=self.compiled(source)
         args = SimpleNamespace(model_name_or_path=self.backend.settings['model'].split('/')[-1],dtype='bfloat16',max_len=16384,
             model_context_len=32768,gpu_memory_utilization=.9,trust_remote_code=False,trial_idx=2026110401,
             dataset_dir='CPU_FORWARD_STUB_ONLY',dataset=getattr(self.backend,'dataset','math'),output_path=str(output_dir),temperature=0.,top_p=1.,
             repetition_penalty=1.,delta=self.backend.settings["evaluation"]["CGRS_delta"],think_ratio=self.backend.settings["think_ratio"],batch_size=8,prob_check_max_tokens=20)
-        ns = dict(torch=torch,np=np,math=math,os=os,time=time,sys=__import__('sys'),List=List,Dict=Dict,Any=Any,
+        ns = dict(torch=torch,np=np,math=math,os=getattr(self.backend,"author_os",os),time=time,sys=__import__('sys'),List=List,Dict=Dict,Any=Any,
             LLM=lambda **kw:self,SamplingParams=Params,AutoTokenizer=SimpleNamespace(from_pretrained=lambda *a,**k:self.tok),
             tqdm=NullProgress,read_jsonl=lambda path:self.question_rows(),
             write_jsonl=lambda values,path:self.outputs.extend(copy.deepcopy(values)),_matched_prompt=self.matched_prompt,
             _matched_bind=self.bind,_iteration_guard=self.guard,_observe_quota=self.observe_quota,_observe_terminal=self.observe_terminal)
-        exec(compile(module,'CGRS-official-main-HF-contract-v1','exec'),ns)
+        exec(code,ns)
         original = ns['calculate_certrainty_score']
         def certainty(rows):
             try:
@@ -676,7 +683,7 @@ class AuthorHFHarness(Harness):
         real = not self.backend.is_stub
         return dict(schema='baseline58.cgrs_injected_hf.v1',
             observation_type='CALLER_AUTHORIZED_LRM' if real else 'CPU_FORWARD_STUB_NOT_NEURAL',
-            author_commit=COMMIT,patch=diff,executed_source=ast.unparse(module),outer_changes=outer.changes,
+            author_commit=COMMIT,patch=diff,executed_source=executed,outer_changes=changes,
             native_outputs=self.outputs,native_terminal_states=self.terminal_states,stdout=stream.getvalue(),failure=failure,**self.backend.snapshot(),
             real_LRM_forwards=self.backend.snapshot()['cost']['forward_attempts'] if real else 0,
             new_tiny_model_forwards=0,model_loads_owned_by_backend=0,
