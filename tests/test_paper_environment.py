@@ -44,13 +44,15 @@ class ExternalSetup(unittest.TestCase):
         for cap in ('7.5','N/A'):
             with self.assertRaises(ValueError):
                 native_bf16_capability(cap)
-        run=Mock(return_value=SimpleNamespace(stdout='GPU-abc, T4, 550, 16000 MiB, 7.5\n'))
+        run=Mock(return_value=SimpleNamespace(stdout='2, GPU-abc, T4, 550, 16000 MiB, 7.5\n'))
         with patch.object(campaign.subprocess,'run',run):
             with self.assertRaisesRegex(ValueError,'SM75'):
                 campaign.environment({'gpu':'2','gpu_memory_utilization':.5})
             self.assertIn('2',run.call_args.args[0])
             self.assertIn('compute_cap',run.call_args.args[0][3])
-            run.return_value.stdout='GPU-def, A100, 550, 81000 MiB, 8.0\n'
-            result=campaign.environment({'gpu':'3','gpu_memory_utilization':.5})
+            run.return_value.stdout='3, GPU-def, A100, 550, 81000 MiB, 8.0\n'
+            result=campaign.environment({'gpu':'GPU-def','gpu_memory_utilization':.5})
+            self.assertIn('GPU-def',run.call_args.args[0])
+            self.assertEqual(result['gpu_index'],3)
             self.assertEqual(result['compute_capability'],'8.0')
             self.assertEqual(result['gpu'],'GPU-def, A100, 550, 81000 MiB')

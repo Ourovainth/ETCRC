@@ -80,7 +80,9 @@ done
 from treecore.math500_policy import grade_math500
 assert grade_math500(r'</think>\boxed{2}','2','EOS')['correct']==1
 PY
-CUDA_VISIBLE_DEVICES="$setup_gpu" .venv-eval/bin/python - <<'PY'
+setup_index=$(nvidia-smi -i "$setup_gpu" --query-gpu=index --format=csv,noheader,nounits)
+[[ "$setup_index" =~ ^[0-9]+$ ]] || { echo 'Could not resolve a single assigned NVIDIA GPU.' >&2; exit 2; }
+CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES="$setup_index" .venv-eval/bin/python - <<'PY'
 import torch, vllm, numpy
 from runner.paper_worker import PaperWorker
 from runner.carrier_hook import CarrierControls

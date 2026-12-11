@@ -88,17 +88,25 @@ def environment(rt):
     for k in ('numpy','torch','vllm','transformers','safetensors','sympy','math-verify','tokenizers'):
         try:pkgs[k]=importlib.metadata.version(k)
         except importlib.metadata.PackageNotFoundError:pass
-    nvidia=subprocess.run(['nvidia-smi','-i',rt['gpu'],'--query-gpu=uuid,name,driver_version,memory.total,compute_cap',
+    nvidia=subprocess.run(['nvidia-smi','-i',rt['gpu'],'--query-gpu=index,uuid,name,driver_version,memory.total,compute_cap',
                            '--format=csv,noheader'],capture_output=True,text=True,check=True)
-    gpu,cap=nvidia.stdout.strip().rsplit(',',1)
+    result=nvidia.stdout.strip()
+    if len(result.splitlines())!=1:
+        raise ValueError('Expected exactly one assigned GPU')
+    index,details=result.split(',',1)
+    gpu,cap=details.rsplit(',',1)
+    if not index.strip().isdigit():raise ValueError('Invalid physical GPU index')
     return dict(host=socket.gethostname(),python=platform.python_version(),packages=pkgs,
-                gpu=gpu.strip(),compute_capability=native_bf16_capability(cap),utilization=rt['gpu_memory_utilization'],tp=1)
+                gpu=gpu.strip(),gpu_index=int(index),compute_capability=native_bf16_capability(cap),utilization=rt['gpu_memory_utilization'],tp=1)
 
 
 def preflight(rt,key,root,release_id):
-    from transformers import AutoTokenizer
     cfg=paper_config(rt,key)
     env=environment(rt)
+    # vLLM 0.10.2 parses each CUDA_VISIBLE_DEVICES entry as an integer for NVML.
+    # Resolve user-supplied indices and UUIDs on this host before CUDA initialization.
+    os.environ.update(CUDA_DEVICE_ORDER='PCI_BUS_ID',CUDA_VISIBLE_DEVICES=str(env['gpu_index']))
+    from transformers import AutoTokenizer
     required={'vllm':'0.10.2','torch':'2.8.0','transformers':'4.55.4','numpy':'2.2.6'}
     mismatch={k:(env['packages'].get(k),v) for k,v in required.items()
               if env['packages'].get(k,'').split('+')[0]!=v}
