@@ -41,7 +41,8 @@ def execution_settings(rt, method, existing=None):
     if mode == 'reference':
         return None
     executor = dict(settings[method], version=settings['version'])
-    size = rt.get(method.lower()+'_batch_size', (prior or executor)['batch_size'])
+    size_key = 'tree_batch_size' if method == 'FullHiddenLinearTree' else method.lower()+'_batch_size'
+    size = rt.get(size_key, (prior or executor)['batch_size'])
     if type(size) is not int or not 1 <= size <= executor['batch_size']:
         raise ValueError(f"Invalid {method} batch size: {size}")
     return dict(executor, batch_size=size)

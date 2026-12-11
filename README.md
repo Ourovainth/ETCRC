@@ -48,9 +48,10 @@ PYTHONPATH=src:vendor .venv-collect/bin/python scripts/prepare_downloads.py --mo
 |---|---|
 | K3 采集 | vLLM 连续推进最多 8 道题，各题复用 Vanilla 主干和完成的分支。Suppress 在父检查点保存的原始 logits 上执行，续写复用显存中的前缀缓存。树的判分仍在采集环境中执行。 |
 | DEER、CGRS | 每个进程运行一个方法，最多 4 道题共享一个 vLLM 实例。普通续写合批，门控与试答逐请求执行，保留题目自己的随机流和 Token 账本。 |
-| Vanilla、冻结树策略、NoThinking、TALE | 沿用各自的单请求 vLLM 执行流程。训练和验证选轮沿用原树目标。 |
+| 树策略验证选轮与冻结后五集评测 | 一个 vLLM 实例同时推进最多 8 题，完成一题即补位。每题独立跟踪已提交 Token、SR18 动作及思考闭合状态。三个候选轮次仍分别在相同的 100 道验证题上判分，选定控制器后再跑五集 798 题。 |
+| Vanilla（含验证参考）、NoThinking、TALE | 沿用各自的单请求 vLLM 执行流程。 |
 
-如需在小显存卡上减少并发，可在对应模型的 runtime 里设置 `collect_batch_size`（1–8）、`deer_batch_size` 或 `cgrs_batch_size`（1–4）。设置 `"execution_mode": "reference"` 可在新结果目录中复跑原 Transformers 采集和单请求基线。已有运行默认沿用其清单记录的执行器和并发数。切换执行器或并发数请使用新的 `output_dir`。每次运行保存模型版本、协议、执行器和软件环境；不同批形状允许出现浮点及贪心轨迹差异。
+如需在小显存卡上减少并发，可在对应模型的 runtime 里设置 `collect_batch_size` 或 `tree_batch_size`（各 1–8）、`deer_batch_size` 或 `cgrs_batch_size`（1–4）。设置 `"execution_mode": "reference"` 可在新结果目录中复跑原 Transformers 采集和单请求基线。已有运行默认沿用其清单记录的执行器和并发数。切换执行器或并发数请使用新的 `output_dir`。每次运行保存模型版本、协议、执行器和软件环境；不同批形状允许出现浮点及贪心轨迹差异。
 
 ### 论文实验口径
 

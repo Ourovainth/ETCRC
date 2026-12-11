@@ -154,6 +154,13 @@ def main(method):
                                   text=True, env=env)
             if proc.returncode:
                 raise SystemExit(75 if proc.returncode == -9 else proc.returncode)
+        elif method == 'FullHiddenLinearTree':
+            from .batch_policy import run
+            try:
+                run(rt,cfg,chosen,out,tok,size=executor['batch_size'])
+            except (torch.OutOfMemoryError, MemoryError):
+                traceback.print_exc()
+                raise SystemExit(75)
         else:
             from .batched_baselines import run
             run(method,rt,cfg,out,chosen,executor['batch_size'])

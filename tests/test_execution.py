@@ -15,8 +15,22 @@ class ExecutionTest(unittest.TestCase):
             self.assertEqual(
                 execution_settings(runtime, method, {"executor": prior}), prior
             )
-        for method in ("VanillaRatio06", "TALE", "NoThinking", "FullHiddenLinearTree"):
+        for method in ("VanillaRatio06", "TALE", "NoThinking"):
             self.assertIsNone(execution_settings(runtime, method))
+        for model in ("qwen3-4b", "qwen3-8b", "qwen3-14b"):
+            rt = dict(model_profile=model)
+            method = "FullHiddenLinearTree"
+            self.assertEqual(execution_settings(rt, method)["batch_size"], 8)
+            prior = execution_settings(dict(rt, tree_batch_size=3), method)
+            self.assertEqual(prior["batch_size"], 3)
+            self.assertEqual(execution_settings(rt, method, {"executor": prior}), prior)
+            self.assertIsNone(execution_settings(rt, method, {}))
+            self.assertIsNone(
+                execution_settings(dict(rt, execution_mode="reference"), method)
+            )
+            for bad in (0, 9, 1.5, True):
+                with self.assertRaises(ValueError):
+                    execution_settings(dict(rt, tree_batch_size=bad), method)
         with self.assertRaises(ValueError):
             execution_settings(dict(runtime, deer_batch_size=8), "DEER")
         self.assertIsNone(
