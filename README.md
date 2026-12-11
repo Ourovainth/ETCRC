@@ -2,6 +2,8 @@
 
 在新的 Linux GPU 主机上，用 `paper.py` 运行 **When to Let a Reasoning Model Reconsider** 的实验。主方法用同一基础模型采集反事实树，从完整叶路径的效用训练一个全维 Hidden 线性控制器，冻结后在五个数据集上评测。每种在线配置独立运行四轮。
 
+**[直接查看全部正式实验的 88 条启动命令](#paper-commands)**
+
 ## 在新主机上开始
 
 需要可读取仓库的账号、Git、Linux x86_64、Python 3.11（含 venv）、支持锁定 CUDA 构建的 NVIDIA 驱动，以及有权访问的数据和模型。以下命令以单张卡运行 Qwen3-8B。每个实例在单卡上放下 BF16 权重和 32,768 上下文的 KV；32B 需要相应容量。部署在多机时，先约定相同的 Git 提交和 campaign 名称。
@@ -12,26 +14,32 @@ cd ETCRC
 export ETCRC_CAMPAIGN=acl_v02_01
 bash setup_paper.sh --model qwen3-8b
 python3.11 paper.py doctor --model qwen3-8b --gpu 0
-python3.11 paper.py tree --model qwen3-8b --gpu 0 --background
 ```
 
 `setup_paper.sh` 安装带哈希的依赖、构建冻结题单、下载指定 revision 并核对文件内容。可用 `PYTHON=/path/to/python3.11` 指定解释器，已有完整权重时传 `--snapshot qwen3-8b=/path/to/snapshot`。`bash setup_paper.sh --help` 列出离线安装、数据准备和多模型选项。模型实际路径保存在 `configs/runtime.paper.<model>.local.json`。普通启动命令会自动使用安装好的环境。不要将环境、私有题面或大模型权重提交到代码库。
 
-`tree` 依次完成采集、CPU 训练、在线选轮、冻结和五集测试。主方法默认 K3；Qwen3-8B 从该模型同一套 K4 物理归档取 K3 视图，同时支持深度消融。训练使用 500 道固定 MATH train 题；无触发题保留采集记录，只有有根的题进入目标。100 道验证题上，三个候选各做四轮。按 `20480 × 总答对数 − 总生成 Token` 选择最高者，平局优先较早轮次。部署每遇到合法事件都可决策，`p_S > 0.5` 执行 Suppress。模型输入不含剩余控制次数 h。
+<details>
+<summary>其他骨干如何安装？展开查看九个模型的完整准备命令</summary>
 
-常用的独立命令如下。任选一行启动一个方法；并行运行时为各进程显式分配有余量的 GPU。
+每台实验机只执行分配到的模型行。已在上一步安装 Qwen3-8B 的主机可跳过对应行。
 
 ```bash
-python3.11 paper.py vanilla    --model qwen3-8b --gpu 0
-python3.11 paper.py nothinking --model qwen3-8b --gpu 0
-python3.11 paper.py tale       --model qwen3-8b --gpu 0
-python3.11 paper.py deer       --model qwen3-8b --gpu 0
-python3.11 paper.py cgrs       --model qwen3-8b --gpu 0
-python3.11 paper.py as         --model qwen3-8b --gpu 0
-python3.11 paper.py random     --model qwen3-8b --gpu 0
+bash setup_paper.sh --model qwen3-4b
+bash setup_paper.sh --model qwen3-8b
+bash setup_paper.sh --model qwen3-14b
+bash setup_paper.sh --model qwen3-32b
+bash setup_paper.sh --model deepseek-r1-distill-qwen-7b
+bash setup_paper.sh --model deepseek-r1-distill-qwen-14b
+bash setup_paper.sh --model deepseek-r1-distill-qwen-32b
+bash setup_paper.sh --model deepseek-r1-distill-llama-8b
+bash setup_paper.sh --model qwq-32b
 ```
 
-加 `--background` 可断开终端，命令会打印 PID 和日志位置。机器重启后用同一提交、campaign 和参数再执行。每题作答与判分单独落盘；每 25 题核验后封片。判分失败会保留作答及错误记录，重试只补缺失步骤。E6 被中断时重新计时整个 50 题区块。模型不会在所有命令结束后继续占卡。首次实际运行之前可用下列命令核对任务和目录。
+</details>
+
+`tree` 依次完成采集、CPU 训练、在线选轮、冻结和五集测试。主方法默认 K3；Qwen3-8B 从该模型同一套 K4 物理归档取 K3 视图，同时支持深度消融。训练使用 500 道固定 MATH train 题；无触发题保留采集记录，只有有根的题进入目标。100 道验证题上，三个候选各做四轮。按 `20480 × 总答对数 − 总生成 Token` 选择最高者，平局优先较早轮次。部署每遇到合法事件都可决策，`p_S > 0.5` 执行 Suppress。模型输入不含剩余控制次数 h。
+
+在下方任一正式实验命令末尾加 `--background` 可断开终端，命令会打印 PID 和日志位置。机器重启后用同一提交、campaign 和参数再执行。每题作答与判分单独落盘；每 25 题核验后封片。判分失败会保留作答及错误记录，重试只补缺失步骤。E6 被中断时重新计时整个 50 题区块。模型不会在所有命令结束后继续占卡。首次实际运行之前可用下列命令核对任务和目录。
 
 ```bash
 python3.11 paper.py plan --model qwen3-8b --method tree
@@ -60,14 +68,208 @@ python3.11 paper.py fidelity --model qwen3-8b --method deer --gpu 0
 | E5 抑制分数 | Qwen3-8B、Distill-Llama-8B 的主控制器冻结后运行 `e5`；按冻结合格顺序最多取 100 个同前缀检查点/模型，双臂各一次干预后恢复 Vanilla，重复四轮 | `E5_score/` |
 | E6 时延 | Qwen3-8B、Qwen3-32B，主控制器就绪后运行 `e6`；六种方法按轮次轮换顺序，每次 50 题，负载 1 和 8，四轮 | `E6_runtime/` |
 
+采集和事件策略默认最多在途 8 题，DEER/CGRS 默认 4 题，`--batch-size` 可按显存调整；E6 固定按协议计时。模型驻留在当前运行阶段，使用前缀缓存，完整路径共享后缀计算结果时保留逻辑路径与实算成本。阶段结束释放临时 KV。不同批次的浮点差异允许存在。公开协议及全部任务组合见[科学配置](configs/paper/protocol.json)、[主矩阵](configs/paper/RUN_MATRIX.csv)、[辅助矩阵](configs/paper/AUXILIARY_MATRIX.csv)。
+
+<a name="paper-commands"></a>
+
+## 全部正式实验命令
+
+下列 **88 条**为完整 campaign 的启动清单。E1–E4 有 84 个唯一五集配置，每行覆盖 MATH500、AMC23、AIME24、AIME25、GPQA_D 以及各集四轮。E5 和 E6 各用两条命令完成各自的面板。各站点先设置相同的 `ETCRC_CAMPAIGN`，准备分配到的模型，再复制对应行。示例中的 `--gpu 0` 可换成实际卡号。默认前台运行，同一块卡上逐条执行。
+
+[E1 主实验（54）](#paper-e1) · [E2 动作消融（18）](#paper-e2) · [E3 决策前输入消融（9）](#paper-e3) · [E4 训练树深度消融（3）](#paper-e4) · [E5 抑制分数与单步反事实（2）](#paper-e5) · [E6 运行成本与时延（2）](#paper-e6)
+
+<a name="paper-e1"></a>
+
+### E1　主实验（54 条）
+
+每个模型有六条独立命令。
+`tree` 负责该模型的全维 Hidden K3 主策略，包含采集、训练、候选验证、冻结和五集评测。其余五种方法直接评测，可与同骨干的训练任务分卡并行。
+
 ```bash
-python3.11 paper.py tree --model qwen3-8b --feature pca32_hidden --gpu 1
-python3.11 paper.py tree --model qwen3-8b --depth 2 --gpu 1
-python3.11 paper.py e5 --model qwen3-8b --gpu 1
-python3.11 paper.py e6 --model qwen3-8b --gpu 1
+# Qwen3-4B
+python3.11 paper.py vanilla --model qwen3-4b --gpu 0
+python3.11 paper.py nothinking --model qwen3-4b --gpu 0
+python3.11 paper.py tale --model qwen3-4b --gpu 0
+python3.11 paper.py deer --model qwen3-4b --gpu 0
+python3.11 paper.py cgrs --model qwen3-4b --gpu 0
+python3.11 paper.py tree --model qwen3-4b --gpu 0
+
+# Qwen3-8B
+python3.11 paper.py vanilla --model qwen3-8b --gpu 0
+python3.11 paper.py nothinking --model qwen3-8b --gpu 0
+python3.11 paper.py tale --model qwen3-8b --gpu 0
+python3.11 paper.py deer --model qwen3-8b --gpu 0
+python3.11 paper.py cgrs --model qwen3-8b --gpu 0
+python3.11 paper.py tree --model qwen3-8b --gpu 0
+
+# Qwen3-14B
+python3.11 paper.py vanilla --model qwen3-14b --gpu 0
+python3.11 paper.py nothinking --model qwen3-14b --gpu 0
+python3.11 paper.py tale --model qwen3-14b --gpu 0
+python3.11 paper.py deer --model qwen3-14b --gpu 0
+python3.11 paper.py cgrs --model qwen3-14b --gpu 0
+python3.11 paper.py tree --model qwen3-14b --gpu 0
+
+# Qwen3-32B
+python3.11 paper.py vanilla --model qwen3-32b --gpu 0
+python3.11 paper.py nothinking --model qwen3-32b --gpu 0
+python3.11 paper.py tale --model qwen3-32b --gpu 0
+python3.11 paper.py deer --model qwen3-32b --gpu 0
+python3.11 paper.py cgrs --model qwen3-32b --gpu 0
+python3.11 paper.py tree --model qwen3-32b --gpu 0
+
+# DeepSeek-R1-Distill-Qwen-7B
+python3.11 paper.py vanilla --model deepseek-r1-distill-qwen-7b --gpu 0
+python3.11 paper.py nothinking --model deepseek-r1-distill-qwen-7b --gpu 0
+python3.11 paper.py tale --model deepseek-r1-distill-qwen-7b --gpu 0
+python3.11 paper.py deer --model deepseek-r1-distill-qwen-7b --gpu 0
+python3.11 paper.py cgrs --model deepseek-r1-distill-qwen-7b --gpu 0
+python3.11 paper.py tree --model deepseek-r1-distill-qwen-7b --gpu 0
+
+# DeepSeek-R1-Distill-Qwen-14B
+python3.11 paper.py vanilla --model deepseek-r1-distill-qwen-14b --gpu 0
+python3.11 paper.py nothinking --model deepseek-r1-distill-qwen-14b --gpu 0
+python3.11 paper.py tale --model deepseek-r1-distill-qwen-14b --gpu 0
+python3.11 paper.py deer --model deepseek-r1-distill-qwen-14b --gpu 0
+python3.11 paper.py cgrs --model deepseek-r1-distill-qwen-14b --gpu 0
+python3.11 paper.py tree --model deepseek-r1-distill-qwen-14b --gpu 0
+
+# DeepSeek-R1-Distill-Qwen-32B
+python3.11 paper.py vanilla --model deepseek-r1-distill-qwen-32b --gpu 0
+python3.11 paper.py nothinking --model deepseek-r1-distill-qwen-32b --gpu 0
+python3.11 paper.py tale --model deepseek-r1-distill-qwen-32b --gpu 0
+python3.11 paper.py deer --model deepseek-r1-distill-qwen-32b --gpu 0
+python3.11 paper.py cgrs --model deepseek-r1-distill-qwen-32b --gpu 0
+python3.11 paper.py tree --model deepseek-r1-distill-qwen-32b --gpu 0
+
+# DeepSeek-R1-Distill-Llama-8B
+python3.11 paper.py vanilla --model deepseek-r1-distill-llama-8b --gpu 0
+python3.11 paper.py nothinking --model deepseek-r1-distill-llama-8b --gpu 0
+python3.11 paper.py tale --model deepseek-r1-distill-llama-8b --gpu 0
+python3.11 paper.py deer --model deepseek-r1-distill-llama-8b --gpu 0
+python3.11 paper.py cgrs --model deepseek-r1-distill-llama-8b --gpu 0
+python3.11 paper.py tree --model deepseek-r1-distill-llama-8b --gpu 0
+
+# QwQ-32B
+python3.11 paper.py vanilla --model qwq-32b --gpu 0
+python3.11 paper.py nothinking --model qwq-32b --gpu 0
+python3.11 paper.py tale --model qwq-32b --gpu 0
+python3.11 paper.py deer --model qwq-32b --gpu 0
+python3.11 paper.py cgrs --model qwq-32b --gpu 0
+python3.11 paper.py tree --model qwq-32b --gpu 0
 ```
 
-采集和事件策略默认最多在途 8 题，DEER/CGRS 默认 4 题，`--batch-size` 可按显存调整；E6 固定按协议计时。模型驻留在当前运行阶段，使用前缀缓存，完整路径共享后缀计算结果时保留逻辑路径与实算成本。阶段结束释放临时 KV。不同批次的浮点差异允许存在。公开协议及全部任务组合见[科学配置](configs/paper/protocol.json)、[主矩阵](configs/paper/RUN_MATRIX.csv)、[辅助矩阵](configs/paper/AUXILIARY_MATRIX.csv)。
+<a name="paper-e2"></a>
+
+### E2　动作消融（18 条）
+
+每个模型运行 Always Suppress（`as`）和 50% 随机抑制（`random`）。对照所用的 Vanilla 和学习策略直接引用 E1 的同一批作答。
+
+```bash
+# Qwen3-4B
+python3.11 paper.py as --model qwen3-4b --gpu 0
+python3.11 paper.py random --model qwen3-4b --gpu 0
+
+# Qwen3-8B
+python3.11 paper.py as --model qwen3-8b --gpu 0
+python3.11 paper.py random --model qwen3-8b --gpu 0
+
+# Qwen3-14B
+python3.11 paper.py as --model qwen3-14b --gpu 0
+python3.11 paper.py random --model qwen3-14b --gpu 0
+
+# Qwen3-32B
+python3.11 paper.py as --model qwen3-32b --gpu 0
+python3.11 paper.py random --model qwen3-32b --gpu 0
+
+# DeepSeek-R1-Distill-Qwen-7B
+python3.11 paper.py as --model deepseek-r1-distill-qwen-7b --gpu 0
+python3.11 paper.py random --model deepseek-r1-distill-qwen-7b --gpu 0
+
+# DeepSeek-R1-Distill-Qwen-14B
+python3.11 paper.py as --model deepseek-r1-distill-qwen-14b --gpu 0
+python3.11 paper.py random --model deepseek-r1-distill-qwen-14b --gpu 0
+
+# DeepSeek-R1-Distill-Qwen-32B
+python3.11 paper.py as --model deepseek-r1-distill-qwen-32b --gpu 0
+python3.11 paper.py random --model deepseek-r1-distill-qwen-32b --gpu 0
+
+# DeepSeek-R1-Distill-Llama-8B
+python3.11 paper.py as --model deepseek-r1-distill-llama-8b --gpu 0
+python3.11 paper.py random --model deepseek-r1-distill-llama-8b --gpu 0
+
+# QwQ-32B
+python3.11 paper.py as --model qwq-32b --gpu 0
+python3.11 paper.py random --model qwq-32b --gpu 0
+```
+
+<a name="paper-e3"></a>
+
+### E3　决策前输入消融（9 条）
+
+三个指定骨干各运行 Cheap、PCA-32 Hidden 和 PCA-32 Hidden + Cheap。全维 Hidden 的参照取自 E1。建议先完成同骨干的 E1 采树，这三条命令可共用其归档，各自训练、选轮并评测。
+
+```bash
+# Qwen3-8B
+python3.11 paper.py tree --model qwen3-8b --feature cheap --gpu 0
+python3.11 paper.py tree --model qwen3-8b --feature pca32_hidden --gpu 0
+python3.11 paper.py tree --model qwen3-8b --feature pca32_hidden_plus_cheap --gpu 0
+
+# DeepSeek-R1-Distill-Qwen-7B
+python3.11 paper.py tree --model deepseek-r1-distill-qwen-7b --feature cheap --gpu 0
+python3.11 paper.py tree --model deepseek-r1-distill-qwen-7b --feature pca32_hidden --gpu 0
+python3.11 paper.py tree --model deepseek-r1-distill-qwen-7b --feature pca32_hidden_plus_cheap --gpu 0
+
+# DeepSeek-R1-Distill-Llama-8B
+python3.11 paper.py tree --model deepseek-r1-distill-llama-8b --feature cheap --gpu 0
+python3.11 paper.py tree --model deepseek-r1-distill-llama-8b --feature pca32_hidden --gpu 0
+python3.11 paper.py tree --model deepseek-r1-distill-llama-8b --feature pca32_hidden_plus_cheap --gpu 0
+```
+
+<a name="paper-e4"></a>
+
+### E4　训练树深度消融（3 条）
+
+仅 Qwen3-8B 运行 K1、K2、K4。三种深度与 E1 的 K3 均从同一份 K4 归档提取视图，每种新深度单独训练及评测。部署时均不限决策次数。
+
+```bash
+python3.11 paper.py tree --model qwen3-8b --depth 1 --gpu 0
+python3.11 paper.py tree --model qwen3-8b --depth 2 --gpu 0
+python3.11 paper.py tree --model qwen3-8b --depth 4 --gpu 0
+```
+
+<a name="paper-e5"></a>
+
+### E5　抑制分数与单步反事实（2 条）
+
+先准备对应骨干在 E1 选出的全维 Hidden K3 控制器和七份固定的 MATH 训练 parquet。每条命令完成该骨干的选点与四轮同前缀 A/S 配对。
+
+```bash
+python3.11 paper.py e5 --model qwen3-8b --gpu 0
+
+python3.11 paper.py e5 --model deepseek-r1-distill-llama-8b --gpu 0
+```
+
+<a name="paper-e6"></a>
+
+### E6　运行成本与时延（2 条）
+
+先准备对应骨干在 E1 选出的全维 Hidden K3 控制器。每条命令在同一设备上依协议顺序测六种方法、两种并发度（1 和 8）、四轮，共 48 个区块，每块 50 题。请为计时安排无其他任务争用的 GPU。
+
+```bash
+python3.11 paper.py e6 --model qwen3-8b --gpu 0
+
+python3.11 paper.py e6 --model qwen3-32b --gpu 0
+```
+
+### 汇总结果
+
+将各站点的分片归集到同一 campaign 后，在协调主机执行以下命令。第一条查看进度，第二条核对分片并重建 E1–E6 报告。
+
+```bash
+python3.11 paper.py status
+python3.11 paper.py report
+```
 
 ## 分片、回传与汇总
 
