@@ -38,6 +38,31 @@ class ExternalSetup(unittest.TestCase):
                         campaign.run(a)
                     self.assertEqual(panel.call_args.args[0],root/'real-panels')
 
+    def test_resume_after_collection_or_fit_skips_work_and_reaches_validation(self):
+        from contextlib import ExitStack
+        from runner.paper_store import campaign_root,matrix_path,resolve_config
+        for existing_fit in (False,True):
+            with self.subTest(existing_fit=existing_fit), TemporaryDirectory() as td, ExitStack() as mocks:
+                a=campaign.options().parse_args(['tree','--model','qwen3-8b','--workspace',td])
+                root=campaign_root(a.workspace,a.campaign)
+                row=resolve_config(a.model,'tree')
+                col=matrix_path(root,row['train_archive'])
+                for i in range(2):
+                    q=col/f'{i:04d}'/'result.json';q.parent.mkdir(parents=True);q.touch()
+                if existing_fit:
+                    fit_seal=campaign.controller(root,row)/'fit'/'models.json'
+                    fit_seal.parent.mkdir(parents=True);fit_seal.touch()
+                mocks.enter_context(patch.object(campaign,'runtime',return_value={'revision':'fixture'}))
+                mocks.enter_context(patch.object(campaign,'preflight'))
+                mocks.enter_context(patch.object(campaign,'panels',return_value=([{'question_id':'a'},{'question_id':'b'}],[],[])))
+                mocks.enter_context(patch('runner.paper_tree.collect',side_effect=AssertionError('unexpected rescan')))
+                fit=mocks.enter_context(patch('runner.paper_tree.fit'))
+                validate=mocks.enter_context(patch.object(campaign,'generate_cells',side_effect=RuntimeError('validation reached')))
+                with self.assertRaisesRegex(RuntimeError,'validation reached'):
+                    campaign.run(a)
+                self.assertEqual(fit.call_count,0 if existing_fit else 1)
+                self.assertTrue(validate.call_args.kwargs['validation'])
+
     def test_native_bf16_on_the_assigned_device(self):
         self.assertEqual(native_bf16_capability('12.0'),'12.0')
         self.assertEqual(native_bf16_capability('8.0'),'8.0')

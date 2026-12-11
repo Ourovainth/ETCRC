@@ -321,7 +321,10 @@ def run(a):
     if a.command in ('tree','collect','validate') and not a.test_only and not already_frozen:
         from .paper_tree import collect,fit
         cd=controller(root,row); col=matrix_path(root,row['train_archive'])
-        if a.command in ('tree','collect'):
+        # Fitting verifies the physical inputs. Validation verifies the sealed fit.
+        # A resume or a new feature arm need not rescan the same carriers first.
+        needs_fit=a.command=='tree' and not (cd/'fit'/'models.json').is_file()
+        if a.command=='collect' or (needs_fit and any(not (col/f'{i:04d}'/'result.json').is_file() for i in range(len(train)))):
             cfg=paper_config(rt,a.model,'collect_natural_b16384')
             profile=dict(cfg['source'],hidden_size=PAPER_MODELS[a.model]['hidden_size'],template_sha256=PAPER_MODELS[a.model]['template_sha256'])
             indices=None if a.command=='tree' or a.shard is None else list(range(len(train)))[a.shard*25:a.shard*25+25]
@@ -330,10 +333,9 @@ def run(a):
                     campaign_root=root,campaign_id=a.campaign,release_digest=lock,
                     encode_prompt=lambda tok,q:encode(tok,cfg,q['question']),indices=indices,batch_size=a.batch_size or 8)
             if a.command=='collect':return dict(archive=str(col))
-        if a.command in ('tree','fit'):
+        if needs_fit:
             fit(col,cd/'fit',depth=a.depth,family=a.feature,model_key=a.model,revision=rt['revision'],
                 expected_ids=[q['question_id'] for q in train],expected_panel=train,release_digest=lock,campaign_id=a.campaign,campaign_root=root)
-            if a.command=='fit':return dict(fit=str(cd/'fit'))
         if a.command=='validate' or (a.command=='tree' and not (cd/'fit'/'selected.json').exists()):
             attest()
             generate_cells(a,root,row,lock,rt,valid,tests,validation=True,all_options=a.command=='tree')
