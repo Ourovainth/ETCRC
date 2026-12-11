@@ -1,7 +1,8 @@
 """Protocol regressions with deterministic synthetic logits. No GPU or model needed."""
 import json
 import tempfile
-from paper_test_host import fixture_shard
+from paper_test_host import fixture_shard,fixture_collection,fixture_natural_prefill
+from runner.profiles import PAPER_MODELS
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -23,6 +24,7 @@ class Tokenizer:
 class FakeEngine:
     """The last alternative ends branches early. The trunk can have no events."""
     def __init__(self,runtime,profile,out,**kw):
+        self.prefill=fixture_natural_prefill(runtime,kw['batch_size'])
         self.tokenizer=Tokenizer()
         self.root=out
         self.active=[]
@@ -53,13 +55,19 @@ class FakeEngine:
 
 
 class PaperTreeTest(unittest.TestCase):
+    def setUp(self):
+        patcher=patch.dict(PAPER_MODELS,{'toy':{'revision':'abc','hidden_size':40}})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_collection_views_fitting_and_resume(self):
         rows=[dict(question_id=str(i),group_id=str(i),partition='train',reference='1',difficulty_level=1) for i in range(2)]
         runtime=dict(revision='abc')
         profile=dict(hidden_size=40,trigger_ids=[0],close_think_id=2,eos_ids=[3])
         with tempfile.TemporaryDirectory() as td, patch.object(pt,'NaturalEngine',FakeEngine):
             root=Path(td)/'archive'
-            kw=dict(model_key='toy',profile=profile,depth=4,encode_prompt=lambda t,q:[4] if q['question_id']=='0' else [1])
+            runtime,origin=fixture_collection(td)
+            kw=dict(**origin,model_key='toy',profile=profile,depth=4,encode_prompt=lambda t,q:[4] if q['question_id']=='0' else [1])
             pt.collect(runtime,root,rows,**kw)
             p=root/'0000'/'result.json'
             receipt=pt.read(p)
@@ -79,7 +87,7 @@ class PaperTreeTest(unittest.TestCase):
             self.assertEqual(pt.read(root/'0001/result.json')['cost']['roots'],0)
             for fam in ['full_hidden','cheap']:
                 out=Path(td)/fam
-                result=pt.fit(root,out,depth=1,family=fam,model_key='toy',revision='abc',expected_questions=2)
+                result=pt.fit(root,out,depth=1,family=fam,model_key='toy',revision='abc',expected_questions=2,**origin)
                 self.assertEqual(result['eligible_questions'],1)
                 self.assertGreater(pt.read(out/'training.json')['elapsed_seconds'],0)
                 from runner import paper_campaign as pc
@@ -93,26 +101,34 @@ class PaperTreeTest(unittest.TestCase):
                 link.unlink(missing_ok=True);link.symlink_to(out)
                 with patch.dict(pc.PAPER_MODELS,{'toy':{'revision':'abc','hidden_size':40}}), patch.object(pc,'contract',return_value={'panels':dict(
                         train_ids_sha256=pt.sha([r['question_id'] for r in rows]),train_rows_sha256=pt.sha(rows))}):
-                    self.assertEqual(pc.candidates(base,row),result['models'])
+                    # Selection/validation launches do not reopen full physical trees or carrier outcomes.
+                    from runner.paper_collection_proof import CollectionProof
+                    from runner import paper_collection_proof
+                    with patch.object(CollectionProof,'question',side_effect=AssertionError('reopened physical archive')),patch.object(
+                            paper_collection_proof,'verify_receipt',wraps=paper_collection_proof.verify_receipt) as checks:
+                        self.assertEqual(pc.candidates(base,row,'freeze','campaign'),result['models'])
+                        self.assertEqual(checks.call_count,1)
+                    with self.assertRaisesRegex(ValueError,'campaign or release'):
+                        pc.candidates(base,row,'freeze','another')
                     with patch.object(pc,'contract',return_value={'panels':dict(train_ids_sha256=pt.sha(['other']),
                             train_rows_sha256=pt.sha(rows))}), self.assertRaisesRegex(ValueError,'frozen training panel'):
-                        pc.candidates(base,row)
+                        pc.candidates(base,row,'freeze','campaign')
                     with self.assertRaisesRegex(ValueError,'configuration mismatch'):
-                        pc.candidates(base,dict(row,train_depth='2'))
+                        pc.candidates(base,dict(row,train_depth='2'),'freeze','campaign')
                     valid=[dict(question_id='q')]
                     if fam=='full_hidden':
                         for c in result['models']:
                             for rep in range(1,5):
-                                key=pc.ident(None,'campaign',row,'validation','MATH_validation',rep,valid,c['sha256'])
+                                key=pc.ident('freeze','campaign',row,'validation','MATH_validation',rep,valid,c['sha256'])
                                 shard=base/'controller'/'validation'/c['name']/f'r{rep:02d}'/'shards/s0000'
                                 fixture_shard(base,shard,key,0,valid,lambda qs:iter([dict(question_id='q',visible='42',
                                     G_main=1,G_probe=0,G_estimate=0,calls=[dict(role='main',ids=[42])],events=[])]),
                                     lambda q,a:dict(question_id='q',correct=1))
-                        pc.validate_receipts(base,row,valid,None,'campaign')
-                        self.assertEqual(pc.selected(base,row,None,'campaign',valid)['epoch'],40)
+                        pc.validate_receipts(base,row,valid,'freeze','campaign')
+                        self.assertEqual(pc.selected(base,row,'freeze','campaign',valid)['epoch'],40)
                         (shard/'COMPLETE.json').unlink()
                         with self.assertRaises(FileNotFoundError):
-                            pc.selected(base,row,None,'campaign',valid)
+                            pc.selected(base,row,'freeze','campaign',valid)
                 self.assertEqual([m['epoch'] for m in result['models']],[40,160,600])
                 score=Actor(out/'e600.pt').predict(np.zeros(40),np.zeros(19))
                 self.assertTrue(0<=score<=1)
@@ -125,6 +141,61 @@ class PaperTreeTest(unittest.TestCase):
             blob.write_bytes(b'wrong hidden data')
             with self.assertRaisesRegex(ValueError,'checksum mismatch'):
                 pt.collect(runtime,root,rows,**kw)
+
+    def test_multi_attempt_origins_and_standalone_delivery(self):
+        from runner.paper_transfer import export_bundle,import_bundle
+        from runner.paper_store import put,read
+        class Interrupted(FakeEngine):
+            def step(self):
+                if any(r['prefix_ids'] for r in self.active):raise RuntimeError('interrupted fork')
+                return super().step()
+        with tempfile.TemporaryDirectory() as t:
+            base=Path(t)/'campaign'
+            archive=base/'collection/toy/k2'
+            runtime,origin=fixture_collection(base)
+            opts=dict(**origin,model_key='toy',depth=2,profile=dict(hidden_size=40,trigger_ids=[0],close_think_id=2,eos_ids=[3]),
+                      encode_prompt=lambda tok,q:[4])
+            rows=[dict(question_id='q',group_id='q',partition='train',reference='1',difficulty_level=1)]
+            with patch.object(pt,'NaturalEngine',Interrupted),self.assertRaisesRegex(RuntimeError,'interrupted fork'):
+                pt.collect(runtime,archive,rows,**opts,batch_size=1)
+            first=next(archive.rglob('outcome.json'))
+            original=read(first)['producer']
+            second_runtime,_=fixture_collection(base,host_name='second-host')
+            with patch.object(pt,'NaturalEngine',FakeEngine):
+                pt.collect(second_runtime,archive,rows,**opts,batch_size=3)
+            receipt=read(archive/'0000/result.json')
+            self.assertIn(original,receipt['producers'])
+            self.assertEqual({p['concurrency'] for p in receipt['producers']},{1,3})
+            self.assertEqual(len({p['host_digest'] for p in receipt['producers']}),2)
+            src='collection/toy/k2/0000/result.json'
+            identity=dict(campaign_id='campaign',release_digest='freeze')
+            bundle=Path(t)/'bundle'
+            manifest=export_bundle(base,bundle,[src],**identity)
+            for p in receipt['producers']:
+                member=f"release/hosts/{p['host_digest']}/prefill/{p['engine_instance']}.json"
+                self.assertEqual(manifest['objects'][member]['sha256'],p['prefill_sha256'])
+            self.assertEqual(import_bundle(bundle,Path(t)/'dest',**identity)['status'],'accepted')
+            for change in [dict(campaign_id='other'),dict(release_digest='other')]:
+                with self.assertRaisesRegex(ValueError,'campaign or release'):
+                    export_bundle(base,Path(t)/'other',[src],**(identity|change))
+            fit=dict(**origin,model_key='toy',revision='abc',depth=1,family='Cheap',expected_questions=1)
+            old_prefill=Path(runtime['_prefill_dir'])/(original['engine_instance']+'.json')
+            raw=old_prefill.read_bytes()
+            pre=read(old_prefill);pre['engine']='online';put(old_prefill,pre)
+            with self.assertRaisesRegex(ValueError,'prefill checksum'):
+                pt.fit(archive,base/'fit',**fit)
+            from runner.paper_collection_proof import CollectionProof
+            proof=CollectionProof(base,read(archive/'manifest.json'),'campaign','freeze')
+            rehashed=dict(original,prefill_sha256=pt.file_sha(old_prefill))
+            with self.assertRaisesRegex(ValueError,'Prefill identity'):
+                proof.engine(rehashed)
+            old_prefill.write_bytes(raw)
+            with self.assertRaisesRegex(ValueError,'concurrency mismatch'):
+                proof.engine(dict(original,concurrency=2))
+            bad=read(first);bad['producer']=receipt['producers'][0] if receipt['producers'][0]!=original else receipt['producers'][1]
+            put(first,bad)
+            with self.assertRaisesRegex(ValueError,'archived outcome'):
+                pt.fit(archive,base/'fit',**fit)
 
     def test_cheap_pairing_on_empty_support_and_ties(self):
         for raw in ([3.,3.,2.,2.],[4.,3.,-float('inf'),-float('inf')]):
@@ -140,9 +211,10 @@ class PaperTreeTest(unittest.TestCase):
         rows=[dict(question_id=str(i),group_id=str(i),partition='train',reference='1',difficulty_level=1) for i in range(20)]
         with tempfile.TemporaryDirectory() as td, patch.object(pt,'NaturalEngine',FakeEngine):
             root=Path(td)/'archive'
-            pt.collect(dict(revision='abc'),root,rows,model_key='toy',depth=1,encode_prompt=lambda t,q:[4],
+            runtime,origin=fixture_collection(td)
+            pt.collect(runtime,root,rows,**origin,model_key='toy',depth=1,encode_prompt=lambda t,q:[4],
                        profile=dict(hidden_size=40,trigger_ids=[0],close_think_id=2,eos_ids=[3]))
-            args=dict(depth=1,model_key='toy',revision='abc',expected_questions=len(rows))
+            args=dict(depth=1,model_key='toy',revision='abc',expected_questions=len(rows),**origin)
             for i,pair in enumerate([('PCA32','PCA32+Cheap'),('PCA32+Cheap','PCA32')]):
                 first=pt.fit(root,Path(td)/f'first{i}',family=pair[0],**args)
                 with patch('scipy.linalg.eigh',side_effect=AssertionError('duplicate PCA fit')):

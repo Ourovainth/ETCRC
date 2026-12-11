@@ -53,7 +53,17 @@ def check(base, memory):
                  template_sha256='synthetic-explicit-token-prefix')
     rt=dict(model_path=str(model),revision='isolated-synthetic-v1',gpu_memory_utilization=memory,kv_cache_memory_bytes=256*1024*1024)
     rows=[dict(question_id=key,group_id=key,reference='0',difficulty_level=1,partition='train') for key in ('trigger','silent')]
-    pt.collect(rt,root,rows,model_key='synthetic',depth=4,profile=profile,batch_size=2,
+    from runner.paper_store import digest,put
+    from runner.profiles import PAPER_MODELS
+    # The isolated tokenizer/weights do not appear in the publication registry.
+    PAPER_MODELS['synthetic']=dict(revision=rt['revision'],hidden_size=128)
+    release=digest('isolated fixture')
+    origin=dict(campaign_id='synthetic-smoke',release_digest=release,campaign_root=base)
+    host=dict(model='synthetic',release=release,revision=rt['revision'],environment={'fixture':True})
+    h=digest(host);host_dir=base/'release/hosts'/h
+    put(host_dir/'environment.json',host)
+    rt.update(_model_key='synthetic',_host_digest=h,_prefill_dir=str(host_dir/'prefill'))
+    pt.collect(rt,root,rows,**origin,model_key='synthetic',depth=4,profile=profile,batch_size=2,
                encode_prompt=lambda tok,q:[10 if q['question_id']=='trigger' else 11])
     if pt.read(root/'0001/result.json')['cost']['roots']!=0:
         raise ValueError('Expected zero-root coverage')
@@ -84,7 +94,7 @@ def check(base, memory):
             raise ValueError('Wrong precommit alignment')
     out=base/'fit'
     result=pt.fit(root,out,depth=3,family='full_hidden',model_key='synthetic',revision=rt['revision'],
-                  expected_questions=2,expected_ids=['trigger','silent'])
+                  expected_questions=2,expected_ids=['trigger','silent'],**origin)
     if result['eligible_questions']!=1: raise ValueError('Incorrect eligible training population')
     h=np.fromfile(root/trunk['events'][0]['observation']['hidden']['file'],dtype='<f4')
     actor=Actor(out/'e600.pt')

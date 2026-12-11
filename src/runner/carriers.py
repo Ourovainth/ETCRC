@@ -42,6 +42,8 @@ class CarrierDecoder(MainTreeDecoder):
             )
             if result["protocol_version"] != self.version:
                 raise ValueError("Receipt belongs to another collection protocol")
+            if self.protocol.get("paper_capture"):
+                self.verify_producer(result)
             parent = kw.get("parent")
             if result["parent_carrier_id"] != (parent["carrier_id"] if parent else None):
                 raise ValueError("Historical carrier parent changed")
@@ -160,6 +162,8 @@ class CarrierDecoder(MainTreeDecoder):
             active_seconds=time.monotonic() - r.start,
             directory=str(r.folder.relative_to(self.project)),
         )
+        if self.protocol.get("paper_capture"):
+            result["producer"] = self.producer
         immutable_json(r.folder / "outcome.json", result)
         immutable_json(
             r.folder / "receipt.json", {"sha256": file_sha(r.folder / "outcome.json"),

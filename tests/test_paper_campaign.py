@@ -46,6 +46,7 @@ class Paper(unittest.TestCase):
             a=release(tmp);self.assertEqual(a,release(tmp))
             lock=read(Path(tmp)/'release/lock.json');self.assertIn('paper.py',lock['inputs'])
             self.assertTrue(any(k.endswith('/eval.lock') for k in lock['inputs']))
+            self.assertEqual(len([k for k in lock['inputs'] if k.startswith('release/fidelity/')]),90)
     def test_no_accuracy_gate_tie_break(self):
         cs=[dict(epoch=e) for e in (600,160,40)]
         scores={c['epoch']:[dict(question_id='q',repeat=r,correct=0,total_tokens=500+(c['epoch']==600))

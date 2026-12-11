@@ -220,6 +220,8 @@ class AuditTests(unittest.TestCase):
             Fake.prefill['host_digest']=host_id
             _save(Path(t)/'release/hosts'/host_id/'prefill'/(Fake.prefill['engine_instance']+'.json'),Fake.prefill)
             ident=dict(host_digest=host_id,release_digest='lock',campaign='campaign',checkpoint_sha256=None)
+            from paper_test_host import fixture_fidelity
+            fixture_fidelity(Path(t),'qwen3-8b','TALE-EP',host_id)
             b=Fake()
             def run():return run_e6(t,'qwen3-8b','TALE-EP',8,1,qs,b,seed=SEEDS[0],hardware=hw,identity=ident)
             with self.assertRaisesRegex(RuntimeError,'interrupted'):run()
@@ -251,9 +253,191 @@ class AuditTests(unittest.TestCase):
                 out=build_audit_reports(dest,lock='lock',campaign='campaign',evaluation_rows=rows,
                     conflicts=['E6_runtime/qwen3-8b/hardware.json'])
                 self.assertEqual(out['E6']['complete'],0)
+            from runner.paper_audits import GPUMonitor
+            import time
+            class BoundaryMonitor(GPUMonitor):
+                def __init__(self,fail):
+                    super().__init__('fixture')
+                    self.fail=fail
+                def poll(self):self.done.wait()
+                def sample(self):
+                    if ('final' if self.done.is_set() else 'initial') in self.fail:
+                        raise OSError('GPU query unavailable')
+                    self.peak['gpu']=42
+                    self.process_samples.append(dict(utc_ns=time.time_ns(),exclusive=True,
+                            processes=[dict(gpu='gpu',owned=True,pid=1)]))
+                    self.n+=1
+            for fail in [('initial',),('final',),('initial','final')]:
+                with self.subTest(fail=fail),tempfile.TemporaryDirectory() as tmp:
+                    from shutil import copytree
+                    tmp=Path(tmp)
+                    copytree(Path(t)/'release',tmp/'release')
+                    b.monitor=lambda:BoundaryMonitor(fail)
+                    b.calls=[]
+                    def measure():
+                        return run_e6(tmp,'qwen3-8b','TALE-EP',8,1,qs,b,seed=SEEDS[0],hardware=hw,identity=ident)
+                    measure()
+                    retry=measure()
+                    block=next(tmp.rglob('COMPLETE.json'))
+                    self.assertFalse(retry['summary']['comparable'])
+                    self.assertIn('GPU query unavailable',retry['summary']['memory']['error'])
+                    self.assertEqual(len(verify_timing_payload(block,retry,ids)),50)
+                    self.assertEqual(b.calls,[1,50])
+                    self.assertFalse(list(tmp.rglob('interrupted.json')))
+                    # Missing boundary samples without the monitor error are not valid evidence.
+                    timing_path=block.parent/next(k for k in retry['files'] if k.endswith('/timing.json'))
+                    retry['summary']['memory']['error']=None
+                    _save(timing_path,retry['summary'])
+                    with self.assertRaisesRegex(ValueError,'sampling does not span'):verify_timing_payload(block,retry,ids)
+            # Different valid prefill evidence in the timing attempt and the independently
+            # sealed host receipt must also fail export with all transport hashes updated.
+            from runner.paper_audits import _filehash
+            prekey=next(k for k in record['files'] if k.endswith('/prefill.json'))
+            snapshot=f.parent/prekey
+            original=snapshot.read_bytes()
+            changed=json.loads(original)
+            changed['checks'][0]['max_logit_error']=.001
+            _save(snapshot,changed)
+            forged=dict(record,files=dict(record['files'],**{prekey:_filehash(snapshot)}))
+            _save(f,forged)
+            with tempfile.TemporaryDirectory() as outer,patch('runner.paper_audits._panel',return_value=(dict(spec,panel_digest=_hash(qs)),index)):
+                with self.assertRaisesRegex(ValueError,'prefill snapshot'):
+                    export_bundle(Path(t),Path(outer)/'bundle',[str(f.relative_to(t))],release_digest='lock',campaign_id='campaign')
+            snapshot.write_bytes(original)
+            _save(f,record)
             with self.assertRaisesRegex(ValueError,'provenance'):verify_timing_payload(f,record,ids[::-1])
             rows_path=f.parent/next(key for key in record['files'] if key.endswith('/answers.json'))
             rows=json.loads(rows_path.read_text())
             rows[0]['calls'][0]['output_ids']=[]
             rows_path.write_text(json.dumps(rows))
             with self.assertRaisesRegex(ValueError,'ledger'):verify_timing_payload(f,record,ids)
+
+
+    def test_e6_comparisons_require_complete_measured_rotation(self):
+        from runner.paper_audits import _timing_means
+        from copy import deepcopy
+        blocks=[]
+        for c in (1,8):
+            for r in range(1,5):
+                for i,method in enumerate(method_order(r)):
+                    start=100*r+10*i
+                    blocks.append(dict(model='qwen3-8b',concurrency=c,method=method,repeat=r,comparable=True,
+                        utc_begin_ns=start,utc_end_ns=start+10,latency_median_seconds=1,latency_p95_seconds=2,
+                        questions_per_hour=3,generated_tokens_per_second=r))
+        means=_timing_means(deepcopy(blocks[::-1]))
+        self.assertEqual(len(means),12)
+        self.assertTrue(all(row['generated_tokens_per_second']==2.5 for row in means))
+        for fault in ('partial','out_of_order','overlap','backwards','missing'):
+            with self.subTest(fault=fault):
+                rows=deepcopy(blocks)
+                a,b=rows[6:8]  # First two methods of the second, rotated repeat at load 1.
+                if fault=='partial':rows.remove(a)
+                if fault=='out_of_order':
+                    for k in ('utc_begin_ns','utc_end_ns'):a[k],b[k]=b[k],a[k]
+                if fault=='overlap':b['utc_begin_ns']-=1
+                if fault=='backwards':a['utc_end_ns']=a['utc_begin_ns']-1
+                if fault=='missing':a.pop('utc_end_ns')
+                self.assertEqual([m['concurrency'] for m in _timing_means(rows)],[8]*len(METHODS))
+                invalid=[x for x in rows if x['concurrency']==1 and x['repeat']==2]
+                self.assertEqual(len(invalid),len(METHODS)-(fault=='partial'))
+                self.assertTrue(all(x['rotation_exception'] and x['block_comparable'] and not x['comparable'] for x in invalid))
+                self.assertTrue(all(x['comparable'] for x in rows if x not in invalid))
+
+    def test_e6_coordinator_means_after_incremental_delivery(self):
+        import hashlib
+        import time
+        import uuid
+        from runner.paper_audits import _panel,_save,_hash,load_e6_panel,build_audit_reports
+        from runner.paper_store import resolve_config,matrix_path,contract,json_rows,read
+        from runner.paper_transfer import export_bundle,import_bundle
+        from runner.profiles import PAPER_DIR,PAPER_MODELS,ROOT
+        from paper_test_host import fixture_fidelity
+        from unittest.mock import patch
+
+        model='qwen3-8b'
+        hardware={'fixture':'cpu'}
+        rev=PAPER_MODELS[model]['revision']
+        host=dict(release='lock',model=model,environment=hardware,revision=rev)
+        h=_hash(host)
+        class Backend:
+            checkpoint=None
+            @contextmanager
+            def session(self,seed,concurrency):
+                self.uid=uuid.uuid4().hex
+                self.prefill=dict(engine='online',model_key=model,revision=rev,schema='paper-engine-prefill-v1',
+                    host_digest=h,engine_instance=self.uid,batch_checked=concurrency==8,
+                    checks=prefill_checks()[:4 if concurrency==8 else 2])
+                _save(worker/'release/hosts'/h/'prefill'/(self.uid+'.json'),self.prefill)
+                yield self
+            def reset_prefix_cache(self):return True
+            def prepare_timing(self,m,ck):
+                result=dict(method=m,actor_preloaded=m=='ETCRC')
+                if m in ('DEER','CGRS'):
+                    path={'DEER':'vendor/upstream/DEER/vllm-deer-qwen3.py','CGRS':'vendor/upstream_patched/cgrs/crgs.py'}[m]
+                    result.update(author_source=path,author_sha256=hashlib.sha256((ROOT/path).read_bytes()).hexdigest(),author_precompiled=True)
+                return result
+            def monitor(self):return self
+            def __enter__(self):self.start=time.time_ns()
+            def __exit__(self,*args):self.end=time.time_ns()
+            def report(self):
+                return dict(samples=2,exclusive=True,error=None,peak_used_MiB_by_device={'cpu-fixture':1},
+                    process_samples=[dict(utc_ns=t,exclusive=True,processes=[dict(gpu='cpu-fixture',owned=True,pid=1)])
+                                     for t in (self.start,self.end)])
+            def run(self,m,qs,*,stage,repeat,concurrency,**kw):
+                for i,q in enumerate(qs):
+                    start=i//concurrency*100+i%concurrency
+                    yield dict(question_id=q['question_id'],stage=stage,repeat=repeat,method=m,engine_instance=self.uid,
+                        started_ns=start,finished_ns=start+80,G_main=1,G_estimate=0,G_probe=0,output_ids=[2],
+                        calls=[dict(call_id='c0000',role='main',ids=[2],output_ids=[2])])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            worker,coordinator=Path(tmp)/'worker',Path(tmp)/'coordinator'
+            _save(worker/'release/hosts'/h/'environment.json',host)
+            fit=matrix_path(coordinator,resolve_config(model,'tree')['controller_dir'])/'fit'
+            fit.mkdir(parents=True)
+            ck=fit/'e40.pt'
+            ck.write_bytes(b'fixture selected checkpoint')
+            sha=hashlib.sha256(ck.read_bytes()).hexdigest()
+            _save(fit/'selected.json',dict(release_digest='lock',selected_epoch=40,checkpoint=dict(file=ck.name,sha256=sha)))
+            spec,index=_panel(PAPER_DIR,'e6_timing')
+            eval_file=ROOT/'data'/contract()['panels']['gpqa_options_revision']['evaluation_file']
+            evaluation=json_rows(eval_file) if eval_file.is_file() else [dict(question_id=q['question_id'],dataset=q['dataset']) for q in index]
+            qs=load_e6_panel(PAPER_DIR,evaluation)
+            for m in METHODS:fixture_fidelity(worker,model,m,h)
+            backend=Backend()
+            sealed=[]
+            for c in (8,1):
+                for r in range(1,5):
+                    order=list(method_order(r))
+                    if (c,r)==(8,2):order[:2]=reversed(order[:2])
+                    for m in order:
+                        identity=dict(host_digest=h,campaign='campaign',release_digest='lock',checkpoint_sha256=sha if m=='ETCRC' else None)
+                        run_e6(worker,model,m,c,r,qs,backend,seed=SEEDS[r-1],hardware=hardware,identity=identity)
+                        sealed.append(Path('E6_runtime')/model/m/f'c{c:02d}'/f'r{r:02d}'/'COMPLETE.json')
+            kwargs=dict(campaign_id='campaign',release_digest='lock')
+            with patch('runner.paper_audits._panel',return_value=(dict(spec,panel_digest=_hash(qs)),index)):
+                for i,paths in enumerate((sealed[:-1],sealed[-1:])):
+                    bundle=Path(tmp)/f'bundle-{i}'
+                    export_bundle(worker,bundle,paths,**kwargs)
+                    import_bundle(bundle,coordinator,**kwargs)
+                    build_audit_reports(coordinator,lock='lock',campaign='campaign',checkpoints={model:(ck,sha)},evaluation_rows=evaluation)
+                    output=coordinator/'reports/E6'
+                    report=read(output/'summary.json')
+                    raw=report['complete']
+                    self.assertEqual(len(raw),47+i,[x for x in report['missing'] if x.get('reason')])
+                    self.assertTrue(all(x['block_comparable'] and x['requests']==50 for x in raw))
+                    invalid=[x for x in raw if x['concurrency']==8 and x['repeat']==2]
+                    self.assertEqual(len(invalid),6)
+                    self.assertTrue(all(not x['comparable'] and 'out of rotation order' in x['rotation_exception'] for x in invalid))
+                    last=[x for x in raw if x['concurrency']==1 and x['repeat']==4]
+                    self.assertEqual(len(last),5+i)
+                    self.assertTrue(all(x['comparable']==bool(i) for x in last))
+                    means=read(output/'four_round_means.json')
+                    if i==0:
+                        self.assertEqual(means,[])
+                        self.assertTrue(all(x['rotation_exception']=='incomplete method rotation' for x in last))
+                    else:
+                        self.assertEqual({(x['concurrency'],x['method']) for x in means},{(1,m) for m in METHODS})
+                        for result in means:
+                            values=[x['questions_per_hour'] for x in raw if x['concurrency']==1 and x['method']==result['method']]
+                            self.assertEqual(result['questions_per_hour'],sum(values)/4)

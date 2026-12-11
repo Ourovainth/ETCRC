@@ -10,6 +10,8 @@ import urllib.request
 
 from runner.cli import ROOT
 from runner.profiles import PAPER_DIR, PAPER_MODELS
+from runner.paper_environment import ASSETS_FILE, data_location
+from runner.paper_store import put
 
 
 def read(path):
@@ -103,7 +105,8 @@ def main():
     p.add_argument('--offline',action='store_true')
     p.add_argument('--check-assets',action='store_true',help='verify existing files without downloads or writes')
     p.add_argument('--snapshot',action='append',default=[],metavar='MODEL=DIR')
-    p.add_argument('--data-dir',type=Path,default=ROOT/'data')
+    p.add_argument('--data-dir',type=Path)
+    p.add_argument('--gpu',help='physical GPU index or UUID for setup and the saved runtime')
     p.add_argument('--source-dir',type=Path,default=ROOT/'.cache/sources')
     p.add_argument('--runtime-dir',type=Path,default=ROOT/'configs')
     args=p.parse_args()
@@ -115,8 +118,11 @@ def main():
     keys=list(PAPER_MODELS) if args.all_models else list(dict.fromkeys(args.model+list(paths)))
     if args.data_only and keys: p.error('--data-only and model selection are mutually exclusive')
     if not args.data_only and not keys: p.error('Select --model KEY, --all-models, or --data-only')
-    data,sources=args.data_dir.resolve(),args.source_dir.resolve()
+    if args.gpu is not None and (not args.gpu.strip() or ',' in args.gpu): p.error('Specify one GPU index or UUID')
+    data,sources=data_location(args.data_dir,config_dir=args.runtime_dir),args.source_dir.resolve()
     data_assets(data,sources,args.offline,args.check_assets)
+    if not args.check_assets:
+        put(args.runtime_dir/ASSETS_FILE,{'data_dir':str(data)})
     for key in keys:
         profile=PAPER_MODELS[key]
         runtime=args.runtime_dir/f'runtime.paper.{key}.local.json'
@@ -137,7 +143,7 @@ def main():
             from runner.profiles import paper_config
             from runner.cli import check_model
             rt={**old,'model_profile':key,'revision':profile['revision'],'model_path':str(path),
-                'data_dir':str(data),'source_dir':str(sources),'e5_parquet_dir':str(sources),'gpu':old.get('gpu',os.getenv('ETCRC_GPU','0')),
+                'data_dir':str(data),'source_dir':str(sources),'e5_parquet_dir':str(sources),'gpu':args.gpu or os.getenv('ETCRC_GPU') or old.get('gpu','0'),
                 'output_dir':old.get('output_dir','results/paper-v0.2'),
                 'gpu_memory_utilization':old.get('gpu_memory_utilization',.85)}
             cfg=paper_config(rt,key)

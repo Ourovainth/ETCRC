@@ -349,11 +349,18 @@ def run_e5(root, model, pool, backend, *, grade, repeat_seeds, identity):
                             r=_read(f)
                             if (r['checkpoint_key'],r['repeat'],r['arm'],r['identity'])!=(key,repeat,a,identity):
                                 raise ValueError('paired answer identity mismatch')
-                            g=grade(q,r)
-                            if g.get('question_id',q['question_id'])!=q['question_id']:raise ValueError('E5 grade linked to wrong question')
-                            g=dict(g,reference=q.get('reference'),grader_release=identity.get('release_digest'))
-                            c=g.get('correct',g.get('score',g.get('accuracy')))
-                            _save(f.parent/'grade.json',dict(g,answer_sha256=_filehash(f)))
+                            grade_file=f.parent/'grade.json'
+                            binding=dict(question_id=q['question_id'],reference=q.get('reference'),
+                                         answer_sha256=_filehash(f),grader_release=identity.get('release_digest'))
+                            g=_read(grade_file) if grade_file.exists() else {}
+                            if (not isinstance(g,dict) or g.get('correct') not in (0,1)
+                                    or any(k not in g or g[k]!=v for k,v in binding.items())):
+                                g=grade(q,r)
+                                if g.get('question_id',q['question_id'])!=q['question_id']:raise ValueError('E5 grade linked to wrong question')
+                                g=dict(g,**binding)
+                                g['correct']=g.get('correct',g.get('score',g.get('accuracy')))
+                                _save(grade_file,g)
+                            c=g['correct']
                             if c not in (0,1):
                                 raise ValueError('unresolved E5 grade')
                             pair[a+'_correct']=int(c)
@@ -427,16 +434,22 @@ class GPUMonitor:
             exclusive=all(r['owned'] for r in records) and set(vals)=={r['gpu'] for r in records}))
         self.n+=1
 
+    def sample_if_available(self,phase):
+        try:
+            self.sample()
+        except Exception as exc:
+            message=f'{phase} GPU query failed: {exc!r}'
+            self.error=f'{self.error}; {message}' if self.error else message
+            return False
+        return True
+
     def poll(self):
         while not self.done.wait(.2):
-            try:
-                self.sample()
-            except Exception as exc:
-                self.error=repr(exc)
+            if not self.sample_if_available('periodic'):
                 return
 
     def __enter__(self):
-        self.sample()
+        self.sample_if_available('initial')
         self.thread=threading.Thread(target=self.poll,daemon=True)
         self.thread.start()
         return self
@@ -444,7 +457,7 @@ class GPUMonitor:
     def __exit__(self,*args):
         self.done.set()
         self.thread.join()
-        self.sample()
+        self.sample_if_available('final')
 
     def report(self):
         return dict(peak_used_MiB_by_device=self.peak,samples=self.n,error=self.error,
@@ -510,12 +523,14 @@ def run_e6(root, model, method, concurrency, repeat, panel, backend, *, seed, ha
         if hw.exists() and _read(hw)!=hardware:
             raise ValueError('hardware changed for this backbone')
         _save(hw,hardware)
+        from .paper_fidelity_receipt import live_fidelity
+        fidelity=live_fidelity(root,model,method,identity['release_digest'],[identity['host_digest']])
         task=dict(identity=identity,model=model,method=method,repeat=repeat,seed=seed,
                   panel_digest=_hash(panel),concurrency=concurrency,hardware=hardware)
         seal=dest/'COMPLETE.json'
         if seal.exists():
             prior=_read(seal)
-            if prior['task']!=task or any(_filehash(dest/p)!=h for p,h in prior['files'].items()):
+            if prior.get('fidelity_file_sha256',{})!=fidelity or prior['task']!=task or any(_filehash(dest/p)!=h for p,h in prior['files'].items()):
                 raise ValueError('E6 sealed timing block mismatch')
             return prior
         attempt=dest/'attempts'/uuid.uuid4().hex
@@ -562,7 +577,7 @@ def run_e6(root, model, method, concurrency, repeat, panel, backend, *, seed, ha
                 _save(attempt/'answers.json',rows)
                 _save(attempt/'timing.json',result)
                 files={str(f.relative_to(dest)):_filehash(f) for f in sorted(attempt.glob('*.json'))}
-                record=dict(task=task,files=files,summary=result,engines=[[identity['host_digest'],prefill['engine_instance']]],
+                record=dict(task=task,fidelity_file_sha256=fidelity,files=files,summary=result,engines=[[identity['host_digest'],prefill['engine_instance']]],
                             engine_file_sha256=_prefill_link(root,identity['host_digest'],prefill['engine_instance']),execution=dict(command=list(sys.argv),
                             concurrency=concurrency,host_digest=identity.get('host_digest')))
                 _save(seal,record)
@@ -669,6 +684,8 @@ def _verified_points(base,model,identity,selection,ref,score,verify_host):
 def verify_timing_payload(f,d,ids=None):
     from .profiles import PAPER_DIR
     task=d['task']
+    from .paper_fidelity_receipt import verify_fidelity
+    verify_fidelity(f.parents[5],task['model'],task['method'],task['identity']['release_digest'],[task['identity']['host_digest']],d)
     c,r,method=task['concurrency'],task['repeat'],task['method']
     if ids is None:
         spec,panel=_panel(PAPER_DIR,'e6_timing')
@@ -692,6 +709,10 @@ def verify_timing_payload(f,d,ids=None):
     from .paper_prefill_receipt import verify_receipt
     verify_receipt(prefill,model=task['model'],host=task['identity']['host_digest'],instance=timing['engine_instance'],
                    kind='online',concurrency=c,host_revision=PAPER_MODELS[task['model']]['revision'])
+    root=f.parents[5]
+    links=_prefill_link(root,task['identity']['host_digest'],timing['engine_instance'])
+    if d['engine_file_sha256']!=links or prefill!=_read(root/next(iter(links))):
+        raise ValueError('wrong E6 engine prefill snapshot')
     expected_preparation=dict(method=method,actor_preloaded=method=='ETCRC')
     if method in ('DEER','CGRS'):
         from .profiles import ROOT
@@ -703,7 +724,7 @@ def verify_timing_payload(f,d,ids=None):
             or timing['prepared']!=expected_preparation
             or timing['method_order']!=list(method_order(r)) or timing['position_in_method_order']!=method_order(r).index(method)+1
             or timing['cache_at_start']!='reset after drained synthetic warmup'
-            or warm['seconds']!=timing['warmup_seconds'] or timing['utc_begin_ns']>=timing['utc_end_ns']
+            or warm['seconds']!=timing['warmup_seconds']
             or (warm['output']['method'],warm['output']['stage'],warm['output']['repeat'])!=(method,'E6',r)
             or warm['output']['question_id']!='synthetic-e6-warmup'):
         raise ValueError('invalid E6 timing provenance')
@@ -715,9 +736,13 @@ def verify_timing_payload(f,d,ids=None):
     memory=timing['memory']
     samples=memory['process_samples']
     devices=set(memory['peak_used_MiB_by_device'])
-    if not devices or len(samples)!=memory['samples'] or len(samples)<2 or samples[0]['utc_ns']>timing['utc_begin_ns'] or samples[-1]['utc_ns']<timing['utc_end_ns']:
+    if len(samples)!=memory['samples'] or (samples and not devices):
+        raise ValueError('inconsistent GPU sample inventory')
+    # A failed optional probe can leave either boundary (or all samples) missing.
+    if not memory['error'] and (len(samples)<2 or _valid_utc_window(timing) and
+            (samples[0]['utc_ns']>timing['utc_begin_ns'] or samples[-1]['utc_ns']<timing['utc_end_ns'])):
         raise ValueError('GPU process sampling does not span timing block')
-    if 'gpu' in task['hardware'] and devices!={line.split(',')[0].strip() for line in task['hardware']['gpu'].splitlines()}:
+    if devices and 'gpu' in task['hardware'] and devices!={line.split(',')[0].strip() for line in task['hardware']['gpu'].splitlines()}:
         raise ValueError('timing monitor sampled different devices')
     for sample in samples:
         records=sample['processes']
@@ -729,6 +754,38 @@ def verify_timing_payload(f,d,ids=None):
     if raw['actual_peak_concurrency']>c or len(rows)!=50 or len({e['question_id'] for e in rows})!=50 or any(d['summary'][k]!=v for k,v in raw.items()):
         raise ValueError('invalid timed raw records')
     return rows
+
+
+def _valid_utc_window(row):
+    start,end=row.get('utc_begin_ns'),row.get('utc_end_ns')
+    return type(start) is int and type(end) is int and 0<start<end
+
+
+def _timing_means(blocks):
+    """Verify the measured chronology of each rotation before pooling its blocks."""
+    rotations={}
+    groups={}
+    metrics=('latency_median_seconds','latency_p95_seconds','questions_per_hour','generated_tokens_per_second')
+    for row in blocks:
+        rotations.setdefault((row['model'],row['concurrency'],row['repeat']),{})[row['method']]=row
+    for (model,c,r),methods in rotations.items():
+        order=method_order(r)
+        reason=None
+        if set(methods)!=set(order):
+            reason='incomplete method rotation'
+        elif any(not _valid_utc_window(row) for row in methods.values()):
+            reason='invalid UTC timing window'
+        elif any(methods[a]['utc_end_ns']>methods[b]['utc_begin_ns'] for a,b in zip(order,order[1:])):
+            reason='UTC timing windows overlap or methods ran out of rotation order'
+        for method,row in methods.items():
+            row['block_comparable']=row['comparable']
+            row['rotation_exception']=reason
+            row['comparable']=row['block_comparable'] and reason is None
+            if row['comparable']:
+                groups.setdefault((model,method,c),[]).append(row)
+    return [dict(model=m,method=met,concurrency=c,rounds=4,
+                 **{k:sum(row[k] for row in records)/4 for k in metrics})
+            for (m,met,c),records in groups.items() if len(records)==4]
 
 
 def build_audit_reports(root,*,campaign=None,lock=None,checkpoints=None,evaluation_rows=(),conflicts=None):
@@ -869,7 +926,6 @@ def build_audit_reports(root,*,campaign=None,lock=None,checkpoints=None,evaluati
                 except (ValueError,TypeError,KeyError,OSError,RuntimeError,IndexError) as exc:
                     missing.append(dict(model=model,reason=str(exc)))
         else:
-            groups={}
             for model in models:
                 for method in METHODS:
                     for c in (1,8):
@@ -880,7 +936,7 @@ def build_audit_reports(root,*,campaign=None,lock=None,checkpoints=None,evaluati
                                 missing.append(where);continue
                             try:
                                 base=root/'E6_runtime'/model
-                                if has_conflict(root,[f.parent,base/'hardware.json',root/'release/lock.json',root/'release/fidelity'/model/method],conflicts):raise ValueError('unresolved delivery conflict')
+                                if has_conflict(root,[f.parent,base/'hardware.json',root/'release/lock.json'],conflicts):raise ValueError('unresolved delivery conflict')
                                 panel=load_e6_panel(PAPER_DIR,evaluation_rows)
                                 ids=[q['question_id'] for q in panel]
                                 d=ref(f);task=d['task']
@@ -897,18 +953,15 @@ def build_audit_reports(root,*,campaign=None,lock=None,checkpoints=None,evaluati
                                     if member.resolve().is_relative_to(f.parent.resolve()) is False or _filehash(member)!=h:
                                         raise ValueError('timing payload has changed')
                                     refs.append(dict(path=str(member.relative_to(root)),sha256=h))
+                                if has_conflict(root,[root/rel for rel in d.get('fidelity_file_sha256',{})],conflicts):
+                                    raise ValueError('unresolved fidelity dependency conflict')
                                 verify_timing_payload(f,d,ids)
-                                pre=verify_engine(d,model,'online')
-                                if pre!=_read(f.parent/next(k for k in d['files'] if k.endswith('/prefill.json'))):
-                                    raise ValueError('wrong E6 engine prefill snapshot')
+                                refs.extend(dict(path=rel,sha256=h) for rel,h in d.get('fidelity_file_sha256',{}).items())
+                                verify_engine(d,model,'online')
                                 complete.append(dict(where,**d['summary'],hardware=task['hardware']))
-                                groups.setdefault((model,method,c),[]).append(d['summary'])
                             except (ValueError,KeyError,TypeError,OSError,StopIteration,IndexError) as exc:
                                 missing.append(dict(where,reason=str(exc)))
-            aggregated=[dict(model=m,method=met,concurrency=c,rounds=4,
-                             **{k:sum(row[k] for row in records)/4 for k in ('latency_median_seconds','latency_p95_seconds','questions_per_hour','generated_tokens_per_second')})
-                        for (m,met,c),records in groups.items() if len(records)==4 and all(row['comparable'] for row in records)]
-            _save(output/'four_round_means.json',aggregated)
+            _save(output/'four_round_means.json',_timing_means(complete))
         _save(output/'summary.json',dict(complete=complete,missing=missing,unestimable=unestimable,command='runner.paper_audits.build_audit_reports(campaign_root)'))
         (output/'refs.jsonl').write_text(''.join(_json(r)+'\n' for r in refs),encoding='utf-8')
         reports[kind]=dict(complete=len(complete),missing=len(missing),unestimable=len(unestimable))

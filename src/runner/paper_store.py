@@ -116,6 +116,11 @@ def release(root):
            *sorted((ROOT/'scripts').glob('*.py')),*sorted(p for p in (ROOT/'requirements').rglob('*') if p.is_file()),
            ROOT/'paper.py',ROOT/'setup_paper.sh',*sorted((ROOT/'configs').glob('*.json'))]
     files=[p for p in files if not p.name.endswith('.local.json')]
+    # The shipped CPU acceptance fixtures are inputs to validating on-site baseline runs.
+    golden=ROOT/'release'/'fidelity'
+    for key in PAPER_MODELS:
+        for method in ('Vanilla','NoThinking','TALE-EP','DEER','CGRS'):
+            files.extend(golden/key/method/n for n in ('record.json','SHA256SUMS'))
     for p in sorted(PAPER_DIR.rglob('*')):
         if p.is_file(): files.append(p)
     sources={str(p.relative_to(ROOT)):file_hash(p) for p in files}

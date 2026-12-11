@@ -13,12 +13,14 @@
 ```bash
 git clone --branch main https://github.com/Ourovainth/ETCRC.git
 cd ETCRC
-export ETCRC_CAMPAIGN=acl_v02_gpqa_v2_01
-bash setup_paper.sh --model qwen3-8b
+export ETCRC_CAMPAIGN=acl_v02_provenance_01
+bash setup_paper.sh --model qwen3-8b --gpu 0
 python3.11 paper.py doctor --model qwen3-8b --gpu 0
 ```
 
 `setup_paper.sh` 安装带哈希的依赖、构建冻结题单、下载指定 revision 并核对文件内容。可用 `PYTHON=/path/to/python3.11` 指定解释器，已有完整权重时传 `--snapshot qwen3-8b=/path/to/snapshot`。`bash setup_paper.sh --help` 列出离线安装、数据准备和多模型选项。模型实际路径保存在 `configs/runtime.paper.<model>.local.json`。普通启动命令会自动使用安装好的环境。不要将环境、私有题面或大模型权重提交到代码库。
+
+安装时用 `--gpu` 指定物理卡号或 UUID。安装检查及 `doctor --gpu` 会核对该卡的原生 BF16 能力，要求 SM80 或更新架构。若将题单放在独立磁盘，安装时传一次 `--data-dir /path/to/panels` 即可；同一检出的采树、拟合、选轮和汇总都会读取该位置。纯 CPU 协调机可执行 `bash setup_paper.sh --data-only --data-dir /path/to/panels` 记录本机路径，汇总控制器还需要已安装的评测依赖。单次覆盖依次优先采用命令行 `--data-dir`、环境变量 `ETCRC_DATA_DIR`、指定模型的本机配置和安装时登记的目录。
 
 <details>
 <summary>其他骨干如何安装？展开查看九个模型的完整准备命令</summary>
@@ -41,7 +43,7 @@ bash setup_paper.sh --model qwq-32b
 
 `tree` 依次完成采集、CPU 训练、在线选轮、冻结和五集测试。主方法默认 K3；Qwen3-8B 从该模型同一套 K4 物理归档取 K3 视图，同时支持深度消融。训练使用 500 道固定 MATH train 题；无触发题保留采集记录，只有有根的题进入目标。100 道验证题上，三个候选各做四轮。按 `20480 × 总答对数 − 总生成 Token` 选择最高者，平局优先较早轮次。部署每遇到合法事件都可决策，`p_S > 0.5` 执行 Suppress。模型输入不含剩余控制次数 h。
 
-在下方任一正式实验命令末尾加 `--background` 可断开终端，命令会打印 PID 和日志位置。机器重启后用同一提交、campaign 和参数再执行。每题作答与判分单独落盘；每 25 题核验后封片。判分失败会保留作答及错误记录，重试只补缺失步骤。E6 被中断时重新计时整个 50 题区块。模型不会在所有命令结束后继续占卡。首次实际运行之前可用下列命令核对任务和目录。
+在下方任一正式实验命令末尾加 `--background` 可断开终端，命令会打印 PID 和日志位置。机器重启后用同一提交、campaign 和参数再执行。每题作答与判分单独落盘；每 25 题核验后封片。判分失败会保留作答及错误记录，重试只补缺失步骤。E6 被中断时重新计时整个 50 题区块。恢复时只重新生成缺失的作答。若缓存评分与现有作答、参考或判分版本不符，只重判对应题。采树归档绑定原始 campaign、代码版本及每条物理轨迹的引擎凭据；从其他 campaign 复制的归档不能作为本次训练输入。此前未记录这些凭据的正式产物应留在原目录。模型不会在所有命令结束后继续占卡。首次实际运行之前可用下列命令核对任务和目录。
 
 ```bash
 python3.11 paper.py plan --model qwen3-8b --method tree
@@ -264,6 +266,8 @@ python3.11 paper.py e6 --model qwen3-8b --gpu 0
 python3.11 paper.py e6 --model qwen3-32b --gpu 0
 ```
 
+E6 建议每个骨干整条执行上面的命令，断点后以相同参数续跑。协调机按实际计时窗口核对同一模型、负载、轮次内六个方法的次序。缺方法、顺序错误或窗口重叠时，保留原始成绩，不发布该轮换的可比均值。显存采样失败也会保留已完成的 50 题并注明监控异常；同一封存区块再次启动时不会重新生成。
+
 ### 汇总结果
 
 将各站点的分片归集到同一 campaign 后，在协调主机执行以下命令。第一条查看进度，第二条核对分片并重建 E1–E6 报告。
@@ -295,7 +299,7 @@ python3.11 scripts/paper_assign.py --campaign "$ETCRC_CAMPAIGN" --sites site_a,s
 
 五集规模依次为 MATH500 500、AMC23 40、AIME24 30、AIME25 30、GPQA_D 198。验收目标是 84 个唯一配置，正式五集共 268,128 个作答，另有 25,200 个验证作答。E2–E4 的引用不增加作答数。
 
-外机将已封存分片导出成目录，保留原样传到获授权的存储。下面的例子使用 Vanilla 的 MATH500 第一片。多片可重复传入 `--include`。交付一个获选控制器时可单独指定矩阵中的 `<controller_dir>/fit/selected.json`（路径相对 campaign 根目录）。导出会按训练矩阵补齐 500 题的训练视图、采树回执及所引用的原始轨迹与 Hidden，并包含权重、预处理、共享 PCA 变换（如适用）和验证分片。包可能接近整份物理采树归档。建议同一归档的多个控制器在同一包中导出，避免跨包重复复制。不要用 `git add -f results` 公开上传题面、参考答案或模型轨迹。
+外机将已封存分片导出成目录，保留原样传到获授权的存储。下面的例子使用 Vanilla 的 MATH500 第一片。多片可重复传入 `--include`。程序自动携带该分片实际使用的引擎与基线现场验收凭据。来自多台机器的分片可在同一 campaign 内按来源核验。交付一个获选控制器时可单独指定矩阵中的 `<controller_dir>/fit/selected.json`（路径相对 campaign 根目录）。导出会按训练矩阵补齐 500 题的训练视图、采树回执及所引用的原始轨迹与 Hidden，并包含权重、预处理、共享 PCA 变换（如适用）和验证分片。包可能接近整份物理采树归档。建议同一归档的多个控制器在同一包中导出，避免跨包重复复制。不要用 `git add -f results` 公开上传题面、参考答案或模型轨迹。
 
 ```bash
 python3.11 paper.py export --bundle /tmp/etcrc-part-001 \
@@ -312,6 +316,13 @@ python3.11 paper.py report
 ```bash
 PYTHONPATH=src:vendor .venv-eval/bin/python -m unittest discover -s tests -v
 python3.11 paper.py plan --model qwen3-8b
+```
+
+可用以下两条命令检查真实 vLLM、采树拟合和基线分片回传。两条只运行合成题。第二条的 MODEL_DIR 指向安装时核验过的权重快照，模型名与快照应一致；显存比例按本机空余量调整。
+
+```bash
+PYTHONPATH=src:vendor .venv-eval/bin/python scripts/check_paper_tree_gpu.py --gpu 0 --memory 0.15
+PYTHONPATH=src:vendor .venv-eval/bin/python scripts/check_paper_shard_gpu.py --model qwen3-8b --model-dir "$MODEL_DIR" --gpu 0 --memory 0.85
 ```
 
 硬件冒烟命令见 `scripts/check_paper_gpu.py --help`。使用合成题验证实际 vLLM 调用及判分，输出放在正式 campaign 以外。[工程验证记录](docs/PAPER_V02_VERIFICATION.md)区分单元测试、实际权重推理和仍待在目标硬件上运行的实验。旧的实验包保留在[历史入口说明](docs/legacy-executors.md)。

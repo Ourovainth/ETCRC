@@ -15,7 +15,8 @@ def _verify_shard_hosts(root,seal,conflicts):
     # when the copy currently present on disk is intact.
     paths=[root/'release/hosts'/h/'environment.json' for h in seal['host_digests']]
     paths.extend(root/'release/hosts'/h/'prefill'/(instance+'.json') for h,instance in seal['engines'])
-    if has_conflict(root,paths,conflicts):raise ValueError('unresolved host dependency conflict')
+    paths.extend(root/rel for rel in seal.get('fidelity_file_sha256',{}))
+    if has_conflict(root,paths,conflicts):raise ValueError('unresolved host or fidelity dependency conflict')
 
 
 def read_round(folder,identity,questions,root,conflicts=()):
@@ -67,7 +68,8 @@ def read_round(folder,identity,questions,root,conflicts=()):
             counts['questions']+=1
             counts['correct']+=g['correct']
             counts['main_budget_truncations']+=a['termination']=='MAX_NEW_TOKENS'
-        refs.append(dict(path=str(seal_path.relative_to(root)),sha256=file_hash(seal_path),files=seal['file_sha256']))
+        refs.append(dict(path=str(seal_path.relative_to(root)),sha256=file_hash(seal_path),files=seal['file_sha256'],
+                         fidelity_file_sha256=seal.get('fidelity_file_sha256',{})))
     if missing:return None,refs,dict(missing_shards=missing,sealed_answers=counts['questions'])
     n=counts['questions']
     if n!=len(questions) or not n:raise ValueError('wrong round denominator')
@@ -109,37 +111,54 @@ def macro_average(bydataset):
     return out
 
 
-def _depth_cost(root,refs):
+def _depth_cost(root,refs,campaign,lock,collection_cache,conflicts):
+    from .paper_collection_proof import collection_proof
     base=root/'collection/qwen3-8b/k4'
     def ref(p):refs.append(dict(path=str(p.relative_to(root)),sha256=file_hash(p)))
     costs=[]
     physical=[]
+    manifest=read(base/'manifest.json') if (base/'manifest.json').exists() else None
+    if manifest and (manifest['model_key'],manifest['depth'])!=('qwen3-8b',4):raise ValueError('Wrong E4 collection archive')
+    proof=collection_proof(collection_cache,root,base,campaign,lock) if manifest else None
     for p in sorted(base.glob('[0-9][0-9][0-9][0-9]/result.json')):
-        ref(p);physical.append((p,read(p)))
+        receipt=read(p);index=int(p.parent.name)
+        if not proof or index>=len(manifest['ids']):raise ValueError('Missing collection manifest or unexpected question')
+        ref(p);physical.append((p,receipt))
     gpu=[]
     for p in sorted((base/'workers').glob('*.json')):
-        ref(p);gpu.append(read(p))
+        worker=read(p)
+        if not proof:raise ValueError('Missing collection worker manifest')
+        proof.worker(worker)
+        ref(p);gpu.append(worker)
     for k in range(1,5):
         rows=[]
-        for result_file,proof in physical:
+        for result_file,receipt in physical:
             p=base/f'views/k{k}'/(result_file.parent.name+'.json')
-            if file_hash(p)!=proof['views'][f'k{k}']:raise ValueError('depth view digest mismatch')
-            ref(p);rows.append(read(p))
+            checksum=file_hash(p)
+            if checksum!=receipt['views'][f'k{k}']:raise ValueError('depth view digest mismatch')
+            shallow=read(p)
+            index=int(result_file.parent.name)
+            proof.compact(manifest['ids'][index],receipt,shallow['producer_sha256'])
+            refs.append(dict(path=str(p.relative_to(root)),sha256=checksum));rows.append(shallow)
         costs.append(dict(depth=k,eligible_questions=sum(bool(r['roots']) for r in rows),
                           roots=sum(len(r['roots']) for r in rows),leaves=sum(len(r['paths']) for r in rows),
                           theoretical_leaves_per_root=2**k,completed_questions=len(rows),
                           logical_remaining_tokens=sum(r['logical_remaining_tokens'] for r in rows),
                           estimated_standalone_new_tokens=sum(r['estimated_standalone_new_tokens'] for r in rows)))
+    if proof and has_conflict(root,proof.dependencies(),conflicts):
+        raise ValueError('unresolved collection host conflict')
     return dict(shared_physical_archive='collection/qwen3-8b/k4',expected_questions=500,completed_questions=len(physical),
                 physical_sampled_tokens=sum(r['cost']['gpu_sampled_tokens'] for _,r in physical),
                 recorded_one_gpu_hours=sum(r['one_gpu_hours'] for r in gpu) if gpu else None,
                 worker_invocations=len(gpu),views=costs,online_decisions='all eligible events')
 
 
-def _offline_cost(root,row,cd,selection):
+def _offline_cost(root,row,cd,selection,proof,conflicts):
     archive=matrix_path(root,row['train_archive'])
     physical=[read(p) for p in archive.glob('[0-9][0-9][0-9][0-9]/result.json')]
     workers=[read(p) for p in (archive/'workers').glob('*.json')]
+    for worker in workers:proof.worker(worker)
+    if has_conflict(root,proof.dependencies(),conflicts):raise ValueError('unresolved collection host conflict')
     training=read(cd/'fit/training.json')
     attempts=[e for rel in selection['validation_seals'] for e in json_rows(root/Path(rel).parent/'executions.jsonl')]
     return dict(model=row['model_key'],shared_physical_archive=str(archive.relative_to(root)),collection_questions=len(physical),
@@ -169,6 +188,7 @@ def _build(root,campaign,lock,evaluation_rows,valid=None):
         raise ValueError('invalid frozen evaluation panel')
     matrix=csv_rows('RUN_MATRIX.csv')
     cfgs={}
+    collection_cache={}
     dsdata={}
     owners={}
     checkpoints={}
@@ -189,7 +209,9 @@ def _build(root,campaign,lock,evaluation_rows,valid=None):
             try:
                 dependencies=[cd,matrix_path(root,row['train_archive']),root/'release/lock.json']
                 if has_conflict(root,dependencies,conf):raise ValueError('unresolved controller dependency conflict')
-                winner=selected(root,row,lock,campaign,valid);ck=winner['sha256']
+                winner=selected(root,row,lock,campaign,valid,collection_cache=collection_cache);ck=winner['sha256']
+                archive_proof=collection_cache[matrix_path(root,row['train_archive'])]
+                if has_conflict(root,archive_proof.dependencies(),conf):raise ValueError('unresolved collection host conflict')
                 selection=read(cd/'fit/selected.json')
                 for rel in selection['validation_seals']:_verify_shard_hosts(root,read(root/rel),conf)
                 for p in (cd/'fit/selected.json',cd/'fit/models.json',cd/'fit'/winner['file']):
@@ -198,7 +220,7 @@ def _build(root,campaign,lock,evaluation_rows,valid=None):
                 if row['feature_family']=='full_hidden' and row['train_depth']=='3':
                     checkpoints[model]=(cd/'fit'/winner['file'],ck)
                     if model in ('qwen3-8b','qwen3-32b'):
-                        try:offline[model]=_offline_cost(root,row,cd,selection)
+                        try:offline[model]=_offline_cost(root,row,cd,selection,archive_proof,conf)
                         except (KeyError,OSError,ValueError) as exc:offline[model]=dict(model=model,reason=str(exc))
             except (KeyError,OSError,ValueError,TypeError,RuntimeError) as exc:
                 record['missing'].append(dict(reason=str(exc)));continue
@@ -206,7 +228,7 @@ def _build(root,campaign,lock,evaluation_rows,valid=None):
             rounds=[]
             for repeat in range(1,5):
                 folder=test_folder(root,row,ds,repeat)
-                if has_conflict(root,[folder,root/'release/lock.json',root/'release/fidelity'/model/row['method']],conf):
+                if has_conflict(root,[folder,root/'release/lock.json'],conf):
                     record['missing'].append(dict(dataset=ds,repeat=repeat,reason='unresolved delivery conflict'));continue
                 try:
                     r,refs,gap=read_round(folder,ident(lock,campaign,row,owner,ds,repeat,qs,ck),qs,root,conf)
@@ -246,7 +268,11 @@ def _build(root,campaign,lock,evaluation_rows,valid=None):
             if set(complete)==set(SIZES):macros.append(dict(info,**macro_average(complete)))
         if stage=='E4':
             block=has_conflict(root,[root/'collection/qwen3-8b/k4',root/'release/lock.json'],conf)
-            put(path/'collection_cost.json',dict(reason='unresolved collection conflict') if block else _depth_cost(root,refs))
+            try:
+                if block:raise ValueError('unresolved collection conflict')
+                costs=_depth_cost(root,refs,campaign,lock,collection_cache,conf)
+            except (ValueError,KeyError,OSError,TypeError) as exc:costs=dict(reason=str(exc))
+            put(path/'collection_cost.json',costs)
         # Best values are evaluated before rendering; retain all full-precision ties.
         for data,fields in ((macros,('model_key',)),(datasets,('model_key','dataset'))):
             groups=defaultdict(list)

@@ -21,12 +21,15 @@ Options
   --source-dir DIR        MATH parquet/source cache (default .cache/sources).
   --data-dir DIR          Frozen collection/evaluation JSONL (default data).
   --runtime-dir DIR       Per-model runtime files (default configs).
+  --gpu GPU               Physical GPU index or UUID for native-BF16 preflight and saved runtime.
   --wheelhouse DIR        Repository of wheels/sdists for pip, required with offline installation.
   --assets-only           Skip dependency installation and CUDA preflight, use PYTHON for preparation.
 The full install writes .venv-{collect,eval,grade}, .scorer and configs/runtime.paper.<model>.local.json.
 PYTHON selects the interpreter. HF_HOME/HF_TOKEN configure snapshot access.
 EOF
 }
+visible="${CUDA_VISIBLE_DEVICES-0}"
+setup_gpu="${ETCRC_GPU:-${visible%%,*}}"
 args=(); assets=0; offline=0; data_only=0; wheelhouse=""
 while (($#)); do
   case "$1" in
@@ -35,6 +38,7 @@ while (($#)); do
     --check-assets) assets=1; args+=("$1"); shift ;;
     --offline) offline=1; args+=("$1"); shift ;;
     --wheelhouse) wheelhouse="$(realpath "${2:?missing wheelhouse directory}")"; shift 2 ;;
+    --gpu) setup_gpu="${2:?missing GPU index or UUID}"; shift 2 ;;
     --model|--snapshot|--source-dir|--data-dir|--runtime-dir) args+=("$1" "${2:?missing argument}"); shift 2 ;;
     --data-only) data_only=1; args+=("$1"); shift ;;
     --all-models) args+=("$1"); shift ;;
@@ -42,6 +46,11 @@ while (($#)); do
   esac
 done
 (("${#args[@]}" > 0)) || { usage >&2; exit 2; }
+if ((!data_only)); then
+  if ((assets)) && [[ -z "$setup_gpu" ]]; then setup_gpu=0; fi
+  [[ -n "$setup_gpu" && "$setup_gpu" != *,* ]] || { echo 'Choose one physical GPU with --gpu.' >&2; exit 2; }
+  args+=(--gpu "$setup_gpu")
+fi
 "$py" -c 'import sys; assert sys.version_info[:2] == (3,11), "Python 3.11 required"'
 if ((offline)); then export HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 PIP_NO_INDEX=1; fi
 if ((assets)); then exec "$py" scripts/prepare_paper.py "${args[@]}"; fi
@@ -71,11 +80,14 @@ done
 from treecore.math500_policy import grade_math500
 assert grade_math500(r'</think>\boxed{2}','2','EOS')['correct']==1
 PY
-.venv-eval/bin/python - <<'PY'
+CUDA_VISIBLE_DEVICES="$setup_gpu" .venv-eval/bin/python - <<'PY'
 import torch, vllm, numpy
 from runner.paper_worker import PaperWorker
 from runner.carrier_hook import CarrierControls
-assert torch.cuda.is_available() and torch.cuda.is_bf16_supported(), 'A compatible BF16 CUDA device/driver is required'
+from runner.paper_environment import native_bf16_capability
+if not torch.cuda.is_available():
+    raise RuntimeError('Assigned GPU is unavailable to locked PyTorch')
+native_bf16_capability('.'.join(map(str,torch.cuda.get_device_capability(0))))
 print('vLLM', vllm.__version__, 'PyTorch', torch.__version__, 'NumPy', numpy.__version__, 'GPU', torch.cuda.get_device_name(0))
 PY
 .venv-collect/bin/python scripts/prepare_paper.py "${args[@]}"

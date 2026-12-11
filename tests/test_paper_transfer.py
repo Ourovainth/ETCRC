@@ -116,16 +116,33 @@ class DeliveryTests(unittest.TestCase):
         arch=matrix_path(self.src,row['train_archive'])
         fit=matrix_path(self.src,row['controller_dir'])/'fit'
         ids=['q']
-        col=dict(model_key=row['model_key'],revision=row['audited_revision'],depth=4,ids=ids,panel_sha256=digest(['panel']))
+        col=dict(**self.identity,schema='etcrc-paper-v0.2-tree',profile_id='collect_natural_b16384',budget=16384,
+                 think_ratio=None,force_think_close=False,model_key=row['model_key'],revision=row['audited_revision'],depth=4,ids=ids,panel_sha256=digest(['panel']))
         put(arch/'manifest.json',col)
         version=digest(col)
-        orig=arch/'0000/attempt/view.json'
-        put(orig,dict(carriers={}))
+        orig=arch/'0000/attempt-1/view.json'
+        from paper_test_host import fixture_collection,fixture_natural_prefill
+        runtime,_=fixture_collection(self.src,row['model_key'],row['audited_revision'],'trial','freeze')
+        pre=fixture_natural_prefill(runtime,1)
+        uid=pre['engine_instance']
+        folder=orig.parent/'carriers'/'c'
+        folder.mkdir(parents=True)
+        for member in ('tokens.jsonl','completion.txt'):(folder/member).write_text('')
+        producer=dict(host_digest=runtime['_host_digest'],engine_instance=uid,concurrency=1,
+                      prefill_sha256=file_hash(Path(runtime['_prefill_dir'])/(uid+'.json')))
+        carrier=dict(carrier_id='c',producer=producer,directory=str(folder.relative_to(arch)),protocol_version=version)
+        put(folder/'outcome.json',carrier)
+        put(folder/'receipt.json',dict(sha256=file_hash(folder/'outcome.json'),
+            sidecars={n:file_hash(folder/n) for n in ('tokens.jsonl','completion.txt')}))
+        put(orig,dict(version=version,carriers={'c':carrier}))
         view=arch/'views/k3/0000.json'
-        put(view,dict(archive='0000/attempt/view.json',archive_sha256=file_hash(orig)))
+        from runner.paper_collection_proof import producer_digest
+        info=dict(version=version,question_id='q',attempt='attempt-1',archive_sha256=file_hash(orig),producers=[producer])
+        put(view,dict(archive='0000/attempt-1/view.json',producer_sha256=producer_digest(info),
+                      **{k:v for k,v in info.items() if k!='producers'}))
         checks=[file_hash(view)]
         receipt=arch/'0000/result.json'
-        put(receipt,dict(attempt='attempt',archive_sha256=file_hash(orig),version=version,question_id='q',views=dict(k3=checks[0])))
+        put(receipt,dict(**info,views=dict(k3=checks[0])))
         transforms=arch/'transforms/k3'
         transforms.mkdir(parents=True)
         transform=transforms/'pca32.npz';transform.write_bytes(b'shared-pca-fixture')
@@ -133,10 +150,10 @@ class DeliveryTests(unittest.TestCase):
         fit.mkdir(parents=True)
         (fit/'prep.npz').write_bytes(b'prep')
         (fit/'e40.pt').write_bytes(b'candidate')
-        put(fit/'training.json',dict(view_sha256=checks))
+        put(fit/'training.json',dict(view_sha256=checks,producer_sha256=[producer_digest(info)]))
         c=dict(file='e40.pt',sha256=file_hash(fit/'e40.pt'))
-        put(fit/'models.json',dict(models=[c],prep_file='prep.npz',prep_sha256=file_hash(fit/'prep.npz'),
-            training_sha256=file_hash(fit/'training.json'),version=version,inputs=digest([version,checks,3,'PCA32',5]),
+        put(fit/'models.json',dict(release_digest='freeze',models=[c],prep_file='prep.npz',prep_sha256=file_hash(fit/'prep.npz'),
+            training_sha256=file_hash(fit/'training.json'),version=version,inputs=digest([version,checks,[producer_digest(info)],3,'PCA32',5]),
             depth=3,family='PCA32',model_key=row['model_key'],revision=row['audited_revision'],shared_pca_sha256=file_hash(transform)))
         seal=self.shard(0,['a'])+'/COMPLETE.json'
         put(fit/'selected.json',dict(checkpoint=c,fit_sha256=file_hash(fit/'models.json'),validation_seals={seal:file_hash(self.src/seal)}))
@@ -162,7 +179,7 @@ class DeliveryTests(unittest.TestCase):
     def test_receiver_can_replay_controller_selection_from_selected_file_only(self):
         from unittest.mock import patch
         from test_paper_tree import FakeEngine
-        from paper_test_host import fixture_shard
+        from paper_test_host import fixture_shard,fixture_collection
         from runner import paper_tree as tree,paper_campaign as campaign
         from runner.paper_store import resolve_config,matrix_path,digest,contract
         row=resolve_config('qwen3-8b','tree','full_hidden',1)
@@ -175,11 +192,12 @@ class DeliveryTests(unittest.TestCase):
         frozen['panels'].update(train_ids_sha256=digest(['0','1']),train_rows_sha256=digest(train))
         with patch.object(tree,'NaturalEngine',FakeEngine),patch.object(campaign,'contract',return_value=frozen),patch(
                 'runner.paper_store.contract',return_value=frozen),patch.dict(campaign.PAPER_MODELS[model],hidden_size=40):
-            tree.collect(dict(revision=rev),archive,train,depth=4,model_key=model,
+            runtime,origin=fixture_collection(self.src,model,rev,'trial','freeze')
+            tree.collect(runtime,archive,train,depth=4,model_key=model,**origin,
                 profile=dict(hidden_size=40,trigger_ids=[0],close_think_id=2,eos_ids=[3]),
                 encode_prompt=lambda t,q:[4] if q['question_id']=='0' else [1])
             fit=tree.fit(archive,cd/'fit',depth=1,family='full_hidden',model_key=model,revision=rev,
-                expected_questions=2,release_digest='freeze')
+                expected_questions=2,**origin)
             for c in fit['models']:
                 for rep in range(1,5):
                     identity=campaign.ident('freeze','trial',row,'validation','MATH_validation',rep,valid,c['sha256'])

@@ -35,6 +35,8 @@ def main():
     with TemporaryDirectory(prefix='etcrc-shard-acceptance-') as tmp:
         tmp=Path(tmp);root=tmp/'source'/'results'/'paper-v0.2'/'synthetic-only';received=tmp/'received';campaign='synthetic-only'
         lock=release(root);preflight(rt,args.model,root,lock)
+        from runner.paper_fidelity_receipt import ensure_fidelity
+        ensure_fidelity(root,rt,args.model,cfg['method'],lock)
         relative=f"E1_main/{args.model}/{cfg['config_id']}/test/synthetic/r01/shards/s0000"
         key=ident(lock,campaign,cfg,'E1','synthetic',1,qs)
         execution=dict(host_digest=rt['_host_digest'],command=list(sys.argv),concurrency=2,gpu=rt['gpu'],seed=2026103005)
@@ -47,7 +49,8 @@ def main():
         grades=json_rows(received/relative/'grades.jsonl')
         assert seal['count']==2 and len(executions)==1 and executions[0]['finished_calls']==2 and executions[0]['unresolved_calls']==0
         assert executions[0]['generated_token_counts']['main']==sum(g['total_tokens'] for g in grades)
+        assert len(seal['fidelity_file_sha256'])==2
         print(json.dumps(dict(status='PASS',synthetic_only=True,model=args.model,revision=rt['revision'],method='NoThinking',
                               imported_grades=[g['correct'] for g in grades],finished_calls=executions[0]['finished_calls'],
-                              tokens=executions[0]['generated_token_counts'],validated_engine_receipts=len(seal['engine_file_sha256']))))
+                              tokens=executions[0]['generated_token_counts'],validated_engine_receipts=len(seal['engine_file_sha256']),validated_fidelity_files=len(seal['fidelity_file_sha256']))))
 if __name__=='__main__': main()

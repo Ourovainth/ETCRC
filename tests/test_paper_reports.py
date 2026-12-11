@@ -78,7 +78,18 @@ class ReportTests(unittest.TestCase):
             put(cd/'fit/training.json',{'elapsed_seconds':3.5})
             col=root/'collection/m/k3'
             put(col/'0000/result.json',dict(cost=dict(gpu_sampled_tokens=10)))
-            put(col/'workers/run.json',dict(one_gpu_hours=.05,completed_indices=[0],gpu_sampled_tokens=12))
+            from paper_test_host import fixture_collection,fixture_natural_prefill
+            from runner.paper_collection_proof import CollectionProof
+            from runner.paper_store import file_hash
+            from runner.profiles import PAPER_MODELS
+            model='qwen3-8b';revision=PAPER_MODELS[model]['revision']
+            rt,_=fixture_collection(root,model,revision)
+            pre=fixture_natural_prefill(rt,1);uid=pre['engine_instance']
+            producer=dict(host_digest=rt['_host_digest'],engine_instance=uid,concurrency=1,
+                          prefill_sha256=file_hash(Path(rt['_prefill_dir'])/(uid+'.json')))
+            proof=CollectionProof(root,dict(campaign_id='campaign',release_digest='freeze',model_key=model,revision=revision,
+                    ids=['q'],schema='etcrc-paper-v0.2-tree',profile_id='collect_natural_b16384',budget=16384,think_ratio=None,force_think_close=False),'campaign','freeze')
+            put(col/'workers/run.json',dict(version=proof.version,producer=producer,one_gpu_hours=.05,completed_indices=[0],gpu_sampled_tokens=12))
             rel='controllers/m/head/validation/e40/r01/shards/s0000/COMPLETE.json'
             ops=[dict(elapsed_seconds=10,unresolved_calls=1,elapsed_is_lower_bound=True,exact_finished_call_tokens=False,
                       execution=dict(tp=1),generated_token_counts=dict(main=3,probe=1,estimate=0)),
@@ -86,7 +97,7 @@ class ReportTests(unittest.TestCase):
                       execution=dict(tp=1),generated_token_counts=dict(main=8,probe=1,estimate=0))]
             put_rows(root/Path(rel).parent/'executions.jsonl',ops)
             result=reports._offline_cost(root,dict(model_key='m',train_archive='results/paper-v0.2/{campaign_id}/collection/m/k3'),cd,
-                dict(validation_seals={rel:'h'},candidate_scores=[dict(count=1,total_tokens=9)]))
+                dict(validation_seals={rel:'h'},candidate_scores=[dict(count=1,total_tokens=9)]),proof,[])
             self.assertEqual(result['collection_sampled_tokens'],10)
             self.assertEqual(result['collection_worker_recorded_tokens'],12)
             self.assertEqual(result['validation_shard_attempt_wall_seconds'],30)

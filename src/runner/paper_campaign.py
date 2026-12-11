@@ -11,6 +11,7 @@ import sys
 import time
 from contextlib import ExitStack
 from .cli import check_model,encode
+from .paper_environment import data_location,native_bf16_capability
 from .paper_cells import run_shard,validated_grades
 from .paper_store import (campaign_root,contract,csv_rows,digest,file_hash,json_rows,matrix_path,
                          once,put,read,release,resolve_config,select_candidate,verify_weights)
@@ -87,24 +88,25 @@ def environment(rt):
     for k in ('numpy','torch','vllm','transformers','safetensors','sympy','math-verify','tokenizers'):
         try:pkgs[k]=importlib.metadata.version(k)
         except importlib.metadata.PackageNotFoundError:pass
-    nvidia=subprocess.run(['nvidia-smi','-i',rt['gpu'],'--query-gpu=uuid,name,driver_version,memory.total',
+    nvidia=subprocess.run(['nvidia-smi','-i',rt['gpu'],'--query-gpu=uuid,name,driver_version,memory.total,compute_cap',
                            '--format=csv,noheader'],capture_output=True,text=True,check=True)
+    gpu,cap=nvidia.stdout.strip().rsplit(',',1)
     return dict(host=socket.gethostname(),python=platform.python_version(),packages=pkgs,
-                gpu=nvidia.stdout.strip(),utilization=rt['gpu_memory_utilization'],tp=1)
+                gpu=gpu.strip(),compute_capability=native_bf16_capability(cap),utilization=rt['gpu_memory_utilization'],tp=1)
 
 
 def preflight(rt,key,root,release_id):
     from transformers import AutoTokenizer
     cfg=paper_config(rt,key)
-    verify_weights(rt,key,root.parent.parent.parent/'.cache'/'etcrc-weight-verification')
-    tok=AutoTokenizer.from_pretrained(rt['model_path'],local_files_only=True)
-    check_model(Path(rt['model_path']),cfg,tok)
-    ids=encode(tok,cfg,'Calculate 2 + 2.')
     env=environment(rt)
     required={'vllm':'0.10.2','torch':'2.8.0','transformers':'4.55.4','numpy':'2.2.6'}
     mismatch={k:(env['packages'].get(k),v) for k,v in required.items()
               if env['packages'].get(k,'').split('+')[0]!=v}
     if mismatch:raise ValueError(f'Runtime differs from evaluation lock: {mismatch}')
+    verify_weights(rt,key,root.parent.parent.parent/'.cache'/'etcrc-weight-verification')
+    tok=AutoTokenizer.from_pretrained(rt['model_path'],local_files_only=True)
+    check_model(Path(rt['model_path']),cfg,tok)
+    ids=encode(tok,cfg,'Calculate 2 + 2.')
     evidence=dict(environment=env,release=release_id,model=key,revision=rt['revision'],smoke_prompt_ids=ids)
     rt['_host_digest']=digest(evidence)
     rt['_prefill_dir']=str(root/'release'/'hosts'/rt['_host_digest']/'prefill')
@@ -138,7 +140,8 @@ def controller(root,row):
     return matrix_path(root,row['controller_dir'])
 
 
-def candidates(root,row):
+def candidates(root,row,release_digest,campaign,collection_cache=None):
+    from .paper_collection_proof import collection_proof
     from .paper_tree import ALIASES,TRAIN_SEED,sha
     from .policy import Actor
     import torch
@@ -146,6 +149,7 @@ def candidates(root,row):
     folder=controller(root,row)/'fit'
     archive=matrix_path(root,row['train_archive'])
     manifest=read(archive/'manifest.json')
+    provenance=collection_proof({} if collection_cache is None else collection_cache,root,archive,campaign,release_digest)
     frozen=contract()['panels']
     if sha(manifest['ids'])!=frozen['train_ids_sha256'] or manifest['panel_sha256']!=frozen['train_rows_sha256']:
         raise ValueError('Controller archive differs from frozen training panel')
@@ -154,7 +158,7 @@ def candidates(root,row):
     revision=PAPER_MODELS[model]['revision']
     fit=read(folder/'models.json')
     if any(fit.get(k)!=v for k,v in dict(model_key=model,revision=revision,depth=depth,family=family,
-            version=version,prep_file='prep.npz').items()):
+            version=version,release_digest=release_digest,prep_file='prep.npz').items()):
         raise ValueError('Controller training configuration mismatch')
     if (manifest['model_key'],manifest['revision'],manifest['depth'])!=(model,revision,int(archive.name[1:])):
         raise ValueError('Wrong collection for controller')
@@ -162,14 +166,16 @@ def candidates(root,row):
     if file_hash(folder/'training.json')!=fit['training_sha256']:raise ValueError('Invalid training record')
     training=read(folder/'training.json')
     checks=[]
+    if len(training.get('producer_sha256',[]))!=len(manifest['ids']):raise ValueError('Missing fit producer receipts')
     for i,qid in enumerate(manifest['ids']):
         view=archive/'views'/f'k{depth}'/f'{i:04d}.json'
         checksum=file_hash(view)
         receipt=read(archive/f'{i:04d}'/'result.json')
         if (receipt['question_id'],receipt['version'],receipt['views'][f'k{depth}'])!=(qid,version,checksum):
             raise ValueError('Changed archive view receipt')
+        provenance.compact(qid,receipt,training['producer_sha256'][i])
         checks.append(checksum)
-    if checks!=training['view_sha256'] or fit['inputs']!=sha([version,checks,depth,family,TRAIN_SEED]):
+    if checks!=training['view_sha256'] or fit['inputs']!=sha([version,checks,training['producer_sha256'],depth,family,TRAIN_SEED]):
         raise ValueError('Controller training views changed')
     if family.startswith('PCA32'):
         path=archive/'transforms'/f'k{depth}'/'pca32.npz'
@@ -194,12 +200,12 @@ def candidates(root,row):
     return fit['models']
 
 
-def selected(root,row,release_id,campaign,valid):
-    return validate_receipts(root,row,valid,release_id,campaign,verify_only=True)['checkpoint']
+def selected(root,row,release_id,campaign,valid,*,collection_cache=None):
+    return validate_receipts(root,row,valid,release_id,campaign,verify_only=True,collection_cache=collection_cache)['checkpoint']
 
 
-def validate_receipts(root,row,valid,lock,campaign,verify_only=False):
-    cd=controller(root,row);cs=candidates(root,row);evidence={}
+def validate_receipts(root,row,valid,lock,campaign,verify_only=False,collection_cache=None):
+    cd=controller(root,row);cs=candidates(root,row,lock,campaign,collection_cache);evidence={}
     if read(cd/'fit'/'models.json').get('release_digest')!=lock:raise ValueError('Wrong training release')
     all_rows={}
     for c in cs:
@@ -224,7 +230,7 @@ def generate_cells(a,root,row,lock,rt,valid,tests,validation=False,all_options=F
     aliases=contract()['dataset_aliases']
     cd=controller(root,row) if row['method']=='ETCRC' else None
     if validation:
-        cs=candidates(root,row)
+        cs=candidates(root,row,lock,a.campaign)
         if read(cd/'fit'/'models.json').get('release_digest')!=lock:raise ValueError('Wrong training release')
         if a.epoch and not all_options:cs=[c for c in cs if c['epoch']==a.epoch]
     else:cs=[selected(root,row,lock,a.campaign,valid) if cd else None]
@@ -273,34 +279,36 @@ def run(a):
         if a.command=='import':return import_bundle(a.bundle,root,**args)
         if not a.include:raise ValueError('Supply one or more --include campaign-relative paths')
         return export_bundle(root,a.bundle,a.include,**args)
+    rtpath=a.runtime or (ROOT/'configs'/f'runtime.paper.{a.model}.local.json' if a.model else None)
+    if a.runtime and not a.runtime.is_file():raise FileNotFoundError(a.runtime)
     if a.command=='report':
         from .paper_reports import build
-        _,valid,tests=panels(a.data_dir or ROOT/'data',spec)
+        _,valid,tests=panels(data_location(a.data_dir,runtime_path=rtpath),spec)
         return build(root,a.campaign,lock,tests,valid=valid)
     if not a.model:raise ValueError('Supply --model')
     method=a.command if a.command in METHODS else a.method or 'tree'
     row=resolve_config(a.model,method,a.feature,a.depth)
     if a.command=='select':
-        valid=panels(a.data_dir or ROOT/'data',spec)[1]
+        valid=panels(data_location(a.data_dir,runtime_path=rtpath),spec)[1]
         return validate_receipts(root,row,valid,lock,a.campaign)
     if a.command=='fit':
         from .paper_tree import fit
-        train=panels(a.data_dir or ROOT/'data',spec)[0]
+        train=panels(data_location(a.data_dir,runtime_path=rtpath),spec)[0]
         cd=controller(root,row)
         fit(matrix_path(root,row['train_archive']),cd/'fit',depth=a.depth,family=a.feature,model_key=a.model,
-            revision=PAPER_MODELS[a.model]['revision'],expected_ids=[q['question_id'] for q in train],expected_panel=train,release_digest=lock)
+            revision=PAPER_MODELS[a.model]['revision'],expected_ids=[q['question_id'] for q in train],expected_panel=train,release_digest=lock,campaign_id=a.campaign,campaign_root=root)
         return dict(fit=str(cd/'fit'))
     rt=runtime(a)
-    train,valid,tests=panels(a.data_dir or ROOT/rt.get('data_dir','data'),spec)
+    train,valid,tests=panels(data_location(a.data_dir,runtime_path=rtpath,runtime=rt),spec)
     env=preflight(rt,a.model,root,lock)
     if a.command=='doctor':return dict(environment=env,model=a.model,release_digest=lock,trains=len(train),valid=len(valid),test=len(tests))
     if a.command=='fidelity':
-        from .paper_fidelity import report
-        return report(rt,a.model,row['method'],root/'release'/'fidelity')
+        from .paper_fidelity_receipt import ensure_fidelity
+        return ensure_fidelity(root,rt,a.model,row['method'],lock)
     def attest():
         if row['method'] in ('Vanilla','NoThinking','TALE-EP','DEER','CGRS'):
-            from .paper_fidelity import report
-            report(rt,a.model,row['method'],root/'release'/'fidelity')
+            from .paper_fidelity_receipt import ensure_fidelity
+            ensure_fidelity(root,rt,a.model,row['method'],lock)
     already_frozen=a.command=='tree' and (controller(root,row)/'fit'/'selected.json').exists()
     if a.command in ('tree','collect','validate') and not a.test_only and not already_frozen:
         from .paper_tree import collect,fit
@@ -311,11 +319,12 @@ def run(a):
             indices=None if a.command=='tree' or a.shard is None else list(range(len(train)))[a.shard*25:a.shard*25+25]
             if indices==[]:raise ValueError('Invalid collection shard')
             collect(rt,col,train,model_key=a.model,depth=int(col.name[1:]),profile=profile,
+                    campaign_root=root,campaign_id=a.campaign,release_digest=lock,
                     encode_prompt=lambda tok,q:encode(tok,cfg,q['question']),indices=indices,batch_size=a.batch_size or 8)
             if a.command=='collect':return dict(archive=str(col))
         if a.command in ('tree','fit'):
             fit(col,cd/'fit',depth=a.depth,family=a.feature,model_key=a.model,revision=rt['revision'],
-                expected_ids=[q['question_id'] for q in train],expected_panel=train,release_digest=lock)
+                expected_ids=[q['question_id'] for q in train],expected_panel=train,release_digest=lock,campaign_id=a.campaign,campaign_root=root)
             if a.command=='fit':return dict(fit=str(cd/'fit'))
         if a.command=='validate' or (a.command=='tree' and not (cd/'fit'/'selected.json').exists()):
             attest()
@@ -331,6 +340,8 @@ def run(a):
     if a.command in ('e5','e6'):
         from .paper_audits import E5Backend,E6Backend,load_e5_pool,load_e6_panel,method_order,run_e5,run_e6
         identity=dict(release_digest=lock,campaign=a.campaign,host_digest=rt['_host_digest'])
+        from functools import lru_cache
+        @lru_cache(maxsize=1)
         def frozen():
             tree_row=resolve_config(a.model,'tree');c=controller(root,tree_row)
             result=selected(root,tree_row,lock,a.campaign,valid)
@@ -350,8 +361,8 @@ def run(a):
                 for m in method_order(r):
                     if a.method and m!=row['method']:continue
                     if m!='ETCRC':
-                        from .paper_fidelity import report
-                        report(rt,a.model,m,root/'release'/'fidelity')
+                        from .paper_fidelity_receipt import ensure_fidelity
+                        ensure_fidelity(root,rt,a.model,m,lock)
                     ck,h=frozen() if m=='ETCRC' else (None,None)
                     run_e6(root,a.model,m,load,r,panel,E6Backend(rt,a.model,ck),seed=seeds[r-1],
                            hardware=env,identity=dict(identity,checkpoint_sha256=h))

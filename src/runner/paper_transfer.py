@@ -101,7 +101,7 @@ def _inspect(bundle, release_digest, campaign_id):
     if any(u.get('identity',{}).get('campaign_id',u.get('identity',{}).get('campaign',campaign_id))!=campaign_id
            or u.get('identity',{}).get('release_digest',release_digest)!=release_digest for u in manifest['units']):
         raise ValueError('wrong shard campaign')
-    if _dependencies(bundle/'payload',objects)!=manifest['dependencies']:
+    if _dependencies(bundle/'payload',objects,campaign_id=campaign_id,release_digest=release_digest)!=manifest['dependencies']:
         raise ValueError('dependency inventory mismatch')
     if _units(bundle / 'payload', objects) != manifest['units']:
         raise ValueError('unit inventory mismatch')
@@ -130,18 +130,23 @@ def _fit_dependencies(root,name,fit,require):
     manifest=source(archive,'manifest.json')
     version=digest(manifest)
     ids=manifest['ids']
-    if (version!=fit['version'] or digest(ids)!=spec['panels']['train_ids_sha256']
+    if (fit.get('release_digest')!=manifest['release_digest'] or version!=fit['version'] or digest(ids)!=spec['panels']['train_ids_sha256']
             or manifest['panel_sha256']!=spec['panels']['train_rows_sha256']
             or (manifest['model_key'],manifest['revision'],manifest['depth'])!=(fit['model_key'],fit['revision'],int(archive.name[1:]))):
         raise ValueError('fit archive differs from frozen training identity')
     training=source(p.parent,'training.json',fit['training_sha256'])
+    from .paper_collection_proof import producer_digest
+    producer_checks=training.get('producer_sha256',[])
+    if len(producer_checks)!=len(ids):raise ValueError('Missing fit collection producer receipts')
     checks=training['view_sha256']
-    if len(checks)!=len(ids) or fit['inputs']!=digest([version,checks,depth,family,spec['training']['seed']]):
+    if len(checks)!=len(ids) or fit['inputs']!=digest([version,checks,producer_checks,depth,family,spec['training']['seed']]):
         raise ValueError('changed fit training view identity')
     for i,(qid,h) in enumerate(zip(ids,checks,strict=True)):
         receipt=source(archive,f'{i:04d}/result.json')
         if (receipt['version'],receipt['question_id'],receipt['views'][f'k{depth}'])!=(version,qid,h):
             raise ValueError('changed fit view receipt')
+        if producer_digest(receipt)!=producer_checks[i]:
+            raise ValueError('Changed fit producer receipt')
         require(name,archive,f'views/k{depth}/{i:04d}.json',h)
     if family.startswith('PCA32'):
         base=archive/'transforms'/f'k{depth}'
@@ -152,9 +157,10 @@ def _fit_dependencies(root,name,fit,require):
             raise ValueError('wrong shared PCA32 identity')
 
 
-def _dependencies(root,objects,*,scan=None,discover=False):
+def _dependencies(root,objects,*,campaign_id,release_digest,collection_cache=None,scan=None,discover=False):
     """Verify scientific objects at their declared locator, independently of the transport hashes."""
     deps={}
+    if collection_cache is None:collection_cache={}
     def require(owner,base,rel,h=None):
         name=str(base/_plain(rel))
         if name not in objects and discover:
@@ -167,10 +173,29 @@ def _dependencies(root,objects,*,scan=None,discover=False):
         deps.setdefault(owner,{})[name]=objects[name]['sha256']
     for name in sorted(objects if scan is None else scan):
         p=_plain(name)
-        if p.suffix!='.json': continue
         parts=p.parts
+        if parts[0]=='collection':
+            from .paper_collection_proof import CollectionProof
+            if len(parts)<4:raise ValueError('Invalid collection placement')
+            archive=PurePosixPath(*parts[:3])
+            manifest_path=archive/'manifest.json'
+            if p!=manifest_path:require(name,archive,'manifest.json')
+            if archive not in collection_cache:
+                m=_read(_path(root,str(manifest_path)))
+                if (m['model_key'],f"k{m['depth']}")!=(parts[1],parts[2]):
+                    raise ValueError('Wrong collection archive placement')
+                collection_cache[archive]=CollectionProof(root,m,campaign_id,release_digest)
+            proof=collection_cache[archive]
+            if 'carriers' in parts:
+                i=parts.index('carriers')
+                if len(parts)<i+3:raise ValueError('Invalid carrier object placement')
+                carrier=PurePosixPath(*parts[:i+2])
+                if p!=carrier/'receipt.json':require(name,carrier,'receipt.json')
+        if p.suffix!='.json': continue
         data=_read(root/name)
-        if not isinstance(data,dict):continue
+        if not isinstance(data,dict):
+            if parts[0]=='collection':raise ValueError('Invalid collection object')
+            continue
         hosts=set(data.get('host_digests',[]))
         for obj in (data.get('execution',{}),data.get('task',{}).get('identity',{})):
             if isinstance(obj,dict) and obj.get('host_digest'):hosts.add(obj['host_digest'])
@@ -196,24 +221,66 @@ def _dependencies(root,objects,*,scan=None,discover=False):
                 verify_receipt(_read(_path(root,str(base/(instance+'.json')))),model=parts[1],host=h,instance=instance,
                     kind='natural' if parts[0]=='E5_score' else 'online',concurrency=execution['concurrency'],
                     host_revision=host_record['revision'])
+        if p.name=='COMPLETE.json' and ('shards' in parts or parts[0]=='E6_runtime'):
+            from .paper_fidelity_receipt import shard_method,verify_fidelity
+            if parts[0]=='E6_runtime':
+                task=data['task']
+                model,method,release=task['model'],task['method'],task['identity']['release_digest']
+            else:
+                ident=data['identity']
+                model,method,release=ident['model_key'],shard_method(ident),ident['release_digest']
+            for rel,h in verify_fidelity(root,model,method,release,[h for h,_ in data.get('engines',[])],data).items():
+                require(name,PurePosixPath(),rel,h)
         if p.name=='COMPLETE.json':
             for rel,h in {**data.get('files',{}),**data.get('file_sha256',{})}.items():require(name,p.parent,rel,h)
         if parts[0]=='collection' and len(parts)>=4:
             base=PurePosixPath(*parts[:3])
-            if p.name=='view.json' and 'carriers' in data:
+            if p.name=='outcome.json' or 'workers' in parts:
+                if p.name=='outcome.json':proof.carrier(data)
+                else:proof.worker(data)
+                if p.name=='outcome.json' and _plain(data['directory'])!=p.parent.relative_to(base):
+                    raise ValueError('Physical carrier placement mismatch')
+                producer=data['producer']
+                h=producer['host_digest'];uid=producer['engine_instance']
+                hosts_dir=PurePosixPath('release/hosts')/h
+                require(name,hosts_dir,'environment.json')
+                require(name,hosts_dir/'prefill',uid+'.json',producer['prefill_sha256'])
+            if p.name=='view.json':
+                proof.archive(data)
                 for c in data['carriers'].values():
+                    if _read(_path(root,str(base/_plain(c['directory'])/'outcome.json')))!=c:
+                        raise ValueError('Physical carrier differs from archive')
                     for member in ('tokens.jsonl','receipt.json','outcome.json','completion.txt'):
                         require(name,base,str(_plain(c['directory'])/member))
-            if p.name=='COMPLETE.json' and 'view_sha256' in data:
+            if p.name=='COMPLETE.json':
                 require(name,p.parent,'view.json',data['view_sha256'])
-            if p.name=='result.json' and 'views' in data:
+            if p.name=='result.json':
+                from .paper_collection_proof import producers,producer_digest
+                original=_read(_path(root,str(p.parent/_plain(data['attempt'])/'view.json')))
+                if (data['version']!=proof.version or original['version']!=proof.version
+                        or producers(original)!=data.get('producers')):
+                    raise ValueError('Collection receipt differs from original carrier provenance')
+                index=int(p.parent.name)
+                if index<0 or index>=len(proof.ids) or proof.ids[index]!=data.get('question_id'):
+                    raise ValueError('Collection result question placement mismatch')
+                for k in data['views']:
+                    v=_read(_path(root,str(base/'views'/_plain(k)/(p.parent.name+'.json'))))
+                    if (v.get('producer_sha256')!=producer_digest(data) or v.get('archive_sha256')!=data['archive_sha256']
+                            or v.get('question_id')!=data['question_id'] or v.get('version')!=proof.version
+                            or v.get('archive')!=str(p.parent.relative_to(base)/data['attempt']/'view.json')):
+                        raise ValueError('Missing or changed dependency for collection view')
                 require(name,base,'manifest.json')
                 require(name,p.parent,str(_plain(data['attempt'])/'view.json'),data['archive_sha256'])
                 for k,h in data['views'].items():require(name,base,str(PurePosixPath('views')/_plain(k)/(p.parent.name+'.json')),h)
-            if 'archive' in data and 'archive_sha256' in data:
-                require(name,base,data['archive'],data['archive_sha256'])
-            if p.name=='receipt.json' and 'sha256' in data:
+            if 'views' in parts:
+                if p.suffix=='.json':
+                    index=int(p.stem)
+                    require(name,base,f'{index:04d}/result.json')
+                    require(name,base,data['archive'],data['archive_sha256'])
+            if p.name=='receipt.json':
                 require(name,p.parent,'outcome.json',data['sha256'])
+                for member in ('tokens.jsonl','completion.txt'):
+                    require(name,p.parent,member,data['sidecars'][member])
         elif parts[0]=='E6_runtime' and p.name=='COMPLETE.json':
             base=p.parent
             require(name,PurePosixPath(*parts[:2]),'hardware.json')
@@ -330,6 +397,7 @@ def export_bundle(root, bundle, paths, *, release_digest, campaign_id, host=None
     try:
         objects = {}
         pending=set(names)
+        collection_cache={}
         while pending:
             wave=sorted(pending)
             for name in wave:
@@ -338,13 +406,13 @@ def export_bundle(root, bundle, paths, *, release_digest, campaign_id, host=None
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(_path(root, name), target)
                 objects[name] = {'locator':'payload/'+name, 'bytes':target.stat().st_size, 'sha256':_digest(target)}
-            need=_dependencies(root,objects,scan=wave,discover=True)
+            need=_dependencies(root,objects,campaign_id=campaign_id,release_digest=release_digest,collection_cache=collection_cache,scan=wave,discover=True)
             pending={x for group in need.values() for x in group if x not in objects}
         names=sorted(objects)
         snapshot_units=_units(tmp/'payload',objects)
         manifest = dict(schema='etcrc-delivery-v2', campaign_id=campaign_id, release_digest=release_digest,
                         host=host or socket.gethostname(), attempt=attempt or uuid.uuid4().hex,
-                        objects=objects, dependencies=_dependencies(tmp/'payload',objects), units=snapshot_units,
+                        objects=objects, dependencies=_dependencies(tmp/'payload',objects,campaign_id=campaign_id,release_digest=release_digest), units=snapshot_units,
                         error_files=[n for n in names if n.endswith(('errors.jsonl','interrupted.json')) or '/error-' in n],
                         received_scientific_keys=sum(len(u.get('expected_keys',[])) for u in snapshot_units),
                         completed_units=len(snapshot_units),scope='selected-artifacts')

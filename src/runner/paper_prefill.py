@@ -124,6 +124,6 @@ def accept(engine,tokenizer,runtime,model,kind,concurrency,default_dir):
         raise RuntimeError('Acceptance probes did not drain')
     if engine.llm_engine.reset_prefix_cache() is False:raise RuntimeError('Could not clear acceptance cache')
     receipt=dict(schema='paper-engine-prefill-v1',engine=kind,model_key=model,revision=runtime['revision'],
-                 host_digest=runtime.get('_host_digest'),batch_checked=concurrency>=2,checks=evidence,engine_instance=uid)
+                 host_digest=runtime.get('_host_digest'),concurrency=concurrency,batch_checked=concurrency>=2,checks=evidence,engine_instance=uid)
     once(Path(runtime.get('_prefill_dir',default_dir))/f'{uid}.json',receipt)
     return receipt

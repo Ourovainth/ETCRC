@@ -16,6 +16,7 @@ from types import SimpleNamespace
 import numpy as np
 import torch
 
+from .paper_collection_proof import CollectionProof, producers, producer_digest
 from runner.cli import locked
 from runner.carriers import CarrierDecoder, Missing
 from runner.policy import (CHEAP_KEYS, FAMILIES, cheap_from_observation, path_probabilities)
@@ -191,8 +192,9 @@ def extract_view(data, depth):
                 estimated_standalone_new_tokens=sum(data['carriers'][cid]['new_tokens'] for cid in physical))
 
 
-def verify_physical(root, data):
+def verify_physical(root, data, proof):
     """Fail closed on a missing carrier or a changed sidecar during archive resumption."""
+    proof.archive(data)
     checked={}
     def verified(rel,digest):
         old=checked.get(rel)
@@ -238,7 +240,7 @@ def _coverage(data, view, elapsed):
 
 
 def collect(runtime, collection_dir, rows, *, model_key, depth, profile, encode_prompt,
-            batch_size=8, indices=None):
+            campaign_id, release_digest, campaign_root, batch_size=8, indices=None):
     """Pass the complete ordered training panel even when executing only a shard."""
     out=Path(collection_dir).resolve()
     out.mkdir(parents=True,exist_ok=True)
@@ -248,11 +250,12 @@ def collect(runtime, collection_dir, rows, *, model_key, depth, profile, encode_
     ids=[q['question_id'] for q in rows]
     if len(set(ids))!=len(ids) or len({q['group_id'] for q in rows})!=len(ids):
         raise ValueError('Duplicate training question/group')
-    manifest=dict(schema='etcrc-paper-v0.2-tree',profile_id=PROFILE,think_ratio=None,
+    manifest=dict(schema='etcrc-paper-v0.2-tree',campaign_id=campaign_id,release_digest=release_digest,profile_id=PROFILE,think_ratio=None,
                   force_think_close=False,depth=depth,model_key=model_key,revision=runtime['revision'],
                   profile=profile,budget=BUDGET,ids=ids,panel_sha256=sha(rows),root_seed=ROOT_SEED,
                   generation='vllm_v1_bf16_greedy_tp1',logit_storage=COMPACT_LOGITS,grader=GRADER_VERSION)
     version=sha(manifest)
+    proof=CollectionProof(campaign_root,manifest,campaign_id,release_digest)
     with locked(out/'manifest.lock'):
         immutable_json(out/'manifest.json',manifest)
     order=list(range(len(rows))) if indices is None else list(indices)
@@ -264,7 +267,9 @@ def collect(runtime, collection_dir, rows, *, model_key, depth, profile, encode_
         r=read(receipt)
         if r['version']!=version or r['question_id']!=ids[i] or file_sha(receipt.parent/r['attempt']/'view.json')!=r['archive_sha256']:
             raise ValueError('Different or corrupt sealed tree')
-        verify_physical(out,read(receipt.parent/r['attempt']/'view.json'))
+        data=read(receipt.parent/r['attempt']/'view.json')
+        if producers(data)!=r.get('producers'): raise ValueError('Sealed collection producer mismatch')
+        verify_physical(out,data,proof)
         for k,digest in r['views'].items():
             if file_sha(out/'views'/k/f'{i:04}.json')!=digest:
                 raise ValueError('Changed shallow view')
@@ -275,7 +280,7 @@ def collect(runtime, collection_dir, rows, *, model_key, depth, profile, encode_
     engine=NaturalEngine(runtime,profile,out,batch_size=batch_size)
     with ExitStack() as stack:
         if hasattr(engine,'close'): stack.callback(engine.close)
-        meter=dict(engine_start_seconds=time.monotonic()-started,gpu_count=1,host=socket.gethostname(),pid=os.getpid(),seed=2026103005,
+        meter=dict(version=version,engine_start_seconds=time.monotonic()-started,gpu_count=1,host=socket.gethostname(),pid=os.getpid(),seed=2026103005,
                    batch_size=batch_size,requested_indices=order,completed_indices=[],engine_steps=0,
                    max_active_requests=0,gpu_sampled_tokens=0,prefill_tokens=0,reported_cached_tokens=0,
                    new_carriers=0,grade_seconds=0.,engine_step_seconds=0.,archive_seconds=0.)
@@ -298,7 +303,6 @@ def collect(runtime, collection_dir, rows, *, model_key, depth, profile, encode_
             return False
         stack.push(finish_meter)
         meter['status']='running'
-        snapshot()
         grade_impl=stack.enter_context(tree_grader())
         def grader(*args):
             start=time.monotonic()
@@ -306,6 +310,15 @@ def collect(runtime, collection_dir, rows, *, model_key, depth, profile, encode_
             finally: meter['grade_seconds']+=time.monotonic()-start
         dec=CarrierDecoder(out,None,engine.tokenizer,dict(profile,collection_identity=version,paper_capture=True),
                            None,device='cpu',budget=BUDGET,grader=grader)
+        uid=engine.prefill['engine_instance']
+        host=runtime['_host_digest']
+        record=Path(campaign_root)/'release/hosts'/host/'prefill'/(uid+'.json')
+        if read(record)!=engine.prefill: raise ValueError('Persisted natural prefill differs from live engine')
+        dec.producer=dict(host_digest=host,engine_instance=uid,prefill_sha256=file_sha(record),concurrency=batch_size)
+        proof.engine(dec.producer)
+        dec.verify_producer=proof.carrier
+        meter['producer']=dec.producer
+        snapshot()
         dec.finished={}
         pending={}
         def next_job():
@@ -331,7 +344,7 @@ def collect(runtime, collection_dir, rows, *, model_key, depth, profile, encode_
                 if sealed_attempts:
                     if read(attempt/'COMPLETE.json')['view_sha256']!=file_sha(attempt/'view.json'):
                         raise ValueError('Interrupted archive checksum mismatch')
-                    verify_physical(out,read(attempt/'view.json'))
+                    verify_physical(out,read(attempt/'view.json'),proof)
                 return SimpleNamespace(i=i,q=dict(q,prompt_token_ids=list(encode_prompt(engine.tokenizer,q))),
                                        guard=guard,dest=dest,start=time.monotonic(),
                                        attempt=attempt)
@@ -356,15 +369,16 @@ def collect(runtime, collection_dir, rows, *, model_key, depth, profile, encode_
                     return
                 data=read(job.attempt/'view.json')
                 checksum=file_sha(job.attempt/'view.json')
+                provenance=dict(version=version,question_id=job.q['question_id'],attempt=job.attempt.name,archive_sha256=checksum,producers=producers(data))
                 views={}
                 for k in range(1,depth+1):
                     v=extract_view(data,k)
                     vp=out/'views'/f'k{k}'/f'{job.i:04}.json'
-                    immutable_json(vp,dict(**v,version=version,question_id=job.q['question_id'],
+                    immutable_json(vp,dict(**v,producer_sha256=producer_digest(provenance),version=version,question_id=job.q['question_id'],
                                             archive_sha256=checksum,archive=str((job.attempt/'view.json').relative_to(out))))
                     views[f'k{k}']=file_sha(vp)
-                receipt=dict(worker_log=str(log.relative_to(out)),version=version,question_id=job.q['question_id'],attempt=job.attempt.name,
-                             archive_sha256=checksum,views=views,cost=_coverage(data,v,time.monotonic()-job.start))
+                receipt=dict(**provenance,worker_log=str(log.relative_to(out)),
+                             views=views,cost=_coverage(data,v,time.monotonic()-job.start))
                 atomic_json(job.dest/'result.json',receipt)
                 meter['completed_indices'].append(job.i)
                 snapshot()
@@ -447,7 +461,7 @@ def preprocess(hidden, cheap, family, shared=None):
     return np.concatenate(parts,axis=1).astype(np.float32),prep
 
 
-def fit(collection_dir, fit_dir, *, depth, family, model_key, revision, expected_questions=500, expected_ids=None, expected_panel=None, release_digest=None):
+def fit(collection_dir, fit_dir, *, depth, family, model_key, revision, expected_questions=500, expected_ids=None, expected_panel=None, release_digest, campaign_id, campaign_root):
     """Fit once for 600 full-batch epochs and publish three checksum-bound candidates."""
     start=time.monotonic()
     root=Path(collection_dir).resolve()
@@ -456,6 +470,7 @@ def fit(collection_dir, fit_dir, *, depth, family, model_key, revision, expected
     family=ALIASES.get(family,family)
     if family not in ALIASES.values(): raise ValueError('Unknown feature family')
     manifest=read(root/'manifest.json')
+    provenance=CollectionProof(campaign_root,manifest,campaign_id,release_digest)
     if (manifest.get('schema'),manifest.get('profile_id'),manifest.get('think_ratio'),manifest.get('force_think_close'),
         manifest.get('model_key'),manifest.get('revision'),manifest.get('budget')) != (
             'etcrc-paper-v0.2-tree',PROFILE,None,False,model_key,revision,BUDGET):
@@ -467,7 +482,7 @@ def fit(collection_dir, fit_dir, *, depth, family, model_key, revision, expected
         raise ValueError('Training panel membership changed')
     version=sha(manifest)
     hidden=[]; cheap=[]; paths=[]; actions=[]; masks=[]; gains=[]
-    view_checks=[]; eligible=[]; groups=set(); sample_ids=[]; root_count=0; panel_rows=[]; root_offsets=[0]
+    view_checks=[]; producer_checks=[]; eligible=[]; groups=set(); sample_ids=[]; root_count=0; panel_rows=[]; root_offsets=[0]
     for i,qid in enumerate(ids):
         proof=read(root/f'{i:04}'/'result.json')
         vp=root/'views'/f'k{depth}'/f'{i:04}.json'
@@ -479,10 +494,12 @@ def fit(collection_dir, fit_dir, *, depth, family, model_key, revision, expected
         if ap.resolve()!=(root/f'{i:04}'/proof['attempt']/'view.json').resolve() or vsha in view_checks:
             raise ValueError('Unexpected physical archive reference')
         view_checks.append(vsha)
-        if (v['archive_sha256']!=proof['archive_sha256'] or proof['archive_sha256']!=file_sha(ap) or
+        if (v['archive_sha256']!=proof['archive_sha256'] or
                 v['version']!=version or v['question_id']!=qid):
             raise ValueError('Archive checksum mismatch')
-        data=read(ap)
+        if v.get('producer_sha256')!=producer_digest(proof): raise ValueError('Changed collection view provenance')
+        producer_checks.append(v['producer_sha256'])
+        data=provenance.question(root,i,qid,proof)
         q,=data['questions']
         panel_rows.append({k:x for k,x in q.items() if k!='prompt_token_ids'})
         if q['partition']!='train' or q['question_id']!=qid or q['group_id'] in groups or data['version']!=version:
@@ -521,7 +538,7 @@ def fit(collection_dir, fit_dir, *, depth, family, model_key, revision, expected
             root_offsets.append(len(paths))
     if sha(panel_rows)!=manifest['panel_sha256']: raise ValueError('Archived training panel content changed')
     if not eligible: raise ValueError('Training panel has no eligible roots')
-    identity=sha([version,view_checks,depth,family,TRAIN_SEED])
+    identity=sha([version,view_checks,producer_checks,depth,family,TRAIN_SEED])
     with locked(out/'fit.lock'):
         if (out/'models.json').exists():
             saved=read(out/'models.json')
@@ -594,7 +611,7 @@ def fit(collection_dir, fit_dir, *, depth, family, model_key, revision, expected
                                 prep_sha256=prep_sha,prep_file='prep.npz',inputs=identity),tmp)
                 tmp.replace(fp)
                 models.append(dict(epoch=epoch,seed=TRAIN_SEED,name=name,file=fp.name,sha256=file_sha(fp)))
-        atomic_json(out/'training.json',dict(view_sha256=view_checks,eligible_questions=eligible,depth=depth,
+        atomic_json(out/'training.json',dict(view_sha256=view_checks,producer_sha256=producer_checks,eligible_questions=eligible,depth=depth,
                     roots=root_count,leaves=len(gains),reached_nodes=sample_ids,preupdate_loss=losses,
                     elapsed_seconds=time.monotonic()-start,reference_vector=reference,reference_node=sample_ids[0],cheap_fields=list(CHEAP_KEYS)+list(FAMILIES),
                     empty_support='original candidate probability, gap zero, rank one',seed=TRAIN_SEED))

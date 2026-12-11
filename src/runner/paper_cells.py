@@ -1,7 +1,9 @@
 """Recoverable batched validation/test cells; publication requires every expected grade."""
 from pathlib import Path
 from .paper_attempt import Attempt
+from .paper_fidelity_receipt import BASELINES,live_fidelity,shard_method,verify_fidelity
 import time
+import hashlib
 import json
 from collections import Counter
 import shutil
@@ -116,6 +118,11 @@ def check_seal(folder,identity=None):
                                concurrency=concurrency,host_revision=hosts[h]['revision'])
     if engine_hashes!=receipt.get('engine_file_sha256'):
         raise ValueError('Changed sealed prefill evidence')
+    method=shard_method(receipt['identity'])
+    if method in BASELINES or receipt.get('fidelity_file_sha256'):
+        root=next((x for x in p.parents if (x/'release').is_dir()),None)
+        if root is None:raise ValueError('Missing campaign fidelity evidence')
+        verify_fidelity(root,receipt['identity']['model_key'],method,receipt['identity']['release_digest'],[h for h,_ in engines],receipt)
     return receipt
 
 
@@ -129,6 +136,12 @@ def run_shard(folder,ident,shard_index,questions,generate,grade,*,execution=None
             seal=check_seal(folder,ident)
             if json_rows(folder/'expected_keys.jsonl')!=expected:raise ValueError('Changed assignment')
             return seal
+        method=shard_method(ident)
+        fidelity={}
+        if method in BASELINES:
+            root=next((x for x in folder.parents if (x/'release').is_dir()),None)
+            if root is None:raise ValueError('Missing campaign fidelity evidence')
+            live_fidelity(root,ident['model_key'],method,ident['release_digest'],[(execution or {}).get('host_digest')])
         once(folder/'assignment.json',dict(identity=ident,questions=ids))
         def cached(qid,name):return folder/'progress'/digest(qid)/(name+'.json')
         todo=[q for q in questions if not cached(q['question_id'],'answer').exists()]
@@ -158,20 +171,26 @@ def run_shard(folder,ident,shard_index,questions,generate,grade,*,execution=None
                 if pending:raise RuntimeError('Backend returned incomplete work')
             answers=[];calls=[];events=[];grades=[]
             for q in questions:
-                qid=q['question_id'];a=read(cached(qid,'answer'))
+                qid=q['question_id'];raw=cached(qid,'answer').read_bytes()
+                cached_hash=hashlib.sha256(raw).hexdigest()
+                a=json.loads(raw);del raw
                 gp=cached(qid,'grade')
                 g=read(gp) if gp.exists() else None
-                if g is None or g.get('correct') is None:
-                    g=grade(q,a)
-                    if g.get('question_id')!=qid:raise ValueError('Grader question mismatch')
-                    put(gp,g)
+                if a.get('question_id')!=qid:raise ValueError('Cached answer question mismatch')
                 ai={k:v for k,v in a.items() if k not in ('calls','events')}
                 answers.append(dict(ai,total_tokens=total(a)))
+                binding=dict(question_id=qid,cached_answer_sha256=cached_hash,answer_sha256=digest(answers[-1]),grader_release=ident['release_digest'],
+                             grader_question_sha256=digest({k:q[k] for k in ('question_id','dataset','reference') if k in q}))
+                if (not isinstance(g,dict) or g.get('correct') not in (0,1)
+                        or any(g.get(k)!=v for k,v in binding.items())):
+                    g=grade(q,a)
+                    if g.get('question_id')!=qid:raise ValueError('Grader question mismatch')
+                    g=dict(g,**binding)
+                    put(gp,g)
                 for i,c in enumerate(pack_calls(a)):
                     calls.append(dict(c,question_id=qid,ledger_call_index=i))
                 for i,e in enumerate(a['events']):events.append(dict(e,question_id=qid,event_index=i))
-                grades.append(dict(g,total_tokens=total(a),repeat=ident['repeat'],answer_sha256=digest(answers[-1]),
-                                   grader_release=ident['release_digest']))
+                grades.append(dict(g,total_tokens=total(a),repeat=ident['repeat']))
             log=folder/'attempts'
             errors=[read(p) for p in sorted(log.glob('*.json'))]+[g for g in grades if g['correct'] is None]
             for filename,rows in zip(FILES[:6],(expected,answers,calls,events,grades,errors),strict=True):put_rows(folder/filename,rows)
@@ -189,7 +208,9 @@ def run_shard(folder,ident,shard_index,questions,generate,grade,*,execution=None
                 for h,instance in engines:
                     rel=f'release/hosts/{safe_id(h)}/prefill/{safe_id(instance)}.json'
                     engine_hashes[rel]=file_hash(root/rel)
-            seal=dict(engine_file_sha256=engine_hashes,engines=engines,host_digests=sorted({e['execution']['host_digest'] for e in executions if 'host_digest' in e['execution']}),schema='paper-shard-v2',shard_id=shard_index,identity=ident,count=len(expected),
+            if method in BASELINES:
+                fidelity=live_fidelity(root,ident['model_key'],method,ident['release_digest'],[h for h,_ in engines])
+            seal=dict(fidelity_file_sha256=fidelity,engine_file_sha256=engine_hashes,engines=engines,host_digests=sorted({e['execution']['host_digest'] for e in executions if 'host_digest' in e['execution']}),schema='paper-shard-v2',shard_id=shard_index,identity=ident,count=len(expected),
                       file_sha256={n:file_hash(folder/n) for n in FILES})
             put(folder/'COMPLETE.json',seal)
             try:check_seal(folder,ident)
