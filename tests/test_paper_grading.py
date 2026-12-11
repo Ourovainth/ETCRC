@@ -1,9 +1,11 @@
 import os
+from pathlib import Path
 import subprocess
 import time
 import unittest
 
 from runner.paper_grade import checked_symbolic_call, Grader
+from runner.profiles import ROOT
 from treecore.math500_policy import grade_math500, grade_paper_leaf
 
 
@@ -16,9 +18,11 @@ class GradingTests(unittest.TestCase):
         self.assertEqual(grade_paper_leaf(r'\boxed{42}</think> \boxed{','42','EOS')['correct'],0)
         self.assertEqual(grade_paper_leaf(text,'42','MAX_NEW_TOKENS')['correct'],0)
 
-    @unittest.skipUnless(os.getenv('ETCRC_GRADE_PY') and os.getenv('ETCRC_SCORER'),'separate scorer environment required')
     def test_grader_worker_timeout_stays_pending(self):
-        from runner.profiles import ROOT
+        executable=Path(os.getenv('ETCRC_GRADE_PY',ROOT/'.venv-grade/bin/python'))
+        scorer=Path(os.getenv('ETCRC_SCORER',ROOT/'.scorer'))
+        if not executable.is_file() or not (scorer/'deps').is_dir():
+            self.skipTest('separate scorer environment required')
         import json
         # Patch only the symbolic comparison. Exercise the actual paper worker and parser.
         script = """from runner import paper_grade
@@ -35,7 +39,7 @@ paper_grade.worker()
         request=[dict(question_id='toy',dataset='math',reference='y'),dict(visible=r'\boxed{x}',termination='EOS')]
         env=dict(os.environ,PYTHONPATH=os.pathsep.join(map(str,[ROOT/'src',ROOT/'vendor'])))
         for delay,status,correct in [('0','graded',1),('3.1','grader_error',None)]:
-            out=subprocess.run([os.environ['ETCRC_GRADE_PY'],'-c',script,delay],env=env,
+            out=subprocess.run([str(executable),'-c',script,delay],env=env,
                                input=json.dumps(request)+'\n',capture_output=True,text=True,check=True,timeout=30)
             result=json.loads(out.stdout.splitlines()[-1])
             self.assertEqual((result['status'],result['correct']),(status,correct))
