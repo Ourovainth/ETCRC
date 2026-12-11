@@ -91,6 +91,21 @@ class AuditTests(unittest.TestCase):
             self.assertEqual(run(),out)
             self.assertEqual(b.sessions,sessions)
             self.assertEqual(b.arms,800)
+            # A crash before publication can leave both grades cached. Only
+            # the arm with a changed raw answer needs another grader call.
+            from runner.paper_store import read,put
+            seal=next((Path(t)/'E5_score/qwen3-8b/paired').rglob('COMPLETE.json'))
+            seal.unlink()
+            answer=seal.parent/'A/answer.json'
+            put(answer,dict(read(answer),visible='changed'))
+            rescored=[]
+            def score(q,r):
+                rescored.append(r['arm'])
+                return dict(correct=0)
+            run_e5(t,'qwen3-8b',pool,b,grade=score,repeat_seeds=SEEDS,identity={})
+            self.assertEqual(rescored,['A'])
+            self.assertEqual((read(seal)['A_correct'],read(seal)['S_correct']),(0,1))
+            self.assertEqual(b.arms,800)
 
     def test_empty_selection_requires_all_frozen_candidate_receipts(self):
         from runner.paper_audits import _panel,_verified_points,_save,_filehash,_hash,build_audit_reports
