@@ -41,7 +41,8 @@ class Session:
         stream = ("deer_probe" if self.method=="DEER" else "cgrs_probe") if probe else (
             "cgrs_gate" if mode=="gate" else "random_action" if mode=="RandomSuppress-0.5" else None)
         spec = dict(mode="RandomSuppress" if mode=="RandomSuppress-0.5" else mode,probe=probe,gate=gate,
-                    cgrs_ids=self.cgrs_ids,checkpoint=self.checkpoint,ledger_role=role)
+                    cgrs_ids=self.cgrs_ids,checkpoint=self.checkpoint,ledger_role=role,
+                    timing_vanilla=self.stage=="E6" and self.method=="Vanilla")
         if stream:
             identity=["etcrc-paper-v0.2",self.seed,self.model_key,self.method,self.stage,self.q.get("paper_dataset") or {"gpqa":"GPQA_D","amc":"AMC23","aime":"AIME24","aime25":"AIME25","math":"MATH500"}.get(self.q["dataset"],self.q["dataset"]),self.q["question_id"],stream]
             cursor=self.cursors.get(stream,0)

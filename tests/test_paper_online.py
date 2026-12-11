@@ -175,6 +175,19 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(s.requests[0]['uncommitted_head_tokens'],[3])
         self.assertEqual(s.snapshots['deer_probe']['identity'][-3],'GPQA_D')
 
+    def test_timed_vanilla_skips_unused_alternative_but_keeps_actions(self):
+        cfg=dict(sr18={'Wait':0},source=dict(trigger_ids=[0],close_think_id=3,eos_ids=[4]),formal_main_budget=16384,think_ratio=.6)
+        w=PaperWorker();head=N(compute_logits=lambda h:h.clone());w.get_model=lambda:head;w.install_paper(cfg)
+        req={k:N(num_tokens=1,prompt_token_ids=[8],sampling_params=N(extra_args={'paper':dict(
+            mode='Vanilla',call_key=k,timing_vanilla=(k=='time'))})) for k in ('e1','time')}
+        w.model_runner=N(input_batch=N(req_ids=list(req)),requests=req,seq_lens=N(np=[1,1]))
+        self.assertEqual(head.compute_logits(torch.tensor([[3.,2.,1.,0.,0.]]*2)).argmax(-1).tolist(),[0,0])
+        a=w.take_paper_trace('e1')['events'][0];b=w.take_paper_trace('time')['events'][0]
+        self.assertEqual((a['alternative_id'],a['alternative_measured']),(1,True))
+        self.assertEqual((b['alternative_id'],b['alternative_measured']),(None,False))
+        self.assertEqual([a[k] for k in ('candidate','actual_action','committed_id','fallback')],
+                         [b[k] for k in ('candidate','actual_action','committed_id','fallback')])
+
     def test_mixed_policy_requests_and_empty_support(self):
         from runner.paper_worker import PaperWorker
         keys=['h','c','as','v','rand']

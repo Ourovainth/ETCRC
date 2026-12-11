@@ -122,7 +122,7 @@ class PaperWorker:
                         token = close
                         event = dict(kind="forced_close",step=step,forced_close=True)
                     elif mode != "TALE-EP" and top in triggers and top not in ends:
-                        groups[(mode,spec.get("checkpoint"))].append((i,s,step,top))
+                        groups[(mode,spec.get("checkpoint"),mode=="Vanilla" and spec.get("timing_vanilla",False))].append((i,s,step,top))
                         continue
                 if (token != top and mode != "gate") or mode == "probe":
                     raw.fill_(-float("inf"))
@@ -131,13 +131,17 @@ class PaperWorker:
                     s["events"].append(dict(event,candidate=top,committed_id=token))
                 s["tokens"].append(token)
                 s["closed"] |= token == close
-            for (mode,path), entries in groups.items():
+            for (mode,path,skip_alternative), entries in groups.items():
                 indices,states,steps,candidates = map(list,zip(*entries))
-                scores = logits[indices]
-                alternatives = scores.clone()
-                alternatives[:,triggers] = -float("inf")
-                vals, alts = alternatives.max(1)
-                support, alts = vals.isfinite().tolist(), alts.tolist()
+                if skip_alternative:
+                    # E6 times Vanilla's actual greedy path. No S action is requested.
+                    support,alts=[False]*len(indices),[None]*len(indices)
+                else:
+                    scores = logits[indices]
+                    alternatives = scores.clone()
+                    alternatives[:,triggers] = -float("inf")
+                    vals, alts = alternatives.max(1)
+                    support, alts = vals.isfinite().tolist(), alts.tolist()
                 ps = [float(mode=="AlwaysSuppress") if mode!="RandomSuppress" else .5]*len(indices)
                 if mode=="ETCRC":
                     from .policy import Actor,cheap_tensor
@@ -161,7 +165,7 @@ class PaperWorker:
                     s["tokens"].append(token)
                     s["closed"] |= token==close
                     s["events"].append(dict(kind="sr18",step=step,candidate=top,alternative_id=alt if valid else None,
-                        p_S=p,requested_action="S" if ask else "A",actual_action="S" if use else "A",
+                        alternative_measured=not skip_alternative,p_S=p,requested_action="S" if ask else "A",actual_action="S" if use else "A",
                         committed_id=token,fallback=ask and not valid,u=u,draw_index=s["stream"].draws-1 if u is not None else None))
                     s["history"].append((step,top))
             return logits
