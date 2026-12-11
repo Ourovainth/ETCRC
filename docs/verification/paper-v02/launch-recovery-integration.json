@@ -1,0 +1,111 @@
+{
+  "date": "2026-12-11",
+  "scope": "Engineering acceptance only. Two independent directories represent worker and coordinator on the same physical server. E6 rotations were exercised with synthetic backends. No paper results or speed measurements.",
+  "tested_source_commit": "edf929ccd531eb75e9acb23cb37d199a36de1ea7",
+  "release_digest": "6496e475106795798710f9280873c44c894bea76b839fcb2192b45e3e240d84d",
+  "clean_checkout": {
+    "install": "setup_paper.sh with a local hash-locked wheelhouse, verified local model snapshot and frozen local panel sources",
+    "fresh_environments": [
+      "collect",
+      "eval",
+      "grade"
+    ],
+    "pip_check_passes": 3,
+    "python": "3.11.17",
+    "packages": {
+      "numpy": "2.2.6",
+      "torch": "2.8.0",
+      "vllm": "0.10.2",
+      "transformers": "4.55.4",
+      "safetensors": "0.7.0",
+      "sympy": "1.14.0",
+      "tokenizers": "0.21.4"
+    },
+    "gpu": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+    "physical_index": 3,
+    "compute_capability": "12.0",
+    "model_weight_shards_verified": 2
+  },
+  "panels": {
+    "train": 500,
+    "validation": 100,
+    "test": 798,
+    "gpqa_answer_positions": {
+      "A": 50,
+      "B": 50,
+      "C": 49,
+      "D": 49
+    },
+    "evaluation_paper_sha256": "72ad715bc06c25e65eb98b3e8608ea0cd19324bd901ef49d47f9d3d788d72b33"
+  },
+  "readme": {
+    "commands": 88,
+    "distinct_scientific_configs": 84,
+    "auxiliary": {
+      "e5": [
+        "deepseek-r1-distill-llama-8b",
+        "qwen3-8b"
+      ],
+      "e6": [
+        "qwen3-32b",
+        "qwen3-8b"
+      ]
+    },
+    "allocated_test_shards": 11424,
+    "expected_formal_answers": 268128,
+    "completed_formal_shards": 0
+  },
+  "tests": {
+    "command": "PYTHONPATH=src:vendor .venv-eval/bin/python -m unittest discover -s tests -v",
+    "passed": 77,
+    "skipped": 0,
+    "failed": 0,
+    "coverage": [
+      "reused physical carriers across attempts and standalone delivery",
+      "grading cache invalidation and per-arm E5 recovery",
+      "two producing hosts and partial cross-host transfer",
+      "E6 boundary monitor failures, interrupted generation, chronological method rotation and 47+1 incremental delivery",
+      "stage resume after collection and fitting",
+      "panel path overrides for CPU commands and BF16 checks for assigned GPU"
+    ]
+  },
+  "cpu_fidelity": {
+    "profiles": 9,
+    "method_records": 45,
+    "fixtures": 247
+  },
+  "real_vllm_synthetic_tree": {
+    "status": "PASS",
+    "fixture_only": true,
+    "physical_carriers": 5,
+    "scored_hidden_width": 128,
+    "root_count": 3,
+    "leaf_count": 10,
+    "epochs": [
+      40,
+      160,
+      600
+    ],
+    "cpu_score": 0.8160054087638855,
+    "gpu_score": 0.8160054087638855
+  },
+  "real_7b_synthetic_shard": {
+    "status": "PASS",
+    "synthetic_only": true,
+    "model": "deepseek-r1-distill-qwen-7b",
+    "revision": "916b56a44061fd5cd7d6a8fb632557ed4f724f60",
+    "method": "NoThinking",
+    "imported_grades": [
+      1,
+      1
+    ],
+    "finished_calls": 2,
+    "tokens": {
+      "estimate": 0,
+      "main": 161,
+      "probe": 0
+    },
+    "validated_engine_receipts": 1,
+    "validated_fidelity_files": 2
+  }
+}
