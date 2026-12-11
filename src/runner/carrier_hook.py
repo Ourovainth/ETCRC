@@ -21,7 +21,9 @@ class CarrierControls:
         )
         model = self.get_model()
         original = model.compute_logits
-        boundary = int(decoder.budget * cfg["think_ratio"])
+        ratio = cfg["think_ratio"]
+        boundary = None if ratio is None else int(decoder.budget * ratio)
+        compact = cfg["source"].get("paper_capture", False)
         self.checked_head = False
 
         def compute(hidden, *args, **kwargs):
@@ -29,22 +31,28 @@ class CarrierControls:
             runner = self.model_runner
             requests = runner.input_batch.req_ids
             assert len(requests) == len(logits) == len(hidden)
-            values, ids = logits.max(dim=1)
-            tops = ids.tolist()
-            scores = values.tolist()
+            if compact:
+                # Ordinary greedy tokens only need the committed ID. Event scores travel
+                # with the compact observation after the on-device full-vocabulary reduction.
+                tops = logits.argmax(dim=1).tolist()
+                scores = [None] * len(tops)
+            else:
+                values, ids = logits.max(dim=1)
+                tops, scores = ids.tolist(), values.tolist()
             for i, rid in enumerate(requests):
                 request = runner.requests[rid]
                 if runner.seq_lens.np[i] < request.num_tokens:
                     continue
                 spec = request.sampling_params.extra_args["carrier"]
-                if rid not in self.carrier_states:
-                    self.carrier_states[rid] = dict(
+                key = spec.get("call_key", rid)
+                if key not in self.carrier_states:
+                    self.carrier_states[key] = dict(
                         trace=[],
                         events=[],
                         history=list(spec["history"]),
                         closed=spec["closed"],
                     )
-                state = self.carrier_states[rid]
+                state = self.carrier_states[key]
                 step = spec["offset"] + len(state["trace"])
                 assert request.num_tokens == len(request.prompt_token_ids) + len(
                     state["trace"]
@@ -58,7 +66,7 @@ class CarrierControls:
                 chosen = decoder.close if close else top
                 chosen_score = float(logits[i, chosen]) if close else score
                 legal = not close and not state["closed"] and top in decoder.sr
-                if legal:
+                if legal and spec.get("capture", True):
                     if not self.checked_head:
                         # Independent head projection on the same pre-commit normalized hidden.
                         projected = torch.nn.functional.linear(
@@ -87,6 +95,8 @@ class CarrierControls:
                         state["history"],
                         decision,
                     )
+                    if compact:
+                        score=chosen_score=obs['logit_features']['candidate_raw_logit']
                     state["history"].append(dict(step=step, candidate_token_id=top))
                     state["events"].append(
                         dict(step=step, candidate_token_id=top, observation=obs)
@@ -99,6 +109,10 @@ class CarrierControls:
             return logits
 
         model.compute_logits = compute
+
+    def carrier_device_info(self):
+        return dict(name=torch.cuda.get_device_name(),total_vram=torch.cuda.get_device_properties(0).total_memory,
+                    peak_allocated_bytes=torch.cuda.max_memory_allocated(),peak_reserved_bytes=torch.cuda.max_memory_reserved())
 
     def pop_carrier(self, rid):
         state = self.carrier_states.pop(rid)

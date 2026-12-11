@@ -1,0 +1,23 @@
+{
+  "bounded_new_tokens": 128,
+  "elapsed_seconds_including_init": 29.57159544096794,
+  "evidence": "GPU synthetic smoke; NOT an official dataset or benchmark",
+  "model": "qwen3-14b",
+  "part": "natural",
+  "questions": 2,
+  "revision": "40c069824f4251a91eefaf281ebe4c544efd3e18",
+  "rows": [
+    {
+      "events": 3,
+      "forced_close": 0,
+      "qid": "synthetic-1",
+      "tokens": 128
+    },
+    {
+      "events": 2,
+      "forced_close": 0,
+      "qid": "synthetic-2",
+      "tokens": 128
+    }
+  ]
+}

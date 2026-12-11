@@ -46,3 +46,33 @@ def execution_settings(rt, method, existing=None):
     if type(size) is not int or not 1 <= size <= executor['batch_size']:
         raise ValueError(f"Invalid {method} batch size: {size}")
     return dict(executor, batch_size=size)
+
+
+PAPER_DIR = ROOT / 'configs' / 'paper'
+PAPER_MODELS = json.loads((PAPER_DIR / 'models.json').read_text())
+
+
+def paper_config(runtime, model_key, profile='eval_ratio06_b16384'):
+    """Resolve only declared paper profiles. Legacy ratio06 runs keep their namespace."""
+    contract = json.loads((PAPER_DIR/'protocol.json').read_text())
+    limits = contract['profiles'][profile]
+    model = PAPER_MODELS[model_key]
+    if runtime['revision'] != model['revision'] or runtime.get('model_profile', model_key) != model_key:
+        raise ValueError('Paper model/revision mismatch')
+    audit = next(r for r in json.loads((PAPER_DIR/'references/tokenizer_audit_2026-12-11.json').read_text())
+                 if r['model'] == model['repo'] and r['revision'] == model['revision'])
+    cfg = json.loads((ROOT/'configs/protocol.json').read_text())
+    sr = {k: v[0] for k, v in audit['etcrc_forms'].items() if len(v) == 1}
+    if len(set(sr.values())) != 18:
+        raise ValueError('Invalid SR18 audit')
+    cfg.update(stage_profile=profile, paper_version='0.2', model=model['repo'], model_key=model_key,
+               model_profile=model, sr18=sr, think_ratio=limits['think_ratio'],
+               force_think_close=limits.get('force_think_close', True), context=limits['max_model_len'],
+               formal_main_budget=limits['max_main_new_tokens'], seed=contract['repeats']['engine_seeds'][0],
+               cgrs_ids=sorted(int(k) for k in audit['cgrs_public_id_decodes']),
+               source={'eos_ids': model['eos_ids'], 'close_think_id': model['close_think_id'],
+                       'trigger_ids':sorted(sr.values())})
+    cfg['collection']['depth'] = 4 if model_key == 'qwen3-8b' else 3
+    cfg['training'].pop('validation_epsilon', None)
+    cfg['training']['hidden_dimension'] = model['hidden_size']
+    return cfg

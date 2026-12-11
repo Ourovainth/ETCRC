@@ -7,6 +7,11 @@ from transformers import AutoTokenizer
 from runner.cli import ROOT, check_model, encode, load, panel
 from treecore.math500_policy import grade_math500
 
+if sys.argv[1:] == ['--paper-grader']:
+    for line in sys.stdin:
+        print(json.dumps(grade_math500(*json.loads(line))), flush=True)
+    sys.exit(0)
+
 rt = load(Path(sys.argv[1]))
 from runner.profiles import protocol
 

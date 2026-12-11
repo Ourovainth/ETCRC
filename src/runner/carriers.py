@@ -12,7 +12,7 @@ from treecore.main_tree import (
     file_sha,
     VERSION,
     ACTION,
-    argmax_action,
+    argmax_action, compact_action, COMPACT_LOGITS,
 )
 
 
@@ -29,13 +29,32 @@ class CarrierDecoder(MainTreeDecoder):
             f"attempt-*/carriers/{carrier_id}/receipt.json"
         ):
             outcome = receipt.parent / "outcome.json"
-            if file_sha(outcome) != json.loads(receipt.read_bytes())["sha256"]:
+            record = json.loads(receipt.read_bytes())
+            for filename, digest in record.get("sidecars", {}).items():
+                if file_sha(receipt.parent / filename) != digest:
+                    raise ValueError("Historical carrier sidecar changed")
+            if file_sha(outcome) != record["sha256"]:
                 raise ValueError("Historical carrier checksum mismatch")
             result = json.loads(outcome.read_bytes())
             assert (
                 result["question_id"] == question["question_id"]
                 and result["carrier_id"] == carrier_id
             )
+            if result["protocol_version"] != self.version:
+                raise ValueError("Receipt belongs to another collection protocol")
+            parent = kw.get("parent")
+            if result["parent_carrier_id"] != (parent["carrier_id"] if parent else None):
+                raise ValueError("Historical carrier parent changed")
+            if parent and result["token_ids"][:kw["step"]] != parent["token_ids"][:kw["step"]]:
+                raise ValueError("Historical carrier prefix changed")
+            for e in result["events"]:
+                obs=e['observation']
+                compact=obs.get('logit_storage')==COMPACT_LOGITS
+                if compact: compact_action(obs,self.sr)
+                for key in (("hidden",) if compact else ("hidden","raw_logits")):
+                    blob = e["observation"][key]
+                    if file_sha(self.project / blob["file"]) != blob["sha256"]:
+                        raise ValueError("Historical carrier blob changed")
             self.finished[carrier_id] = result
             return result
         raise Missing((question, folder, carrier_id, kw))
@@ -65,10 +84,13 @@ class CarrierDecoder(MainTreeDecoder):
             e = next(e for e in parent["events"] if e["step"] == step)
             obs = kw["expected_capture"]
             assert e["observation"] == obs and self.close not in r.ids
-            fp = self.project / obs["raw_logits"]["file"]
-            assert file_sha(fp) == obs["raw_logits"]["sha256"]
-            raw = torch.from_numpy(np.fromfile(fp, dtype="<f4"))
-            d = argmax_action(raw, self.sr, "Suppress")
+            if obs.get('logit_storage')==COMPACT_LOGITS:
+                d=compact_action(obs,self.sr)
+            else:
+                fp = self.project / obs["raw_logits"]["file"]
+                assert file_sha(fp) == obs["raw_logits"]["sha256"]
+                raw = torch.from_numpy(np.fromfile(fp, dtype="<f4"))
+                d = argmax_action(raw, self.sr, "Suppress")
             assert (
                 d["candidate_token_id"] == e["candidate_token_id"]
                 and d["effective_action"] == "Suppress"
@@ -84,7 +106,7 @@ class CarrierDecoder(MainTreeDecoder):
                 offset=len(r.ids),
                 legal_controller_event=legal,
                 **d,
-                protocol_version=VERSION,
+                protocol_version=self.version,
                 action_version=ACTION,
             )
         )
@@ -125,8 +147,12 @@ class CarrierDecoder(MainTreeDecoder):
             cache_sequence_length=len(r.prompt) + len(r.ids) - 1,
             cache_file=None,
             cache_sha256=None,
-            storage_version="VLLM_CONTINUOUS_PARENT_LOGITS_V1",
-            protocol_version=VERSION,
+            storage_version=COMPACT_LOGITS if self.protocol.get("paper_capture") else "VLLM_CONTINUOUS_PARENT_LOGITS_V1",
+            cached_prefix_tokens=getattr(r, 'cached_tokens', None),
+            gpu_sampled_tokens=len(r.trace) - int(bool(r.parent)),
+            natural_close_step=r.ids.index(self.close) if self.close in r.ids else None,
+            unclosed_budget_truncation=reason=="MAX_NEW_TOKENS" and self.close not in r.ids,
+            protocol_version=self.version,
             action_version=ACTION,
             max_total_generated_tokens=self.budget,
             action="Suppress" if r.parent else "Allow",
@@ -136,6 +162,7 @@ class CarrierDecoder(MainTreeDecoder):
         )
         immutable_json(r.folder / "outcome.json", result)
         immutable_json(
-            r.folder / "receipt.json", {"sha256": file_sha(r.folder / "outcome.json")}
+            r.folder / "receipt.json", {"sha256": file_sha(r.folder / "outcome.json"),
+            "sidecars": {n:file_sha(r.folder/n) for n in ("completion.txt","tokens.jsonl")}}
         )
         self.finished[r.cid] = result

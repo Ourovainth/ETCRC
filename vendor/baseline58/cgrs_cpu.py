@@ -74,6 +74,10 @@ class OuterWrapper(ast.NodeTransformer):
 
     def visit_Assign(self, node):
         targets = [t.id for t in node.targets if isinstance(t, ast.Name)]
+        if 'available_gpus' in targets:
+            # The real engine is already owned by the caller. No device discovery
+            # or model construction is performed in the isolated author main.
+            node.value = ast.List(elts=[ast.Constant("resident")],ctx=ast.Load())
         if 'formatted_prompt' in targets:
             self.changes.append('sealed_initial_prompt')
             node.value = ast.parse('_matched_prompt(question_data)', mode='eval').body
@@ -89,7 +93,7 @@ class OuterWrapper(ast.NodeTransformer):
         return self.generic_visit(node)
 
     def visit_If(self, node):
-        if any(isinstance(n, ast.Name) and n.id == 'test_generated_text' for n in ast.walk(node.test)):
+        if any(isinstance(n, ast.Name) and n.id in ('test_outputs','test_generated_text') for n in ast.walk(node.test)):
             return ast.copy_location(ast.Pass(), node)
         return self.generic_visit(node)
 

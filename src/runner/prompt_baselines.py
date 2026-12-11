@@ -3,11 +3,11 @@ import re
 from .cli import encode
 
 
-def prefilled_ids(tok, prompt, thought):
+def prefilled_ids(tok, prompt, thought, *, audited_prefix=False):
     text = tok.decode(prompt, skip_special_tokens=False, clean_up_tokenization_spaces=False)
     if text.endswith('<think>\n'):
         opening = ''
-    elif text.endswith('<|im_start|>assistant\n'):
+    elif audited_prefix or text.endswith('<|im_start|>assistant\n'):
         opening = '<think>\n'
     else:
         raise ValueError('Unexpected assistant generation prefix')
@@ -25,17 +25,20 @@ def generate_prompt_baseline(session, tok, cfg, method, question, settings):
         return output
 
     if method == 'NoThinking':
-        prompt = prefilled_ids(tok, question['prompt'], settings['thought'])
+        prompt = prefilled_ids(tok, question['prompt'], settings['thought'], audited_prefix='stage_profile' in cfg)
     else:
         body = settings['estimator_instruction'] + '\n\nBelow is the question:\n\nQuestion: "' + question['question'] + '"\n'
+        is_qwen3 = cfg.get('model','Qwen/Qwen3').startswith('Qwen/Qwen3-')
         estimate_prompt = tok.apply_chat_template([dict(role='user', content=body)], tokenize=True,
-                                                  add_generation_prompt=True, enable_thinking=False)
+                                                  add_generation_prompt=True, **({'enable_thinking':False} if is_qwen3 else {}))
+        if not is_qwen3:
+            estimate_prompt = prefilled_ids(tok,list(estimate_prompt),'',audited_prefix=True)
         output = generate('estimate', estimate_prompt, settings['estimate_max_tokens'])
         estimate_cost = len(output)
         reply = tok.decode(output, skip_special_tokens=False)
-        match = re.search(r'\[\[(\d+)\]\]', reply)
+        match = re.search(r'\[\[([0-9]+)\]\]', reply)
         predicted = int(match[1]) if match else -1
-        details = dict(estimated_budget=predicted, estimate_reply=reply)
+        details = dict(estimated_budget=predicted, estimate_reply=reply,estimate_ids=output,estimate_last_id=output[-1])
         instruction = settings['budget_instruction'].format(budget=predicted)
         prompt = encode(tok, cfg, question['question'] + '\n\n' + instruction)
 

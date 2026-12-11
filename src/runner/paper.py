@@ -1,7 +1,7 @@
 import json,sqlite3,sys,os,time,traceback
 from pathlib import Path
 from types import SimpleNamespace
-from vllm import LLM, SamplingParams
+
 import torch
 from runner.hook import ROOT,CFG,SR,rpc_snapshot
 from methods import DeerHarness
@@ -20,6 +20,7 @@ class Session:
         self.streams={s:rpc_snapshot(Stream(2026110401,dataset,qid,method,s)) for s in ['gate','probe']} if method in ['DEER','CGRS'] else {}
         self.requests=[]
     def generate(self,ids,limit,stop=(),probe=0,gate=None):
+        from vllm import SamplingParams
         assert limit>0 and len(ids)+limit<=32768
         self.engine.collective_rpc('amc_begin',args=(self.method,self.qid,probe,gate,self.streams,self.families))
         try:
@@ -61,7 +62,7 @@ class PaperBackend:
     def __init__(self,session,dataset):
         from baseline58.cgrs_cpu import INDUCER
         self.probe_suffix=GPQA_SUFFIX if dataset=='gpqa' else INDUCER
-        self.s=session;self.tok=session.tok;self.journal=Journal();self.accounts={};self.stopped={}
+        self.settings=getattr(session,'cfg',CFG);self.dataset=dataset;self.s=session;self.tok=session.tok;self.journal=Journal();self.accounts={};self.stopped={}
     def register(self,qid,prompt,prompt_ids):
         assert self.tok.encode(prompt,add_special_tokens=False)==prompt_ids
         self.accounts[qid]=MainAccount(self.tok,prompt,self.journal,qid,16384)
@@ -69,7 +70,7 @@ class PaperBackend:
         return {'cost':dict(forward_attempts=sum(len(r['ids']) for r in self.s.requests))}
     def bind(self,probability,ids,qid):
         from baseline58.cgrs_cpu import IDS
-        assert set(ids)==set(IDS) and 0<=probability<=1
+        assert set(ids)==set(getattr(self.s,'cgrs_ids',IDS)) and 0<=probability<=1
         return float(probability)
     def one(self,qid,prompt,params,stream):
         from baseline58.cgrs_complete_v3 import INDUCER
@@ -89,7 +90,7 @@ class PaperBackend:
         out,tokens,info=self.s.generate(ids,limit,params.stop or [],params.logprobs if probe else 0,gates[0] if gates else None)
         full=decode(self.tok,tokens);hits=[(full.index(x),i,x) for i,x in enumerate(params.stop or []) if x and x in full]
         marker=None;visible=full;reason='REQUEST_MAX_TOKENS'
-        if tokens[-1] in CFG['source']['eos_ids']:
+        if tokens[-1] in self.settings['source']['eos_ids']:
             marker=decode(self.tok,tokens[-1:]);visible=full.removesuffix(marker);reason='EOS'
         elif hits:
             at,_,marker=min(hits);visible=full[:at];reason='INTERNAL_STOP_STRING'
@@ -99,7 +100,7 @@ class PaperBackend:
             if reason=='EOS':self.stopped[qid]='EOS'
         rid=len(self.s.requests)
         for k in range(len(tokens)):self.journal.events.append(dict(kind='generated',stream=stream,request_id=rid,generated_index=k))
-        rows=[{i:SimpleNamespace(logprob=v) for i,v in row} for row in info['rows']]
+        rows=[{i:SimpleNamespace(logprob=v,decoded_token=self.tok.decode([i],skip_special_tokens=False,clean_up_tokenization_spaces=False)) for i,v in row} for row in info['rows']]
         return SimpleNamespace(outputs=[SimpleNamespace(text=visible,token_ids=tokens,logprobs=rows if probe else None,finish_reason=reason,stop_reason=marker)])
 
 def evaluate(engine,tok,m,q,folder):
@@ -141,3 +142,41 @@ def evaluate(engine,tok,m,q,folder):
     finally:
         save(folder/'requests.json',s.requests)
 
+
+
+def paper_author(session, model_key, method, question, workdir):
+    """Execute a pinned author's main with the shared vLLM session injected."""
+    import hashlib
+    qid, prompt = question['question_id'], question['prompt']
+    dataset = 'gpqa' if question['dataset'].lower().startswith('gpqa') else 'math'
+    backend = PaperBackend(session,dataset)
+    backend.deer_policy = 'avg2'
+    is_qwen3 = model_key.startswith('qwen3-')
+    if method == 'CGRS':
+        source = VENDOR / 'upstream_patched/cgrs/crgs.py'
+        harness = AuthorHFHarness
+        # The original program adds an instruction to its Qwen / QwQ prompt.
+        # Register the exact retokenized input once; the AST wrapper skips its second insertion.
+        if 'Llama' not in session.cfg['model']:
+            suffix = r" Let's think step by step and output the final answer within \boxed{}."
+            prompt = session.tok.encode(decode(session.tok,prompt)+suffix,add_special_tokens=False)
+    else:
+        source = VENDOR / 'upstream/DEER' / ('vllm-deer-qwen3.py' if is_qwen3 else 'vllm-deer.py')
+        harness = DeerHarness
+    run = harness(session.tok,[{'id':qid,'prompt_ids':prompt}],backend).run(source.read_text(),workdir)
+    acc=backend.accounts[qid]
+    events=backend.journal.events
+    confidence_failure=any(e['kind']=='certainty_failure' for e in events)
+    failure=run.get('failure')
+    if failure and failure['message'] not in ('EOS','MAX_NEW_TOKENS') and not confidence_failure:
+        raise RuntimeError(failure)
+    term='METHOD_CONFIDENCE_FAILURE' if confidence_failure else classify_path(backend,run,qid,dict(G_main=acc.generated))
+    if term not in ('EOS','MAX_NEW_TOKENS','METHOD_CONFIDENCE_FAILURE','METHOD_TOO_LONG','METHOD_ANSWER_LENGTH_LIMIT','METHOD_CONTEXT_LIMIT'):
+        raise RuntimeError(f'Unclassified author termination {term}: {failure}, {run["native_terminal_states"]}')
+    trace=[{k:v for k,v in e.items() if k!='history_text'} for e in events if e['kind'] in
+           ('author_thinking_quota','certainty','deer_confidence','certainty_failure')]
+    return dict(text=acc.text[len(acc.initial):],termination=term,G_main=acc.generated,G_estimate=0,
+                G_probe=sum(len(r['ids']) for r in session.requests if r['probe']),
+                method_input_ids=prompt,author_events=trace,author_terminal=run['native_terminal_states'],
+                author_log=run['stdout'],source=str(source.relative_to(ROOT)),source_sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
+                I_main=acc.injected,probe_suffix=backend.probe_suffix)

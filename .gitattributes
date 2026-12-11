@@ -1,0 +1,4 @@
+# Frozen inventories and verbatim author sources are hashed by their exact bytes.
+configs/paper/*.csv -text -whitespace
+configs/paper/**/*.csv -text -whitespace
+vendor/upstream/** -text -whitespace

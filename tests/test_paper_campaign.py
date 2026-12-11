@@ -1,0 +1,77 @@
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+from runner.paper_campaign import blocks,ident,test_folder as cell_folder,panels,SIZES
+from runner.paper_cells import run_shard,check_seal,validated_grades
+from runner.paper_store import (contract,csv_rows,read,digest,release,resolve_config,json_rows,
+                               select_candidate,put,put_rows,ROOT)
+from runner.profiles import PAPER_MODELS,paper_config
+
+class Paper(unittest.TestCase):
+    def test_contract_coverage(self):
+        spec=contract();rows=csv_rows('RUN_MATRIX.csv')
+        self.assertEqual(len(rows),84);self.assertEqual(sum(int(r['expected_test_answers']) for r in rows),268128)
+        self.assertEqual(len({r['config_id'] for r in rows}),84)
+        self.assertEqual(sum(r['train_or_direct']=='train_select_freeze' for r in rows),21)
+        for key,model in PAPER_MODELS.items():
+            rt=dict(revision=model['revision'])
+            online=paper_config(rt,key);natural=paper_config(rt,key,'collect_natural_b16384')
+            self.assertIsNone(natural['think_ratio']);self.assertFalse(natural['force_think_close'])
+            self.assertEqual(online['think_ratio'],.6);self.assertEqual(len(online['sr18']),18)
+        self.assertEqual(len(PAPER_MODELS),9)
+        row=resolve_config('qwen3-8b','tree')
+        self.assertTrue(row['train_archive'].endswith('/k4'))
+        self.assertEqual(cell_folder(Path('/campaign'),row,'AMC23',3),
+            Path('/campaign/E1_main/qwen3-8b/Qwen3-8B__ETCRC__full_hidden__k3/test/AMC23/r03'))
+        with self.assertRaises(ValueError):resolve_config('qwen3-4b','tree',depth=2)
+        self.assertEqual(spec['profiles']['eval_ratio06_b16384']['common_event_close_step_zero_based'],9830)
+    def test_data_if_installed(self):
+        if not (ROOT/'data/evaluation.jsonl').exists():self.skipTest('Install panels with setup_paper.sh')
+        t,v,e=panels(ROOT/'data',contract());self.assertEqual((len(t),len(v),len(e)),(500,100,798))
+        self.assertEqual([len(g) for _,g in blocks(e[:30])],[25,5])
+    def test_individual_call_prompts_replay(self):
+        from runner.paper_cells import pack_calls,restore_calls
+        base=list(range(4000))
+        a={'prompt_ids':base,'calls':[{'prompt_ids':base,'ids':[4,5]},
+             {'prompt_ids':base+[4,5,100], 'ids':[0,6]}, {'prompt_ids':base+[4,5,101],'ids':[6]}]}
+        packed=list(pack_calls(a))
+        self.assertLess(sum(len(c['prompt_replay']['suffix']) for c in packed),10)
+        self.assertEqual([c['prompt_ids'] for c in restore_calls(a,packed)],[c['prompt_ids'] for c in a['calls']])
+        packed[1]['prompt_replay']['suffix'].append(15)
+        with self.assertRaises(ValueError):list(restore_calls(a,packed))
+    def test_release(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a=release(tmp);self.assertEqual(a,release(tmp))
+            lock=read(Path(tmp)/'release/lock.json');self.assertIn('paper.py',lock['inputs'])
+            self.assertTrue(any(k.endswith('/eval.lock') for k in lock['inputs']))
+    def test_no_accuracy_gate_tie_break(self):
+        cs=[dict(epoch=e) for e in (600,160,40)]
+        scores={c['epoch']:[dict(question_id='q',repeat=r,correct=0,total_tokens=500+(c['epoch']==600))
+                             for r in range(1,5)] for c in cs}
+        self.assertEqual(select_candidate(cs,scores,['q'])['selected_epoch'],40)
+        scores[600].pop()
+        with self.assertRaises(ValueError):select_candidate(cs,scores,['q'])
+    def test_resume_and_raw_link(self):
+        row=resolve_config('qwen3-8b','deer');qs=[{'question_id':'q/1'},{'question_id':'q/2'}]
+        key=ident('lock','camp',row,'E1','MATH500',1,qs);calls=[]
+        def gen(qs):
+            for q in qs:
+                calls.append(q['question_id'])
+                yield dict(q,G_main=2,G_estimate=0,G_probe=1,termination='EOS',visible='4',events=[],calls=[
+                    dict(role='main',ids=[0,3]),dict(role='probe',ids=[4])])
+        def grade(q,a):return dict(q,correct=int(q==qs[0]))
+        with tempfile.TemporaryDirectory() as tmp:
+            cell=Path(tmp);shard=cell/'shards/s0000'
+            def interrupt(qs):yield from gen(qs[:1]);raise RuntimeError('disconnect')
+            with self.assertRaises(RuntimeError):run_shard(shard,key,0,qs,interrupt,grade)
+            with self.assertRaisesRegex(RuntimeError,'Pending grade'):
+                run_shard(shard,key,0,qs,gen,lambda q,a:dict(q,correct=None))
+            self.assertFalse((shard/'COMPLETE.json').exists())
+            run_shard(shard,key,0,qs,gen,grade)
+            run_shard(shard,key,0,qs,gen,grade)
+            self.assertEqual(calls,['q/1','q/2'])
+            rows=validated_grades(cell,qs,key);self.assertEqual([r['total_tokens'] for r in rows],[3,3])
+            with self.assertRaises(ValueError):run_shard(shard,dict(key,repeat=2),0,qs,gen,grade)
+            put_rows(shard/'answers.jsonl',[])
+            with self.assertRaisesRegex(ValueError,'checksum'):check_seal(shard)

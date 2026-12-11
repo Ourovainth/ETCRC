@@ -1,0 +1,15 @@
+{
+  "status": "PASS",
+  "fixture_only": true,
+  "physical_carriers": 5,
+  "scored_hidden_width": 128,
+  "root_count": 3,
+  "leaf_count": 10,
+  "epochs": [
+    40,
+    160,
+    600
+  ],
+  "cpu_score": 0.8160054087638855,
+  "gpu_score": 0.816005289554596
+}

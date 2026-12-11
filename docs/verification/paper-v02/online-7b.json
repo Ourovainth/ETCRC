@@ -1,0 +1,106 @@
+{
+  "bounded_new_tokens": 16384,
+  "controller": "synthetic constant positive logit, full-width GPU Hidden; no learned performance claim",
+  "elapsed_seconds_including_init": 91.24841662601102,
+  "evidence": "GPU synthetic smoke; NOT an official dataset or benchmark",
+  "model": "deepseek-r1-distill-qwen-7b",
+  "part": "online",
+  "questions": 2,
+  "revision": "916b56a44061fd5cd7d6a8fb632557ed4f724f60",
+  "rows": [
+    {
+      "calls": 1,
+      "events": 0,
+      "grade": 1,
+      "max_inflight": 2,
+      "method": "Vanilla",
+      "qid": "synthetic-2",
+      "termination": "EOS",
+      "total": 174
+    },
+    {
+      "calls": 1,
+      "events": 0,
+      "grade": 1,
+      "max_inflight": 2,
+      "method": "Vanilla",
+      "qid": "synthetic-1",
+      "termination": "EOS",
+      "total": 182
+    },
+    {
+      "calls": 1,
+      "events": 0,
+      "grade": 1,
+      "max_inflight": 2,
+      "method": "ETCRC",
+      "qid": "synthetic-1",
+      "termination": "EOS",
+      "total": 175
+    },
+    {
+      "calls": 1,
+      "events": 0,
+      "grade": 1,
+      "max_inflight": 2,
+      "method": "ETCRC",
+      "qid": "synthetic-2",
+      "termination": "EOS",
+      "total": 179
+    },
+    {
+      "calls": 1,
+      "events": 0,
+      "grade": 1,
+      "max_inflight": 2,
+      "method": "RandomSuppress-0.5",
+      "qid": "synthetic-2",
+      "termination": "EOS",
+      "total": 179
+    },
+    {
+      "calls": 1,
+      "events": 0,
+      "grade": 1,
+      "max_inflight": 2,
+      "method": "RandomSuppress-0.5",
+      "qid": "synthetic-1",
+      "termination": "EOS",
+      "total": 182
+    },
+    {
+      "calls": 8,
+      "events": 60,
+      "grade": 1,
+      "max_inflight": 2,
+      "method": "CGRS",
+      "qid": "synthetic-2",
+      "termination": "EOS",
+      "total": 182
+    },
+    {
+      "calls": 8,
+      "events": 76,
+      "grade": 1,
+      "max_inflight": 2,
+      "method": "CGRS",
+      "qid": "synthetic-1",
+      "termination": "EOS",
+      "total": 191
+    }
+  ],
+  "serial_comparison": [
+    {
+      "batched": 182,
+      "first_divergence": 9,
+      "qid": "synthetic-1",
+      "serial": 115
+    },
+    {
+      "batched": 174,
+      "first_divergence": 86,
+      "qid": "synthetic-2",
+      "serial": 179
+    }
+  ]
+}

@@ -1,0 +1,131 @@
+{
+  "bounded_new_tokens": 16384,
+  "elapsed_seconds_including_init": 167.4740359459538,
+  "evidence": "GPU synthetic smoke; NOT an official dataset or benchmark",
+  "model": "qwen3-14b",
+  "part": "online",
+  "questions": 2,
+  "revision": "40c069824f4251a91eefaf281ebe4c544efd3e18",
+  "rows": [
+    {
+      "calls": 1,
+      "events": 6,
+      "grade": 1,
+      "max_inflight": 2,
+      "method": "Vanilla",
+      "qid": "synthetic-2",
+      "termination": "EOS",
+      "total": 455
+    },
+    {
+      "calls": 1,
+      "events": 8,
+      "grade": 1,
+      "max_inflight": 2,
+      "method": "Vanilla",
+      "qid": "synthetic-1",
+      "termination": "EOS",
+      "total": 630
+    },
+    {
+      "calls": 1,
+      "events": 14,
+      "grade": 1,
+      "max_inflight": 2,
+      "method": "AlwaysSuppress",
+      "qid": "synthetic-1",
+      "termination": "EOS",
+      "total": 808
+    },
+    {
+      "calls": 1,
+      "events": 24,
+      "grade": 1,
+      "max_inflight": 2,
+      "method": "AlwaysSuppress",
+      "qid": "synthetic-2",
+      "termination": "EOS",
+      "total": 1001
+    },
+    {
+      "calls": 1,
+      "events": 0,
+      "grade": 1,
+      "max_inflight": 2,
+      "method": "NoThinking",
+      "qid": "synthetic-1",
+      "termination": "EOS",
+      "total": 38
+    },
+    {
+      "calls": 1,
+      "events": 0,
+      "grade": 1,
+      "max_inflight": 2,
+      "method": "NoThinking",
+      "qid": "synthetic-2",
+      "termination": "EOS",
+      "total": 38
+    },
+    {
+      "calls": 2,
+      "events": 0,
+      "grade": 1,
+      "max_inflight": 2,
+      "method": "TALE-EP",
+      "qid": "synthetic-2",
+      "termination": "EOS",
+      "total": 203
+    },
+    {
+      "calls": 2,
+      "events": 0,
+      "grade": 1,
+      "max_inflight": 2,
+      "method": "TALE-EP",
+      "qid": "synthetic-1",
+      "termination": "EOS",
+      "total": 245
+    },
+    {
+      "calls": 3,
+      "events": 4,
+      "grade": 1,
+      "max_inflight": 2,
+      "method": "DEER",
+      "qid": "synthetic-1",
+      "termination": "EOS",
+      "total": 188
+    },
+    {
+      "calls": 3,
+      "events": 4,
+      "grade": 1,
+      "max_inflight": 2,
+      "method": "DEER",
+      "qid": "synthetic-2",
+      "termination": "EOS",
+      "total": 199
+    },
+    {
+      "calls": 16,
+      "events": 140,
+      "grade": 1,
+      "max_inflight": 2,
+      "method": "CGRS",
+      "qid": "synthetic-2",
+      "termination": "EOS",
+      "total": 731
+    },
+    {
+      "calls": 18,
+      "events": 207,
+      "grade": 1,
+      "max_inflight": 2,
+      "method": "CGRS",
+      "qid": "synthetic-1",
+      "termination": "EOS",
+      "total": 764
+    }
+  ]
+}

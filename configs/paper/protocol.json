@@ -1,0 +1,212 @@
+{
+  "schema_version": "0.2",
+  "status": "pre_experiment_spec",
+  "campaign_path": "results/paper-v0.2/{campaign_id}",
+  "base_git_commit": "643f477e78b146b9379f5a1ea7ce282e0664517a",
+  "dataset_aliases": {
+    "math": "MATH500",
+    "amc": "AMC23",
+    "aime": "AIME24",
+    "aime25": "AIME25",
+    "gpqa": "GPQA_D"
+  },
+  "experiment_dirs": {
+    "E1": "E1_main",
+    "E2": "E2_actions",
+    "E3": "E3_features",
+    "E4": "E4_depth",
+    "E5": "E5_score",
+    "E6": "E6_runtime"
+  },
+  "profiles": {
+    "collect_natural_b16384": {
+      "engine": "vllm",
+      "dtype": "bfloat16",
+      "main_temperature": 0,
+      "top_p": 1,
+      "max_model_len": 32768,
+      "max_main_new_tokens": 16384,
+      "think_ratio": null,
+      "force_think_close": false,
+      "answer_reserve_tokens": 0,
+      "stages": [
+        "training_trunk",
+        "training_children",
+        "training_tail",
+        "E4_training_views",
+        "E5_trunk",
+        "E5_A",
+        "E5_S"
+      ]
+    },
+    "eval_ratio06_b16384": {
+      "engine": "vllm",
+      "dtype": "bfloat16",
+      "main_temperature": 0,
+      "top_p": 1,
+      "max_model_len": 32768,
+      "max_main_new_tokens": 16384,
+      "think_ratio": 0.6,
+      "common_event_close_step_zero_based": 9830,
+      "method_specific_transitions": true,
+      "stages": [
+        "validation",
+        "E1",
+        "E2",
+        "E3",
+        "E4_online",
+        "E6"
+      ]
+    }
+  },
+  "training": {
+    "seed": 2026110401,
+    "root_seed": 2026111306,
+    "learning_rate": 0.003,
+    "weight_decay": 0.03,
+    "clip_norm": 5,
+    "candidates": [
+      40,
+      160,
+      600
+    ],
+    "threshold_strict_gt": 0.5,
+    "utility_length_denominator": 20480,
+    "main_depth": 3,
+    "eligible_problems_only": true
+  },
+  "repeats": {
+    "ids": [
+      1,
+      2,
+      3,
+      4
+    ],
+    "engine_seeds": [
+      2026103005,
+      2026103006,
+      2026103007,
+      2026103008
+    ],
+    "stochastic_streams": [
+      "random_action",
+      "deer_probe",
+      "cgrs_probe",
+      "cgrs_gate"
+    ],
+    "stream_algorithm": "numpy.random.Philox / Generator.random(float64)",
+    "seed_derivation": "SHA256(compact UTF-8 JSON array) first 8 bytes big-endian unsigned",
+    "draw_index": "per stream, committed stochastic decisions or sampled tokens only",
+    "numpy_version": "pin in environment lock before run"
+  },
+  "panels": {
+    "collection_sha256": "0f49f8c818b3dc4cae1917cf31e8897020841c58bf0ddd66d47fd48a529f3463",
+    "evaluation_sha256": "8dd01d76c4fb9d9c553b4d310ed35bc3b5df22308d2de12f715fe6084de9d4b9",
+    "e5_candidate_pool": {
+      "file": "panels/e5_pool.csv",
+      "sha256": "863906c28fb08dfb212b22e3758aa3ba446e87f0d6a8b2bea74d944bd6447a41",
+      "size": 500,
+      "selection_seed": 2026121105,
+      "checkpoint_seed": 2026121115,
+      "target_per_model": 100,
+      "score_bins": [
+        0,
+        0.25,
+        0.5,
+        0.75,
+        1
+      ],
+      "source_sha256": {
+        "algebra.train.parquet": "73347f5b55869f21ff094361025dbd12d291e971aa4d72142eacee10438e449f",
+        "counting_and_probability.train.parquet": "d37ae017930df41678edee50dcde18c17fb06afaff9eb505c1b95f1002bfcb31",
+        "geometry.train.parquet": "9dbf5e5b55499e696e0ba72da9d85d4f0be3acbf7eaa6cb014b0fc78bb63784f",
+        "intermediate_algebra.train.parquet": "0c87f3798ebdfb915b1f9b6fc13c1a8d064c3cb91631ccbe85b83ed5d71150f6",
+        "number_theory.train.parquet": "81c08649149b39811f2d1d7ddf5dfccf6c4c8044a2e169cfb24db09160c941f4",
+        "prealgebra.train.parquet": "765b526fb5c0b8385cb7be2c16bf4f6f28cf71f2bc15c826abfbb5fa7f8616cc",
+        "precalculus.train.parquet": "28bb1ff95525c8d32521509bef91de76339659f5467a381e6e8deea204538f0e"
+      },
+      "source_revision": "21a5633873b6a120296cce3e2df9d5550074f4a3"
+    },
+    "e6_timing": {
+      "file": "panels/e6_timing.csv",
+      "sha256": "4375cb4069e39db92ea0b66a113993163f61716b0d806b59805b979b560caf99",
+      "questions": 50,
+      "panel_seed": 2026121106,
+      "concurrency": [
+        1,
+        8
+      ],
+      "repeats": 4
+    }
+  },
+  "execution": {
+    "starting_concurrency": {
+      "collection": 8,
+      "event_policies": 8,
+      "DEER": 4,
+      "CGRS": 4
+    },
+    "warm_model": true,
+    "permanent_kv": false,
+    "formal_transformers_fallback": false,
+    "shard_size": 25,
+    "batch_numeric_variation_permitted": true
+  },
+  "expected": {
+    "official_configs": 84,
+    "official_cells": 1680,
+    "official_answers": 268128,
+    "controllers": 21,
+    "validation_answers": 25200,
+    "e5_target_pairs": 800,
+    "e6_timed_blocks": 96
+  },
+  "artifacts": {
+    "RUN_MATRIX.csv": "477a8a89745046234ae19251a875af7c7065d9b122c21a803534f6839efdb379",
+    "AUXILIARY_MATRIX.csv": "a4c4ae85063713383df98a2b565c851fbf677de7fdbc08d2dd9a994fb882bec6",
+    "references/sr18_trigger_map_2026-12-11.csv": "aefee65fdab127556d83ef1427c4324b0d1cd005b1d4595bb0a6cd712ee2635f",
+    "references/tokenizer_audit_2026-12-11.json": "52e22c0342d97271a7998fdd02e51d40b96236eb85f91b5d092c4dc30a0b5612"
+  },
+  "baselines": {
+    "Vanilla": {
+      "online_profile": "eval_ratio06_b16384",
+      "probes": 0
+    },
+    "NoThinking": {
+      "implementation": "Ma_sec_3.1_completed_thinking_prefill",
+      "answer_calls_per_question": 1
+    },
+    "TALE_EP": {
+      "commit": "2ffdf22531a292f75a653ecc4c381ef97c56df99",
+      "estimate_max_new_tokens": 256,
+      "estimator_temperature": 0,
+      "parse_missing": -1,
+      "continue_solving_on_missing_or_zero": true,
+      "answer_stage_ratio": 0.6
+    },
+    "DEER": {
+      "commit": "c9dd19fbffa27f841cfe47502d015b63811b4d1b",
+      "paper_variant": "GM",
+      "policy": "avg2",
+      "threshold": 0.95,
+      "probe_limit": 20,
+      "probe_temperature": 1,
+      "probe_top_p": 1,
+      "probe_logprobs": 1,
+      "entrypoints": {
+        "Qwen3": "vllm-deer-qwen3.py",
+        "all_other_planned_models": "vllm-deer.py"
+      }
+    },
+    "CGRS": {
+      "commit": "27077bbca5a4b08fd3f6503d9e87b5fba7facddd",
+      "delta": 0.9,
+      "probe_limit": 20,
+      "probe_temperature": 1,
+      "probe_top_p": 1,
+      "probe_logprobs": 5,
+      "mask_count": 14,
+      "profile_mask_source": "references/tokenizer_audit_2026-12-11.json#cgrs_public_id_decodes"
+    }
+  }
+}

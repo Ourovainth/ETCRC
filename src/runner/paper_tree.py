@@ -1,0 +1,568 @@
+"""Paper v0.2 natural-thinking archive, exact finite-depth views and fitting."""
+import hashlib
+import fcntl
+from collections import deque
+import importlib.metadata
+import socket
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+from contextlib import ExitStack, contextmanager
+from types import SimpleNamespace
+
+import numpy as np
+import torch
+
+from runner.cli import locked
+from runner.carriers import CarrierDecoder, Missing
+from runner.policy import (CHEAP_KEYS, FAMILIES, cheap_from_observation, path_probabilities)
+from treecore.greedy_stage1 import family as token_family, COMPACT_LOGITS, compact_action
+from treecore.main_tree import QuestionTree, immutable_json
+from treecore.math500_policy import grade_math500, GRADER_VERSION
+from treecore.value_dataset import atomic_json, encoded, file_sha
+
+PROFILE = 'collect_natural_b16384'
+ALIASES = {'cheap':'Cheap','pca32_hidden':'PCA32','pca32_hidden_plus_cheap':'PCA32+Cheap',
+           'full_hidden':'FullHidden'}
+BUDGET = 16384
+ROOT_SEED = 2026111306
+TRAIN_SEED = 2026110401
+
+
+def sha(obj):
+    return hashlib.sha256(encoded(obj).encode()).hexdigest()
+
+
+def read(path):
+    return json.loads(Path(path).read_bytes())
+
+
+class NaturalEngine:
+    """Resident vLLM V1 collector. Request IDs identify physical executions only."""
+    def __init__(self, runtime, profile, archive_dir, *, batch_size=8, seed=2026103005):
+        from transformers import AutoTokenizer
+        from vllm import LLM
+        if profile.get('think_ratio') is not None or profile.get('force_think_close',False):
+            raise ValueError('Natural collection cannot force a thinking close')
+        self.root = Path(archive_dir).resolve()
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.profile = profile
+        self.eos = set(profile['eos_ids'])
+        self.tokenizer = AutoTokenizer.from_pretrained(runtime['model_path'],local_files_only=True)
+        self.engine = LLM(model=str(runtime['model_path']),dtype='bfloat16',tensor_parallel_size=1,
+                          max_model_len=32768,seed=seed,max_num_seqs=batch_size,
+                          max_num_batched_tokens=2048,enable_prefix_caching=True,enable_chunked_prefill=True,
+                          enforce_eager=True,generation_config='vllm',
+                          gpu_memory_utilization=runtime.get('gpu_memory_utilization',.9),
+                          kv_cache_memory_bytes=runtime.get('kv_cache_memory_bytes'),
+                          worker_extension_cls='runner.carrier_hook.CarrierControls')
+        self.engine.collective_rpc('install_carriers',args=(str(self.root),dict(
+            formal_main_budget=BUDGET,think_ratio=None,source=dict(profile,paper_capture=True))))
+        self.active={}
+        self.ready=[]
+
+    def close(self):
+        engine=getattr(self,'engine',None)
+        if engine is not None:
+            try:
+                core=engine.llm_engine.engine_core
+                if hasattr(core,'shutdown'): core.shutdown()
+            finally:
+                self.engine=None
+
+    def add(self, r):
+        from vllm import SamplingParams
+        from vllm.sampling_params import RequestOutputKind
+        prompt=list(r['prompt_token_ids'])
+        prefix=list(r.get('prefix_ids',[]))
+        folder=Path(r['folder']).resolve()
+        folder.relative_to(self.root)
+        if not prompt or len(prompt)+BUDGET>32768 or len(prefix)>BUDGET:
+            raise ValueError('Invalid collection context or budget')
+        key=r['id']
+        if key in self.active:
+            raise ValueError('Duplicate active request')
+        n=min(BUDGET-len(prefix),r.get('max_new_tokens',BUDGET))
+        if n<0 or any(t in self.eos for t in prefix[:-1]):
+            raise ValueError('Invalid continuation')
+        if n==0 or (prefix and prefix[-1] in self.eos):
+            self.ready.append(dict(id=key,token_ids=[],trace=[],events=[],num_cached_tokens=0,
+                                   prefill_tokens=0,gpu_sampled_tokens=0))
+            return
+        spec=dict(call_key=key,offset=len(prefix),history=r.get('history',[]),prompt_length=len(prompt),
+                  closed=self.profile['close_think_id'] in prefix,folder=str(folder),
+                  capture=r.get('capture',True))
+        params=SamplingParams(temperature=0,top_p=1,max_tokens=n,stop_token_ids=sorted(self.eos),
+                              detokenize=False,output_kind=RequestOutputKind.FINAL_ONLY,extra_args={'carrier':spec})
+        full=prompt+prefix
+        self.engine.llm_engine.add_request(key,dict(prompt_token_ids=full),params)
+        self.active[key]=full
+
+    def step(self):
+        out,self.ready=self.ready,[]
+        if self.active:
+            for ans in self.engine.llm_engine.step():
+                if not ans.finished:
+                    continue
+                key=ans.request_id
+                full=self.active.pop(key)
+                trace,events=self.engine.collective_rpc('pop_carrier',args=(key,))[0]
+                ids=list(ans.outputs[0].token_ids)
+                if full!=list(ans.prompt_token_ids) or ids!=[t[2] for t in trace] or any(t[4] for t in trace):
+                    raise ValueError('Natural generation trace mismatch')
+                out.append(dict(id=key,token_ids=ids,events=events,trace=trace,
+                                num_cached_tokens=ans.num_cached_tokens,prefill_tokens=len(full),
+                                gpu_sampled_tokens=len(trace)))
+        return out
+
+    def run_batch(self, requests):
+        requests=list(requests)
+        if len({r['id'] for r in requests})!=len(requests) or self.active or self.ready:
+            raise ValueError('run_batch requires distinct IDs and an idle engine')
+        for r in requests:
+            self.add(r)
+        results={}
+        while self.active or self.ready:
+            results.update((r['id'],r) for r in self.step())
+        return [results[r['id']] for r in requests]
+
+
+@contextmanager
+def tree_grader():
+    science=os.environ.get('ETCRC_SCIENCE_PY')
+    if not science:
+        yield grade_math500
+        return
+    cmd=[science,'-u',str(Path(__file__).resolve().parents[2]/'scripts/carrier_science.py'),'--paper-grader']
+    with subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,encoding='utf8') as proc:
+        def grade(*args):
+            proc.stdin.write(json.dumps(args)+'\n')
+            proc.stdin.flush()
+            return json.loads(proc.stdout.readline())
+        try:
+            yield grade
+        finally:
+            proc.stdin.close()
+
+
+def extract_view(data, depth):
+    """References to physical carriers retain the actual all-Allow tail at the cut."""
+    if not 1<=depth<=data['depth']:
+        raise ValueError('Depth outside physical archive')
+    edges={(e['source_node_id'],e['action']):e for e in data['edges']}
+    leaves=[p for p in data['paths'] if p['depth_limit']==depth]
+    rootmap={r['root_id']:r for r in data['roots']}
+    reached=set()
+    path_rows=[]
+    for p in leaves:
+        root=rootmap[p['root_id']]
+        node=root['node_id']
+        ids=[]
+        for a in p['actual_actions']:
+            ids.append(node)
+            reached.add(node)
+            node=edges[node,a]['destination_node_id']
+        if not ids or len(ids)>depth or (len(ids)<depth and node is not None):
+            raise ValueError('Invalid terminal path')
+        tail=data['carriers'][p['carrier_id']]
+        if p['R']!=tail['grade']['correct'] or p['L_remaining']!=len(tail['token_ids'])-root['step']:
+            raise ValueError('Incorrect all-Allow tail')
+        path_rows.append({**p,'nodes':ids})
+    for root in rootmap:
+        actions=[p['actual_actions'] for p in path_rows if p['root_id']==root]
+        if len(actions)!=len(set(actions)) or sum(2**(depth-len(s)) for s in actions)!=2**depth or any(
+                s[:j] in actions for s in actions for j in range(1,len(s))):
+            raise ValueError('Incomplete tree probability mass')
+    physical={c['carrier_id'] for c in data['carriers'].values() if c['parent_carrier_id'] is None}
+    physical.update(edges[nid,a]['carrier_id'] for nid in reached for a in 'AS')
+    return dict(depth=depth,roots=data['roots'],nodes=sorted(reached),paths=path_rows,
+                logical_remaining_tokens=sum(p['L_remaining'] for p in path_rows),
+                truncated_leaves=sum(p['termination_reason']=='MAX_NEW_TOKENS' for p in path_rows),
+                estimated_standalone_new_tokens=sum(data['carriers'][cid]['new_tokens'] for cid in physical))
+
+
+def verify_physical(root, data):
+    """Fail closed on a missing carrier or a changed sidecar during archive resumption."""
+    checked={}
+    def verified(rel,digest):
+        old=checked.get(rel)
+        if old is not None:
+            if old!=digest: raise ValueError('Conflicting blob references')
+            return
+        path=(root/rel).resolve()
+        path.relative_to(root)
+        if file_sha(path)!=digest: raise ValueError('Physical archive checksum mismatch: '+str(rel))
+        checked[rel]=digest
+    for c in data['carriers'].values():
+        directory=Path(c['directory'])
+        proof=read(root/directory/'receipt.json')
+        verified(directory/'outcome.json',proof['sha256'])
+        if read(root/directory/'outcome.json')!=c: raise ValueError('Carrier differs from its physical archive')
+        for filename in ('tokens.jsonl','completion.txt'):
+            verified(directory/filename,proof['sidecars'][filename])
+        for event in c['events']:
+            obs=event['observation']
+            compact=obs.get('logit_storage')==COMPACT_LOGITS
+            if compact: compact_action(obs,set(data['trigger_ids']))
+            for key in (('hidden',) if compact else ('hidden','raw_logits')):
+                blob=event['observation'][key]
+                verified(Path(blob['file']),blob['sha256'])
+
+
+def _coverage(data, view, elapsed):
+    carriers=list(data['carriers'].values())
+    trunk=next(c for c in carriers if c['parent_carrier_id'] is None)
+    return dict(physical_carriers=len(carriers),physical_new_tokens=sum(c['new_tokens'] for c in carriers),
+                gpu_sampled_tokens=sum(c['gpu_sampled_tokens'] for c in carriers),
+                prefill_tokens=sum(c['prefill_tokens'] for c in carriers),
+                reported_cached_tokens=sum(c['cached_prefix_tokens'] or 0 for c in carriers),
+                cache_count_available=all(c['cached_prefix_tokens'] is not None for c in carriers),
+                wall_seconds_current_attempt=elapsed,roots=len(view['roots']),leaves=len(view['paths']),
+                logical_remaining_tokens=sum(p['L_remaining'] for p in view['paths']),
+                carriers_naturally_closed=sum(c['natural_close_step'] is not None for c in carriers),
+                carriers_truncated_unclosed=sum(c['unclosed_budget_truncation'] for c in carriers),
+                leaves_truncated=sum(p['termination_reason']=='MAX_NEW_TOKENS' for p in view['paths']),
+                natural_close_step=trunk['natural_close_step'],unclosed_budget_truncation=trunk['unclosed_budget_truncation'],
+                vanilla_events_after_9830=sum(e['step']>9830 for e in trunk['events']),
+                roots_after_9830=sum(r['step']>9830 for r in view['roots']))
+
+
+def collect(runtime, collection_dir, rows, *, model_key, depth, profile, encode_prompt,
+            batch_size=8, indices=None):
+    """Pass the complete ordered training panel even when executing only a shard."""
+    out=Path(collection_dir).resolve()
+    out.mkdir(parents=True,exist_ok=True)
+    rows=list(rows)
+    if not rows or not 1<=depth<=4 or batch_size<1 or any(q['partition']!='train' for q in rows):
+        raise ValueError('Invalid training collection')
+    ids=[q['question_id'] for q in rows]
+    if len(set(ids))!=len(ids) or len({q['group_id'] for q in rows})!=len(ids):
+        raise ValueError('Duplicate training question/group')
+    manifest=dict(schema='etcrc-paper-v0.2-tree',profile_id=PROFILE,think_ratio=None,
+                  force_think_close=False,depth=depth,model_key=model_key,revision=runtime['revision'],
+                  profile=profile,budget=BUDGET,ids=ids,panel_sha256=sha(rows),root_seed=ROOT_SEED,
+                  generation='vllm_v1_bf16_greedy_tp1',logit_storage=COMPACT_LOGITS,grader=GRADER_VERSION)
+    version=sha(manifest)
+    with locked(out/'manifest.lock'):
+        immutable_json(out/'manifest.json',manifest)
+    order=list(range(len(rows))) if indices is None else list(indices)
+    if len(set(order))!=len(order) or any(not 0<=i<len(rows) for i in order):
+        raise ValueError('Bad collection indices')
+    def sealed(i):
+        receipt=out/f'{i:04}'/'result.json'
+        if not receipt.exists(): return False
+        r=read(receipt)
+        if r['version']!=version or r['question_id']!=ids[i] or file_sha(receipt.parent/r['attempt']/'view.json')!=r['archive_sha256']:
+            raise ValueError('Different or corrupt sealed tree')
+        verify_physical(out,read(receipt.parent/r['attempt']/'view.json'))
+        for k,digest in r['views'].items():
+            if file_sha(out/'views'/k/f'{i:04}.json')!=digest:
+                raise ValueError('Changed shallow view')
+        return True
+    todo=deque(i for i in order if not sealed(i))
+    if not todo: return
+    started=time.monotonic()
+    engine=NaturalEngine(runtime,profile,out,batch_size=batch_size)
+    with ExitStack() as stack:
+        if hasattr(engine,'close'): stack.callback(engine.close)
+        meter=dict(engine_start_seconds=time.monotonic()-started,gpu_count=1,host=socket.gethostname(),pid=os.getpid(),seed=2026103005,
+                   batch_size=batch_size,requested_indices=order,completed_indices=[],engine_steps=0,
+                   max_active_requests=0,gpu_sampled_tokens=0,prefill_tokens=0,reported_cached_tokens=0,
+                   new_carriers=0,grade_seconds=0.,engine_step_seconds=0.,archive_seconds=0.)
+        for pkg in ('torch','numpy','vllm','transformers'):
+            try: meter[pkg]=importlib.metadata.version(pkg)
+            except importlib.metadata.PackageNotFoundError: pass
+        log=out/'workers'/f'{socket.gethostname()}-{os.getpid()}-{time.time_ns()}.json'
+        def snapshot():
+            meter['wall_seconds']=time.monotonic()-started
+            meter['one_gpu_hours']=meter['wall_seconds']/3600
+            if hasattr(engine,'engine'):
+                try: meter['device']=engine.engine.collective_rpc('carrier_device_info')[0]
+                except Exception as e: meter['device_query_error']=str(e)
+            atomic_json(log,meter)
+        def finish_meter(exc_type,exc,tb):
+            meter['status']='interrupted' if exc_type else 'complete'
+            if exc_type:
+                meter['error']={'type':exc_type.__name__,'message':str(exc)}
+            snapshot()
+            return False
+        stack.push(finish_meter)
+        meter['status']='running'
+        snapshot()
+        grade_impl=stack.enter_context(tree_grader())
+        def grader(*args):
+            start=time.monotonic()
+            try: return grade_impl(*args)
+            finally: meter['grade_seconds']+=time.monotonic()-start
+        dec=CarrierDecoder(out,None,engine.tokenizer,dict(profile,collection_identity=version,paper_capture=True),
+                           None,device='cpu',budget=BUDGET,grader=grader)
+        dec.finished={}
+        pending={}
+        def next_job():
+            for _ in range(len(todo)):
+                i=todo.popleft()
+                dest=out/f'{i:04}'
+                dest.mkdir(exist_ok=True)
+                guard=ExitStack()
+                fd=guard.enter_context((dest/'task.lock').open('a'))
+                try:
+                    fcntl.flock(fd,fcntl.LOCK_EX | (fcntl.LOCK_NB if pending else 0))
+                except BlockingIOError:
+                    guard.close()
+                    todo.append(i)
+                    continue
+                if sealed(i):
+                    guard.close()
+                    continue
+                stack.callback(guard.close)
+                q=rows[i]
+                sealed_attempts=sorted(dest.glob('attempt-*/COMPLETE.json'))
+                attempt=sealed_attempts[-1].parent if sealed_attempts else dest/f'attempt-{time.time_ns()}'
+                if sealed_attempts:
+                    if read(attempt/'COMPLETE.json')['view_sha256']!=file_sha(attempt/'view.json'):
+                        raise ValueError('Interrupted archive checksum mismatch')
+                    verify_physical(out,read(attempt/'view.json'))
+                return SimpleNamespace(i=i,q=dict(q,prompt_token_ids=list(encode_prompt(engine.tokenizer,q))),
+                                       guard=guard,dest=dest,start=time.monotonic(),
+                                       attempt=attempt)
+        def fill(job=None):
+            while True:
+                if job is None: job=next_job()
+                if job is None: return
+                tree=QuestionTree(out,job.q,job.attempt,dec,depth=depth,root_seed=ROOT_SEED)
+                try:
+                    if not (job.attempt/'COMPLETE.json').exists():
+                        tree.collect()
+                except Missing as missing:
+                    row=dec.start(missing.args[0])
+                    if dec.done(row):
+                        row.cached_tokens=0
+                        dec.finish(row)
+                        continue
+                    hist=[dict(step=e['step'],candidate_token_id=e['candidate_token_id']) for e in row.events]
+                    engine.add(dict(id=row.cid,prompt_token_ids=row.prompt,prefix_ids=row.ids,
+                                    folder=str(row.folder),history=hist))
+                    pending[row.cid]=(job,row)
+                    return
+                data=read(job.attempt/'view.json')
+                checksum=file_sha(job.attempt/'view.json')
+                views={}
+                for k in range(1,depth+1):
+                    v=extract_view(data,k)
+                    vp=out/'views'/f'k{k}'/f'{job.i:04}.json'
+                    immutable_json(vp,dict(**v,version=version,question_id=job.q['question_id'],
+                                            archive_sha256=checksum,archive=str((job.attempt/'view.json').relative_to(out))))
+                    views[f'k{k}']=file_sha(vp)
+                receipt=dict(worker_log=str(log.relative_to(out)),version=version,question_id=job.q['question_id'],attempt=job.attempt.name,
+                             archive_sha256=checksum,views=views,cost=_coverage(data,v,time.monotonic()-job.start))
+                atomic_json(job.dest/'result.json',receipt)
+                meter['completed_indices'].append(job.i)
+                snapshot()
+                for cid in tree.carriers:
+                    dec.finished.pop(cid,None)
+                job.guard.close()
+                job=None
+        for _ in range(batch_size): fill()
+        while pending or todo:
+            if not pending:
+                for _ in range(batch_size): fill()
+                if not pending: continue
+            start=time.monotonic()
+            meter['max_active_requests']=max(meter['max_active_requests'],len(pending))
+            answers=engine.step()
+            meter['engine_steps']+=1
+            meter['engine_step_seconds']+=time.monotonic()-start
+            for ans in answers:
+                job,row=pending.pop(ans['id'])
+                row.cached_tokens=ans['num_cached_tokens']
+                meter['new_carriers']+=1
+                meter['gpu_sampled_tokens']+=len(ans['trace'])
+                meter['prefill_tokens']+=len(row.prompt)+len(row.ids)
+                meter['reported_cached_tokens']+=row.cached_tokens or 0
+                for top,val,token,score,close,legal in ans['trace']:
+                    dec.commit(row,dict(candidate_token_id=top,committed_token_id=token,candidate_is_trigger=top in dec.sr,
+                                        candidate_raw_logit=val,committed_raw_logit=score,requested_action='Allow',
+                                        effective_action='Allow',fallback_reason=None),legal)
+                row.events.extend(dict(**event,trigger_family=token_family(engine.tokenizer,event['candidate_token_id']))
+                                  for event in ans['events'])
+                if not dec.done(row):
+                    raise ValueError('Premature natural carrier termination')
+                start=time.monotonic()
+                dec.finish(row)
+                meter['archive_seconds']+=time.monotonic()-start
+                fill(job)
+
+
+def _scale(a):
+    a=np.asarray(a,dtype=np.float64)
+    return np.where(a<1e-9,1.,a)
+
+
+def preprocess(hidden, cheap, family):
+    """All input rows must be unique decision nodes reachable in this view."""
+    family=ALIASES.get(family,family)
+    prep={}
+    parts=[]
+    if family not in ALIASES.values(): raise ValueError('Unknown input family')
+    if family!='Cheap':
+        h=np.array(hidden,dtype=np.float64,copy=True)
+        if h.ndim!=2 or not np.isfinite(h).all():
+            raise ValueError('Invalid hidden observations')
+        prep['mean']=h.mean(0)
+        h-=prep['mean']
+        if family.startswith('PCA32'):
+            if min(h.shape)<32: raise ValueError('PCA-32 requires at least 32 observations and hidden dimensions')
+            from scipy.linalg import eigh
+            _, vectors=eigh(h.T @ h, subset_by_index=[h.shape[1]-32,h.shape[1]-1],check_finite=False)
+            basis=vectors[:,::-1].T.copy()
+            pivot=basis[np.arange(32),np.argmax(abs(basis),axis=1)]
+            basis*=np.where(pivot<0,-1.,1.)[:,None]
+            prep['basis']=basis
+            projected=h @ basis.T
+            prep['pca_scale']=_scale(projected.std(0))
+            parts.append(projected/prep['pca_scale'])
+        else:
+            prep['scale']=_scale(h.std(0))
+            parts.append(h/prep['scale'])
+    if 'Cheap' in family:
+        c=np.asarray(cheap,dtype=np.float64)
+        if c.ndim!=2 or c.shape[1]!=19 or not np.isfinite(c).all():
+            raise ValueError('Invalid Cheap observations')
+        prep['cheap_mean']=c.mean(0)
+        prep['cheap_scale']=_scale(c.std(0))
+        parts.append((c-prep['cheap_mean'])/prep['cheap_scale'])
+    return np.concatenate(parts,axis=1).astype(np.float32),prep
+
+
+def fit(collection_dir, fit_dir, *, depth, family, model_key, revision, expected_questions=500, expected_ids=None):
+    """Fit once for 600 full-batch epochs and publish three checksum-bound candidates."""
+    root=Path(collection_dir).resolve()
+    out=Path(fit_dir)
+    out.mkdir(parents=True,exist_ok=True)
+    family=ALIASES.get(family,family)
+    if family not in ALIASES.values(): raise ValueError('Unknown feature family')
+    manifest=read(root/'manifest.json')
+    if (manifest.get('schema'),manifest.get('profile_id'),manifest.get('think_ratio'),manifest.get('force_think_close'),
+        manifest.get('model_key'),manifest.get('revision'),manifest.get('budget')) != (
+            'etcrc-paper-v0.2-tree',PROFILE,None,False,model_key,revision,BUDGET):
+        raise ValueError('Expected natural collection for the selected model')
+    ids=manifest['ids']
+    if len(ids)!=len(set(ids)) or len(ids)!=expected_questions or (expected_ids is not None and list(expected_ids)!=ids):
+        raise ValueError('Training panel membership changed')
+    version=sha(manifest)
+    hidden=[]; cheap=[]; paths=[]; actions=[]; masks=[]; gains=[]
+    view_checks=[]; eligible=[]; groups=set(); sample_ids=[]; root_count=0; panel_rows=[]; root_offsets=[0]
+    for i,qid in enumerate(ids):
+        proof=read(root/f'{i:04}'/'result.json')
+        vp=root/'views'/f'k{depth}'/f'{i:04}.json'
+        vsha=file_sha(vp)
+        if proof['version']!=version or proof['question_id']!=qid or proof['views'][f'k{depth}']!=vsha:
+            raise ValueError('View receipt mismatch')
+        v=read(vp)
+        ap=root/v['archive']
+        if ap.resolve()!=(root/f'{i:04}'/proof['attempt']/'view.json').resolve() or vsha in view_checks:
+            raise ValueError('Unexpected physical archive reference')
+        view_checks.append(vsha)
+        if (v['archive_sha256']!=proof['archive_sha256'] or proof['archive_sha256']!=file_sha(ap) or
+                v['version']!=version or v['question_id']!=qid):
+            raise ValueError('Archive checksum mismatch')
+        data=read(ap)
+        q,=data['questions']
+        panel_rows.append({k:x for k,x in q.items() if k!='prompt_token_ids'})
+        if q['partition']!='train' or q['question_id']!=qid or q['group_id'] in groups or data['version']!=version:
+            raise ValueError('Archive group, partition or model mismatch')
+        groups.add(q['group_id'])
+        exact=extract_view(data,depth)
+        if any(exact[k]!=v[k] for k in exact):
+            raise ValueError('View does not match physical tree')
+        if not v['roots']: continue
+        eligible.append(qid)
+        root_count+=len(v['roots'])
+        features={f['node_id']:f for f in data['features']}
+        index={}
+        for nid in v['nodes']:
+            f=features[nid]
+            if f['group_id']!=q['group_id'] or f['partition']!='train': raise ValueError('Feature leakage')
+            index[nid]=len(sample_ids)
+            sample_ids.append(nid)
+            if family!='Cheap':
+                blob=f['hidden']
+                path=root/blob['file']
+                if file_sha(path)!=blob['sha256']: raise ValueError('Hidden checksum mismatch')
+                h=np.fromfile(path,dtype='<f4')
+                if len(h)!=manifest['profile']['hidden_size']: raise ValueError('Hidden width mismatch')
+                hidden.append(h)
+            if 'Cheap' in family:
+                cheap.append(cheap_from_observation(f,data['states'][nid]['trigger_family']))
+        for r in v['roots']:
+            for leaf in v['paths']:
+                if leaf['root_id']!=r['root_id']: continue
+                seq=leaf['actual_actions']; n=len(seq); pad=depth-n
+                paths.append([index[node] for node in leaf['nodes']]+[0]*pad)
+                actions.append([a=='S' for a in seq]+[False]*pad)
+                masks.append([True]*n+[False]*pad)
+                gains.append((leaf['R']-leaf['L_remaining']/20480)/len(v['roots']))
+            root_offsets.append(len(paths))
+    if sha(panel_rows)!=manifest['panel_sha256']: raise ValueError('Archived training panel content changed')
+    if not eligible: raise ValueError('Training panel has no eligible roots')
+    identity=sha([version,view_checks,depth,family,TRAIN_SEED])
+    with locked(out/'fit.lock'):
+        if (out/'models.json').exists():
+            saved=read(out/'models.json')
+            if saved['inputs']!=identity or any(file_sha(out/m['file'])!=m['sha256'] for m in saved['models']) or (
+                    file_sha(out/'prep.npz')!=saved['prep_sha256'] or file_sha(out/'training.json')!=saved['training_sha256']):
+                raise ValueError('Different inputs or corrupt fit')
+            return saved
+        import contextlib
+        try:
+            from threadpoolctl import threadpool_limits
+            limit=threadpool_limits(limits=2)
+        except ImportError:
+            limit=contextlib.nullcontext()
+        with limit:
+            x,prep=preprocess(hidden,cheap,family)
+        reference=x[0].tolist()
+        np.savez(out/'prep.npz',**prep)
+        prep_sha=file_sha(out/'prep.npz')
+        x=torch.from_numpy(x)
+        plan=[torch.tensor(a) for a in (paths,actions,masks)]
+        returns=torch.tensor(gains,dtype=torch.float64)/len(eligible)
+        torch.set_num_threads(2)
+        torch.use_deterministic_algorithms(True)
+        torch.manual_seed(TRAIN_SEED)
+        net=torch.nn.Linear(x.shape[1],1)
+        opt=torch.optim.AdamW(net.parameters(),lr=.003,weight_decay=.03)
+        models=[]; losses=[]
+        for epoch in range(1,601):
+            opt.zero_grad()
+            mass=path_probabilities(net(x).flatten(),*plan)
+            if epoch in (1,40,160,600):
+                sums=np.add.reduceat(mass.detach().numpy().astype(np.float64),root_offsets[:-1])
+                if not np.allclose(sums,1,atol=1e-6): raise ValueError('Root probability mass changed')
+            loss=-(mass*returns).sum()
+            if not torch.isfinite(loss): raise ValueError('Nonfinite objective')
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(net.parameters(),5,error_if_nonfinite=True)
+            opt.step()
+            losses.append(float(loss.detach()))
+            if epoch in (40,160,600):
+                name=f'e{epoch}'
+                fp=out/(name+'.pt')
+                tmp=fp.with_suffix('.tmp')
+                torch.save(dict(weights=net.state_dict(),method='PaperLinearTree-v0.2',dimension=x.shape[1],
+                                model_key=model_key,model_revision=revision,depth=depth,family=family,
+                                prep_sha256=prep_sha,prep_file='prep.npz',inputs=identity),tmp)
+                tmp.replace(fp)
+                models.append(dict(epoch=epoch,seed=TRAIN_SEED,name=name,file=fp.name,sha256=file_sha(fp)))
+        atomic_json(out/'training.json',dict(view_sha256=view_checks,eligible_questions=eligible,depth=depth,
+                    roots=root_count,leaves=len(gains),reached_nodes=sample_ids,preupdate_loss=losses,
+                    reference_vector=reference,reference_node=sample_ids[0],cheap_fields=list(CHEAP_KEYS)+list(FAMILIES),
+                    empty_support='original candidate probability, gap zero, rank one',seed=TRAIN_SEED))
+        result=dict(inputs=identity,version=version,family=family,depth=depth,model_key=model_key,revision=revision,
+                    models=models,prep_file='prep.npz',prep_sha256=prep_sha,training_sha256=file_sha(out/'training.json'),
+                    eligible_questions=len(eligible),roots=root_count,leaves=len(paths))
+        atomic_json(out/'models.json',result)
+        return result

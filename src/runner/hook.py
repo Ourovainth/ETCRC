@@ -8,7 +8,7 @@ import os
 from baseline58.cgrs_cpu import IDS
 
 ROOT=Path(__file__).resolve().parents[2]
-CFG=json.loads(os.environ['ETCRC_PROTOCOL'])
+CFG=json.loads(os.environ.get('ETCRC_PROTOCOL') or (ROOT/'configs/protocol.json').read_text())
 SR=CFG['source']['trigger_ids']
 
 def rpc_snapshot(stream):

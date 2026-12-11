@@ -16,7 +16,7 @@ from .value_collection import PredictionTap, tensor_blob
 
 from .cache_state import export_dynamic_cache, restore_dynamic_cache
 
-from .greedy_stage1 import argmax_action, raw_features, precommit_features, family, ACTION
+from .greedy_stage1 import argmax_action, raw_features, precommit_features, family, ACTION, compact_logit_stats, compact_action, COMPACT_LOGITS
 
 from .math500_policy import grade_math500
 
@@ -62,6 +62,7 @@ class MainTreeDecoder:
         self.sr = set(protocol['trigger_ids']); self.eos = set(protocol['eos_ids']); self.close = protocol['close_think_id']
         self.bank = RAMCacheBank(bank_bytes); self.new_tokens = self.calls = self.replay_calls = 0
         self.generation_started = time.monotonic()
+        self.version = protocol.get("collection_identity", VERSION)
 
     def tick(self, replay=False, committed=False):
         self.calls += int(not committed); self.replay_calls += int(replay); self.new_tokens += int(committed)
@@ -99,19 +100,30 @@ class MainTreeDecoder:
 
     def capture(self, folder, raw, tap, step, prompt_length, history, decision):
         import torch
-        if not torch.equal(tap.norm_h, tap.head_h) or not torch.equal(tap.head_logits, raw):
+        def aligned(a,b):
+            return (a.device==b.device and a.dtype==b.dtype and a.shape==b.shape and
+                    a.stride()==b.stride() and a.data_ptr()==b.data_ptr()) or torch.equal(a,b)
+        if not aligned(tap.norm_h, tap.head_h) or not aligned(tap.head_logits, raw):
             raise ValueError('Main precommit Hidden/head/Logits alignment failed')
         folder.mkdir(parents=True, exist_ok=False)
         blobs = {}
-        for name, tensor in [('hidden', tap.norm_h), ('raw_logits', raw)]:
+        compact = bool(self.protocol.get('paper_capture'))
+        tensors = [('hidden', tap.norm_h)] if compact else [('hidden', tap.norm_h), ('raw_logits', raw)]
+        for name, tensor in tensors:
             b = tensor_blob(folder, name + '.f32.bin', tensor)
             b['file'] = str((folder / b['file']).relative_to(self.project)); blobs[name] = b
-        diag = raw_features(raw, self.sr, decision); diag['candidate_raw_logit'] = decision['candidate_raw_logit']
+        diag = (compact_logit_stats if compact else raw_features)(raw, self.sr, decision)
+        if not compact: diag['candidate_raw_logit'] = decision['candidate_raw_logit']
         features = precommit_features(step, self.budget, decision['candidate_token_id'],
             ([e['step'] for e in history], [e['candidate_token_id'] for e in history]), False, diag)
         result = {**blobs, 'features': features, 'logit_features': diag,
             'prediction_input_position': prompt_length + step - 1, 'predicted_token_position': prompt_length + step,
             'cache_file': None, 'cache_sha256': None, 'KV_storage': 'RAM_ONLY_NEVER_SERIALIZED'}
+        if compact:
+            result['logit_storage'] = COMPACT_LOGITS
+        if self.version != VERSION or compact:
+            result.update(hidden_source='normalized_precommit_lm_head_input',
+                          native_hidden_dtype=str(tap.head_h.dtype),native_logits_dtype=str(raw.dtype))
         immutable_json(folder / 'observation.json', result)
         return result
 
@@ -134,14 +146,21 @@ class MainTreeDecoder:
             if parent is None: cache, raw = self.forward(prompt, len(prompt))
             else: cache, raw = self.recover(question, parent, step, tap)
             if expected_capture:
-                for name, tensor in [('hidden', tap.norm_h), ('raw_logits', raw)]:
+                objects=[('hidden',tap.norm_h)]
+                if expected_capture.get('logit_storage')==COMPACT_LOGITS:
+                    previous=expected_capture['logit_features']
+                    if compact_logit_stats(raw,self.sr,previous)!=previous:
+                        raise ValueError('Replayed compact action evidence differs')
+                else:
+                    objects.append(('raw_logits',raw))
+                for name,tensor in objects:
                     b = expected_capture[name]
                     if file_sha(self.project / b['file']) != b['sha256'] or not np.array_equal(
                             np.fromfile(self.project / b['file'], dtype='<f4'), tensor.float().cpu().numpy()):
                         raise ValueError('Restored main Hidden/Logits changed before the fork: ' + name)
             for t in range(step, self.budget):
                 d = argmax_action(raw, self.sr, action if t == step else 'Allow')
-                force_close = not closed and t == int(self.budget * self.protocol['think_ratio']) and d['candidate_token_id'] not in self.eos | {self.close}
+                force_close = not closed and self.protocol['think_ratio'] is not None and t == int(self.budget * self.protocol['think_ratio']) and d['candidate_token_id'] not in self.eos | {self.close}
                 if force_close:
                     d.update(committed_token_id=self.close, committed_raw_logit=float(raw[self.close].item()), forced_think_close=True)
                 legal = d['candidate_is_trigger'] and not closed and not force_close
@@ -185,7 +204,7 @@ class QuestionTree:
 
     def state(self, carrier, event):
         step = event['step']; prefix = carrier['token_ids'][:step]
-        key = identity(VERSION, 'physical_state', self.q['group_id'], self.q['prompt_token_ids'], prefix, self.decoder.budget)
+        key = identity(VERSION,'physical_state',self.q['group_id'],self.q['prompt_token_ids'],prefix,self.decoder.budget) if self.decoder.version == VERSION else identity(self.decoder.version, 'physical_state', self.q['question_id'], self.q['group_id'], self.q['prompt_token_ids'], prefix, [(e['step'],e['candidate_token_id']) for e in carrier['events'] if e['step'] < step], self.decoder.budget)
         if key not in self.states:
             n = {'node_id': key, 'question_id': self.q['question_id'], 'group_id': self.q['group_id'],
                 'carrier_id': carrier['carrier_id'], 'step': step, 'candidate_token_id': event['candidate_token_id'],
@@ -203,14 +222,17 @@ class QuestionTree:
         for action in 'AS':
             if (node, action) not in self.edges:
                 carrier = parent
-                if action == 'S':
-                    cid = identity(VERSION, 'Suppress', node)
+                empty_support = obs['logit_features']['suppression_alternative_id'] == n['candidate_token_id']
+                if action == 'S' and not empty_support:
+                    cid = identity(self.decoder.version, 'Suppress', node)
                     carrier = self.decoder.generate(self.q, self.folder / 'carriers' / cid, carrier_id=cid,
                         parent=parent, step=n['step'], action='Suppress', expected_capture=obs)
                     self.carriers[cid] = carrier
                 nxt = next((e for e in carrier['events'] if e['step'] > n['step']), None)
                 target = None if nxt is None else self.state(carrier, nxt)
                 edge = {'source_node_id': node, 'action': action, 'carrier_id': carrier['carrier_id'],
+                    'effective_action': 'A' if empty_support else action,
+                    'fallback_reason': 'EMPTY_NON_TRIGGER_LOGITS' if empty_support and action=='S' else None,
                     'destination_node_id': target, 'local_tokens': (len(carrier['token_ids']) if nxt is None else nxt['step']) - n['step'],
                     'terminal_correct': carrier['grade']['correct'] if nxt is None else None,
                     'terminal_reason': carrier['termination_reason'] if nxt is None else None}
@@ -236,7 +258,7 @@ class QuestionTree:
         return paths
 
     def collect(self):
-        cid = identity(VERSION, 'Vanilla', self.q['group_id'])
+        cid = identity(VERSION,'Vanilla',self.q['group_id']) if self.decoder.version == VERSION else identity(self.decoder.version, 'Vanilla', self.q['group_id'], self.q['question_id'], self.q['prompt_token_ids'])
         vanilla = self.decoder.generate(self.q, self.folder / 'carriers' / cid, carrier_id=cid)
         self.carriers[cid] = vanilla
         end = vanilla['token_ids'].index(self.decoder.close) if self.decoder.close in vanilla['token_ids'] else len(vanilla['token_ids'])
@@ -244,7 +266,7 @@ class QuestionTree:
         roots = []
         for e in selected:
             node = self.state(vanilla, e)
-            root = {'root_id': identity(VERSION, 'root', self.q['group_id'], node), 'node_id': node,
+            root = {'root_id': identity(self.decoder.version, 'root', self.q['group_id'], node), 'node_id': node,
                 'question_id': self.q['question_id'], 'group_id': self.q['group_id'], 'partition': self.q['partition'],
                 'difficulty_level': self.q['difficulty_level'], 'step': e['step'], 'band': e['band']}
             roots.append(root); self.expand(node, self.depth)
@@ -274,7 +296,7 @@ class QuestionTree:
                     'Q_R': target['R'], 'Q_L': target['L'], 'Q_J': target['J'],
                     'selected_carrier_id': target['carrier_id'], 'actual_actions': target['actions']})
         for f in self.features.values(): f['available_remaining_depths'].sort()
-        data = {'version': VERSION, 'budget': self.decoder.budget, 'depth': self.depth,
+        data = {'version': self.decoder.version, 'budget': self.decoder.budget, 'depth': self.depth,
             'trigger_ids': sorted(self.decoder.sr),
             'questions': [self.q], 'roots': roots, 'missing_root_bands': missing, 'states': self.states,
             'edges': list(self.edges.values()), 'carriers': self.carriers, 'features': list(self.features.values()),
@@ -314,18 +336,26 @@ def audit_question(project, folder, tokenizer, grader=grade_math500):
         expected = precommit_features(n['step'], data['budget'], n['candidate_token_id'],
             ([e['step'] for e in history], [e['candidate_token_id'] for e in history]), False, f['logit_features'])
         if expected != f['features']: raise ValueError('Main causal feature history or budget is misaligned')
-        for name in ['hidden', 'raw_logits']:
+        compact=f.get('logit_storage')==COMPACT_LOGITS
+        for name in (['hidden'] if compact else ['hidden','raw_logits']):
             b = f[name]
             if file_sha(project / b['file']) != b['sha256']: raise ValueError('Main scientific feature blob changed')
-        raw = np.fromfile(project / f['raw_logits']['file'], dtype='<f4')
-        import torch
-        if int(np.argmax(raw)) != n['candidate_token_id']: raise ValueError('Saved candidate is not original Top1')
+        if compact:
+            expected_action=compact_action(f,set(data['trigger_ids']))
+        else:
+            import torch
+            raw=np.fromfile(project / f['raw_logits']['file'],dtype='<f4')
+            expected_action=argmax_action(torch.from_numpy(raw),set(data['trigger_ids']),'Suppress')
+        if expected_action['candidate_token_id']!=n['candidate_token_id']: raise ValueError('Wrong original candidate')
         edge = tree.edges[n['node_id'], 'S']; suppressed = tree.carriers[edge['carrier_id']]
         token = suppressed['token_ids'][n['step']]
+        if edge.get('fallback_reason') == 'EMPTY_NON_TRIGGER_LOGITS':
+            if expected_action['fallback_reason'] != edge['fallback_reason'] or edge['carrier_id'] != tree.edges[n['node_id'],'A']['carrier_id']:
+                raise ValueError('Invalid empty-support shared carrier')
+            continue
         first = traces[suppressed['carrier_id']][0]
         if token != first['committed_token_id'] or first['candidate_token_id'] != n['candidate_token_id']:
             raise ValueError('Suppress does not start at the original uncommitted candidate')
-        expected_action = argmax_action(torch.from_numpy(raw.copy()), set(data['trigger_ids']), 'Suppress')
         if token != expected_action['committed_token_id'] or first['effective_action'] != expected_action['effective_action']:
             raise ValueError('Suppress-Pre masked Top1 differs from saved raw Logits')
     for r in tree.roots:

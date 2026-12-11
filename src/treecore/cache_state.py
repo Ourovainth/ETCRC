@@ -2,7 +2,7 @@ def _layers(cache):
     from transformers.cache_utils import DynamicCache, DynamicLayer
     if type(cache) is not DynamicCache or getattr(cache, 'offloading', False):
         raise TypeError('Only non-offloaded DynamicCache is supported')
-    if not cache.layers or any(type(layer) is not DynamicLayer or not layer.is_initialized
+    if not cache.layers or any(type(layer) is not DynamicLayer or not getattr(layer, 'is_initialized', getattr(layer, 'keys', None) is not None)
                                for layer in cache.layers):
         raise TypeError('Need initialized full-attention DynamicLayer entries')
     lengths = set()

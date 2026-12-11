@@ -1,0 +1,380 @@
+"""Portable immutable campaign deliveries. All object locators are bundle-relative."""
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+import socket
+import stat
+import tempfile
+import uuid
+from pathlib import Path, PurePosixPath
+
+
+def _plain(name):
+    if not isinstance(name, str) or not name or any(ord(c) < 32 for c in name) or '\\' in name:
+        raise ValueError(f'invalid relative path {name!r}')
+    p = PurePosixPath(name)
+    if p.is_absolute() or str(p) != name or any(x in ('.', '..') for x in name.split('/')) or ':' in p.parts[0]:
+        raise ValueError(f'invalid relative path {name!r}')
+    return p
+
+
+def _path(root, name):
+    p = root
+    for component in _plain(name).parts:
+        p /= component
+        if p.is_symlink():
+            raise ValueError(f'links are not portable: {p}')
+    return p
+
+
+def _walk(root, name):
+    path = _path(root, name)
+    mode = path.lstat().st_mode
+    if stat.S_ISREG(mode):
+        yield name
+    elif stat.S_ISDIR(mode):
+        for child in sorted(path.iterdir()):
+            yield from _walk(root, f'{name}/{child.name}')
+    else:
+        raise ValueError(f'non-regular object {name}')
+
+
+def _digest(path):
+    h = hashlib.sha256()
+    with path.open('rb') as f:
+        while block := f.read(1024 * 1024):
+            h.update(block)
+    return h.hexdigest()
+
+
+def _write(path, data):
+    path.write_text(json.dumps(data, ensure_ascii=False, sort_keys=True, allow_nan=False) + '\n', encoding='utf-8')
+
+
+def _read(path):
+    return json.loads(path.read_text(encoding='utf-8'))
+
+
+def _items(file):
+    with file.open(encoding='utf-8') as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
+def _allowed(name):
+    first = _plain(name).parts[0]
+    if first.startswith('.') or first in {'reports', 'receipts', 'conflicts'}:
+        raise ValueError(f'coordinator-only destination {name}')
+
+
+def _sums(manifest, manifest_hash):
+    return ''.join([f'{manifest_hash}  bundle.json\n'] +
+                   [f'{v["sha256"]}  payload/{k}\n' for k, v in sorted(manifest['objects'].items())])
+
+
+def _inspect(bundle, release_digest, campaign_id):
+    if bundle.is_symlink() or any(p.is_symlink() for p in bundle.parents):
+        raise ValueError('link in bundle location')
+    if set(x.name for x in bundle.iterdir()) != {'payload', 'bundle.json', 'SHA256SUMS'}:
+        raise ValueError('unexpected or missing bundle members')
+    for name in ('bundle.json', 'SHA256SUMS'):
+        if not stat.S_ISREG(_path(bundle, name).lstat().st_mode):
+            raise ValueError('invalid metadata file')
+    manifest = _read(bundle / 'bundle.json')
+    if (manifest['schema'], manifest['campaign_id'], manifest['release_digest']) != (
+            'etcrc-delivery-v2', campaign_id, release_digest):
+        raise ValueError('campaign, release or schema mismatch')
+    actual = {str(PurePosixPath(x).relative_to('payload')) for x in _walk(bundle, 'payload')}
+    objects = manifest['objects']
+    if not actual or actual != set(objects):
+        raise ValueError('incomplete bundle object inventory')
+    for name, meta in objects.items():
+        _allowed(name)
+        path = bundle / 'payload' / name
+        if meta != {'locator': 'payload/'+name, 'bytes': path.stat().st_size, 'sha256': _digest(path)}:
+            raise ValueError(f'object checksum or locator mismatch: {name}')
+    checksum = _digest(bundle / 'bundle.json')
+    if (bundle / 'SHA256SUMS').read_text() != _sums(manifest, checksum):
+        raise ValueError('SHA256SUMS mismatch')
+    if any(u.get('identity',{}).get('campaign_id',u.get('identity',{}).get('campaign',campaign_id))!=campaign_id
+           or u.get('identity',{}).get('release_digest',release_digest)!=release_digest for u in manifest['units']):
+        raise ValueError('wrong shard campaign')
+    if _dependencies(bundle/'payload',objects)!=manifest['dependencies']:
+        raise ValueError('dependency inventory mismatch')
+    if _units(bundle / 'payload', objects) != manifest['units']:
+        raise ValueError('unit inventory mismatch')
+    return manifest, checksum
+
+
+def _dependencies(root,objects,*,scan=None,discover=False):
+    """Verify scientific objects at their declared locator, independently of the transport hashes."""
+    deps={}
+    def require(owner,base,rel,h=None):
+        name=str(base/_plain(rel))
+        if name not in objects and discover:
+            source=_path(root,name)
+            if not source.is_file():raise ValueError(f'missing or changed dependency for {owner}: {name}')
+            deps.setdefault(owner,{})[name]=h
+            return
+        if name not in objects or (h is not None and objects[name]['sha256']!=h):
+            raise ValueError(f'missing or changed dependency for {owner}: {name}')
+        deps.setdefault(owner,{})[name]=objects[name]['sha256']
+    for name in sorted(objects if scan is None else scan):
+        p=_plain(name)
+        if p.suffix!='.json': continue
+        parts=p.parts
+        data=_read(root/name)
+        if not isinstance(data,dict):continue
+        if p.name=='COMPLETE.json':
+            for rel,h in {**data.get('files',{}),**data.get('file_sha256',{})}.items():require(name,p.parent,rel,h)
+        if parts[0]=='collection' and len(parts)>=4:
+            base=PurePosixPath(*parts[:3])
+            if p.name=='view.json' and 'carriers' in data:
+                for c in data['carriers'].values():
+                    for member in ('tokens.jsonl','receipt.json','outcome.json','completion.txt'):
+                        require(name,base,str(_plain(c['directory'])/member))
+            if p.name=='COMPLETE.json' and 'view_sha256' in data:
+                require(name,p.parent,'view.json',data['view_sha256'])
+            if p.name=='result.json' and 'views' in data:
+                require(name,base,'manifest.json')
+                require(name,p.parent,str(_plain(data['attempt'])/'view.json'),data['archive_sha256'])
+                for k,h in data['views'].items():require(name,base,str(PurePosixPath('views')/_plain(k)/(p.parent.name+'.json')),h)
+            if 'archive' in data and 'archive_sha256' in data:
+                require(name,base,data['archive'],data['archive_sha256'])
+            if p.name=='receipt.json' and 'sha256' in data:
+                require(name,p.parent,'outcome.json',data['sha256'])
+        elif parts[0]=='E5_score':
+            base=PurePosixPath(*parts[:2])
+            if p.name=='selected.json' and 'candidate_sha256' in data:
+                for rel,h in data['candidate_sha256'].items():require(name,p.parent,rel,h)
+                require(name,p.parent,'identity.json')
+            if p.name=='COMPLETE.json' and 'paired' in parts:
+                require(name,base,'panel/selected.json')
+        else:
+            base=p.parent
+        if p.name=='selected.json' and 'validation_seals' in data:
+            for rel,h in data['validation_seals'].items():require(name,PurePosixPath(),rel,h)
+            require(name,p.parent,'models.json')
+        if p.name=='models.json' and 'prep_sha256' in data:
+            require(name,p.parent,data['prep_file'],data['prep_sha256'])
+            require(name,p.parent,'training.json',data['training_sha256'])
+        def walk(v):
+            if isinstance(v,dict):
+                if 'file' in v and 'sha256' in v:
+                    require(name,base,v['file'],v['sha256'])
+                for child in v.values():walk(child)
+            elif isinstance(v,list):
+                for child in v:
+                    if isinstance(child,(dict,list)):walk(child)
+        walk(data)
+    return deps
+
+
+def _units(root, objects):
+    units = []
+    # A sealed online shard is the smallest transportable online unit.
+    for name in sorted(objects):
+        parts = _plain(name).parts
+        if 'shards' in parts:
+            i = parts.index('shards')
+            if len(parts) <= i+2 or not re.fullmatch(r's\d{4,}', parts[i+1]):
+                raise ValueError(f'invalid shard path {name}')
+            base = '/'.join(parts[:i+2])+'/'
+            if base+'COMPLETE.json' not in objects:
+                raise ValueError(f'unsealed shard {base}')
+        if not name.endswith('/COMPLETE.json'):
+            continue
+        base = name[:-len('COMPLETE.json')]
+        unit = {'path':base.rstrip('/'), 'seal_sha256':objects[name]['sha256']}
+        if 'shards' in parts:
+            required = ['expected_keys', 'answers', 'calls', 'grades', 'errors','events']
+            for kind in required:
+                if base+kind+'.jsonl' not in objects:
+                    raise ValueError(f'missing shard {kind} in {base}')
+            from .paper_cells import check_seal
+            seal=check_seal(root/base)
+            ident=seal['identity']
+            if (int(parts[i+1][1:])!=seal['shard_id'] or parts[i-1]!=f"r{ident['repeat']:02d}"
+                    or parts[1]!=ident['model_key'] or parts[2]!=ident['config_id']
+                    or ('test' in parts and parts[i-2]!=ident['dataset'])):
+                raise ValueError(f'shard path does not match sealed assignment: {base}')
+            expected=_items(root/(base+'expected_keys.jsonl'))
+            grades=_items(root/(base+'grades.jsonl'))
+            if any(g.get('repeat')!=ident['repeat'] for g in grades):
+                raise ValueError(f'grade repeat mismatch: {base}')
+            unit.update(expected_keys=expected,actual_answers=len(grades),identity=ident)
+        elif parts[0]=='E6_runtime':
+            data=_read(root/name); task=data['task']
+            if list(parts[1:-1])!=[task['model'],task['method'],f"c{task['concurrency']:02d}",f"r{task['repeat']:02d}"]:
+                raise ValueError('E6 block placement mismatch')
+            unit.update(identity=task['identity'],repeat=task['repeat'],requested_load=task['concurrency'],actual_answers=50)
+            files=data['files']
+            answers=[k for k in files if k.endswith('/answers.json')]
+            timing=[k for k in files if k.endswith('/timing.json')]
+            if len(answers)!=1 or len(timing)!=1 or not any(k.endswith('/warmup.json') for k in files):
+                raise ValueError('E6 incomplete block')
+            from .paper_audits import _timing_summary
+            rows=_read(root/(base+str(_plain(answers[0]))))
+            measured=_timing_summary(rows,task['concurrency'])
+            if (len(set(r['question_id'] for r in rows))!=50 or len(rows)!=50
+                    or any(data['summary'][k]!=v for k,v in measured.items())
+                    or _read(root/(base+str(_plain(timing[0]))))!=data['summary']):
+                raise ValueError('E6 incomplete or inconsistent timing')
+        elif parts[0]=='E5_score' and 'paired' in parts:
+            d=_read(root/name)
+            if parts[-2]!=d['checkpoint_key'] or parts[-3]!=f"r{d['repeat']:02d}" or set(d['files'])!={'A/answer.json','S/answer.json','A/grade.json','S/grade.json'}:
+                raise ValueError('invalid paired arm assignment')
+            for arm in ('A','S'):
+                ans=_read(root/(base+arm+'/answer.json'));grade=_read(root/(base+arm+'/grade.json'))
+                unit.update(identity=ans['identity'],repeat=d['repeat'],checkpoint_key=d['checkpoint_key'],actual_answers=2)
+                if (ans['arm']!=arm or ans['checkpoint_key']!=d['checkpoint_key'] or ans['repeat']!=d['repeat']
+                     or grade['answer_sha256']!=d['files'][arm+'/answer.json'] or grade['correct']!=d[arm+'_correct']
+                     or ans['G_main']!=d[arm+'_tokens']):
+                    raise ValueError('inconsistent E5 arm records')
+        units.append(unit)
+    seen=set()
+    for u in units:
+        for k in u.get('expected_keys',[]):
+            key=json.dumps(k,sort_keys=True,separators=(',',':'))
+            if key in seen:raise ValueError('duplicate scientific key in submitted shards')
+            seen.add(key)
+    return units
+
+
+def export_bundle(root, bundle, paths, *, release_digest, campaign_id, host=None, attempt=None):
+    root, bundle = Path(root).absolute(), Path(bundle).absolute()
+    if not release_digest or not campaign_id or root.is_symlink() or bundle.is_relative_to(root):
+        raise ValueError('require campaign identity and an outbound destination outside campaign root')
+    if bundle.exists() or bundle.is_symlink():
+        raise FileExistsError(bundle)
+    names = sorted({name for p in paths for name in _walk(root, str(p))})
+    bundle.parent.mkdir(parents=True, exist_ok=True)
+    tmp = Path(tempfile.mkdtemp(dir=bundle.parent))
+    try:
+        objects = {}
+        pending=set(names)
+        while pending:
+            wave=sorted(pending)
+            for name in wave:
+                _allowed(name)
+                target = tmp/'payload'/name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(_path(root, name), target)
+                objects[name] = {'locator':'payload/'+name, 'bytes':target.stat().st_size, 'sha256':_digest(target)}
+            need=_dependencies(root,objects,scan=wave,discover=True)
+            pending={x for group in need.values() for x in group if x not in objects}
+        names=sorted(objects)
+        snapshot_units=_units(tmp/'payload',objects)
+        manifest = dict(schema='etcrc-delivery-v2', campaign_id=campaign_id, release_digest=release_digest,
+                        host=host or socket.gethostname(), attempt=attempt or uuid.uuid4().hex,
+                        objects=objects, dependencies=_dependencies(tmp/'payload',objects), units=snapshot_units,
+                        error_files=[n for n in names if n.endswith(('errors.jsonl','interrupted.json')) or '/error-' in n],
+                        received_scientific_keys=sum(len(u.get('expected_keys',[])) for u in snapshot_units),
+                        completed_units=len(snapshot_units),scope='selected-artifacts')
+        _write(tmp/'bundle.json', manifest)
+        (tmp/'SHA256SUMS').write_text(_sums(manifest, _digest(tmp/'bundle.json')))
+        _inspect(tmp, release_digest, campaign_id)
+        tmp.rename(bundle)
+        return manifest
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _recover(root):
+    journal=_path(root,'.import-journal.json')
+    if not journal.exists():return
+    log=_read(journal)
+    for name,h in reversed(list(log['new'].items())):
+        p=_path(root,name)
+        if p.exists():
+            if not p.is_file() or _digest(p)!=h:
+                raise ValueError(f'interrupted import changed externally: {p}')
+            p.unlink()
+    journal.unlink()
+
+
+def import_bundle(bundle, root, *, release_digest, campaign_id):
+    bundle, root = Path(bundle).absolute(), Path(root).absolute()
+    if root.is_symlink() or any(p.is_symlink() for p in root.parents):
+        raise ValueError('link in campaign destination')
+    root.mkdir(parents=True, exist_ok=True)
+    lock_file=_path(root,'release/lock.json')
+    if lock_file.exists() and _read(lock_file).get('source_digest')!=release_digest:
+        raise ValueError('receiving campaign uses a different release lock')
+    manifest, h = _inspect(bundle, release_digest, campaign_id)
+    if 'release/lock.json' in manifest['objects'] and _read(bundle/'payload/release/lock.json').get('source_digest')!=release_digest:
+        raise ValueError('bundle lock does not match release digest')
+    # Copy through private staging, then verify again before publishing any file.
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        staged = Path(tmp)/'archive'
+        shutil.copytree(bundle, staged, symlinks=True)
+        if _inspect(staged, release_digest, campaign_id)[1] != h:
+            raise ValueError('bundle changed during transfer')
+        with _path(root, '.import.lock').open('a+b') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            _recover(root)
+            for u in manifest['units']:
+                ident=u.get('identity',{})
+                ck=ident.get('checkpoint_sha256')
+                if ck:
+                    delivered=any(n.startswith('controllers/') and n.endswith('.pt') and m['sha256']==ck for n,m in manifest['objects'].items())
+                    received=any(p.is_file() and not p.is_symlink() and _digest(p)==ck for p in _path(root,'controllers').glob('*/*/fit/*.pt'))
+                    if not delivered and not received:raise ValueError('missing parent controller checkpoint: '+ck)
+
+            new, same, conflicts = [], [], []
+            for name, obj in manifest['objects'].items():
+                dest = _path(root, name)
+                if not dest.exists():
+                    new.append(name)
+                elif dest.is_file() and _digest(dest) == obj['sha256']:
+                    same.append(name)
+                else:
+                    conflicts.append(name)
+            # Two different physical shard directories may also claim the same scientific key.
+            for unit in manifest['units']:
+                if 'expected_keys' not in unit:continue
+                unitpath=_path(root,unit['path'])
+                incoming={r['question_id'] for r in unit['expected_keys']}
+                if not unitpath.parent.exists():continue
+                for other in unitpath.parent.iterdir():
+                    if other==unitpath:continue
+                    if other.is_symlink():raise ValueError('link in received shard collection')
+                    other_seal=_path(root,str((other/'COMPLETE.json').relative_to(root)))
+                    if other_seal.is_file() and _read(other_seal).get('identity')==unit['identity']:
+                        other_expected=_path(root,str((other/'expected_keys.jsonl').relative_to(root)))
+                        if incoming.intersection(r['question_id'] for r in _items(other_expected)):
+                            conflicts.extend([unit['path'],str(other.relative_to(root))])
+            if conflicts:
+                quarantine = _path(root, f'conflicts/{h}')
+                quarantine.parent.mkdir(exist_ok=True)
+                if not quarantine.exists():
+                    staged.rename(quarantine)
+                case=_path(root,f'conflicts/{h}.json')
+                _write(case,dict(conflicts=conflicts,bundle_sha256=h))
+                return dict(status='conflict', conflicts=conflicts, retained=str(quarantine))
+            receipt = _path(root, f'receipts/{h}.json')
+            receipt.parent.mkdir(exist_ok=True)
+            # Directory creation and path type checks precede publication. Keep a durable
+            # undo journal until the receipt is installed. Only previously absent files
+            # are ever linked into the receiving campaign.
+            for name in new:
+                _path(root,name).parent.mkdir(parents=True,exist_ok=True)
+            entries={n:manifest['objects'][n]['sha256'] for n in new}
+            if not receipt.exists():entries[str(receipt.relative_to(root))]=h
+            journal=_path(root,'.import-journal.json')
+            jtmp=staged/'journal.json'
+            _write(jtmp,dict(new=entries))
+            with jtmp.open('rb') as f:os.fsync(f.fileno())
+            os.replace(jtmp,journal)
+            try:
+                for name in sorted(new,key=lambda k:(k.endswith('COMPLETE.json'),k)):
+                    os.link(staged/'payload'/name,_path(root,name))
+                if not receipt.exists():os.link(staged/'bundle.json',receipt)
+                elif _digest(receipt)!=h:raise ValueError('receipt checksum mismatch')
+                journal.unlink()
+            except BaseException:
+                _recover(root)
+                raise
+            return dict(status='accepted',added=len(new),unchanged=len(same),receipt=str(receipt))

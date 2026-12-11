@@ -645,7 +645,7 @@ class AuthorHFHarness(Harness):
         module = ast.fix_missing_locations(ObserveAuthorQuota().visit(outer.visit(ast.Module(body=nodes,type_ignores=[]))))
         args = SimpleNamespace(model_name_or_path=self.backend.settings['model'].split('/')[-1],dtype='bfloat16',max_len=16384,
             model_context_len=32768,gpu_memory_utilization=.9,trust_remote_code=False,trial_idx=2026110401,
-            dataset_dir='CPU_FORWARD_STUB_ONLY',dataset='math',output_path=str(output_dir),temperature=0.,top_p=1.,
+            dataset_dir='CPU_FORWARD_STUB_ONLY',dataset=getattr(self.backend,'dataset','math'),output_path=str(output_dir),temperature=0.,top_p=1.,
             repetition_penalty=1.,delta=self.backend.settings["evaluation"]["CGRS_delta"],think_ratio=self.backend.settings["think_ratio"],batch_size=8,prob_check_max_tokens=20)
         ns = dict(torch=torch,np=np,math=math,os=os,time=time,sys=__import__('sys'),List=List,Dict=Dict,Any=Any,
             LLM=lambda **kw:self,SamplingParams=Params,AutoTokenizer=SimpleNamespace(from_pretrained=lambda *a,**k:self.tok),
@@ -669,8 +669,8 @@ class AuthorHFHarness(Harness):
         stream = io.StringIO()
         failure = None
         try:
-            with contextlib.redirect_stdout(stream):
-                ns['main'](args)
+            ns['print'] = lambda *a, **k: print(*a, file=stream, **k)
+            ns['main'](args)
         except BaseException as error:
             failure = dict(type=type(error).__name__,message=str(error))
         real = not self.backend.is_stub

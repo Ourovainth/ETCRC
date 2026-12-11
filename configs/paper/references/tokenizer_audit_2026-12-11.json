@@ -1,0 +1,731 @@
+[
+  {
+    "model": "Qwen/Qwen3-4B",
+    "revision": "1cfa9a7208912126459214e8b04321603b3df60c",
+    "tokenizer_git_blob": "cd71f61a15a522601badb3dc960d800d9cb3766c",
+    "tokenizer_sha256": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+    "etcrc_forms": {
+      " but": [
+        714
+      ],
+      " But": [
+        1988
+      ],
+      " wait": [
+        3783
+      ],
+      "But": [
+        3983
+      ],
+      "but": [
+        8088
+      ],
+      " BUT": [
+        10915
+      ],
+      "wait": [
+        11489
+      ],
+      " Wait": [
+        13824
+      ],
+      "Wait": [
+        14190
+      ],
+      " Alternatively": [
+        38478
+      ],
+      "\twait": [
+        48750
+      ],
+      " WAIT": [
+        54390
+      ],
+      " alternatively": [
+        68387
+      ],
+      "WAIT": [
+        71032
+      ],
+      "Hmm": [
+        80022
+      ],
+      " hmm": [
+        87501
+      ],
+      " Hmm": [
+        88190
+      ],
+      "Alternatively": [
+        92014
+      ]
+    },
+    "cgrs_public_id_decodes": {
+      "14190": "Wait",
+      "1988": " But",
+      "714": " but",
+      "13824": " Wait",
+      "3983": "But",
+      "3783": " wait",
+      "11489": "wait",
+      "8088": "but",
+      "38478": " Alternatively",
+      "41109": " Alternative",
+      "75763": "Alternative",
+      "92014": "Alternatively",
+      "80022": "Hmm",
+      "88190": " Hmm"
+    },
+    "close_think_ids": [
+      151668
+    ]
+  },
+  {
+    "model": "Qwen/Qwen3-8B",
+    "revision": "2069b3fae1114555f3c020c81410e51fa0f656f2",
+    "tokenizer_git_blob": "cd71f61a15a522601badb3dc960d800d9cb3766c",
+    "tokenizer_sha256": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+    "etcrc_forms": {
+      " but": [
+        714
+      ],
+      " But": [
+        1988
+      ],
+      " wait": [
+        3783
+      ],
+      "But": [
+        3983
+      ],
+      "but": [
+        8088
+      ],
+      " BUT": [
+        10915
+      ],
+      "wait": [
+        11489
+      ],
+      " Wait": [
+        13824
+      ],
+      "Wait": [
+        14190
+      ],
+      " Alternatively": [
+        38478
+      ],
+      "\twait": [
+        48750
+      ],
+      " WAIT": [
+        54390
+      ],
+      " alternatively": [
+        68387
+      ],
+      "WAIT": [
+        71032
+      ],
+      "Hmm": [
+        80022
+      ],
+      " hmm": [
+        87501
+      ],
+      " Hmm": [
+        88190
+      ],
+      "Alternatively": [
+        92014
+      ]
+    },
+    "cgrs_public_id_decodes": {
+      "14190": "Wait",
+      "1988": " But",
+      "714": " but",
+      "13824": " Wait",
+      "3983": "But",
+      "3783": " wait",
+      "11489": "wait",
+      "8088": "but",
+      "38478": " Alternatively",
+      "41109": " Alternative",
+      "75763": "Alternative",
+      "92014": "Alternatively",
+      "80022": "Hmm",
+      "88190": " Hmm"
+    },
+    "close_think_ids": [
+      151668
+    ]
+  },
+  {
+    "model": "Qwen/Qwen3-14B",
+    "revision": "40c069824f4251a91eefaf281ebe4c544efd3e18",
+    "tokenizer_git_blob": "cd71f61a15a522601badb3dc960d800d9cb3766c",
+    "tokenizer_sha256": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+    "etcrc_forms": {
+      " but": [
+        714
+      ],
+      " But": [
+        1988
+      ],
+      " wait": [
+        3783
+      ],
+      "But": [
+        3983
+      ],
+      "but": [
+        8088
+      ],
+      " BUT": [
+        10915
+      ],
+      "wait": [
+        11489
+      ],
+      " Wait": [
+        13824
+      ],
+      "Wait": [
+        14190
+      ],
+      " Alternatively": [
+        38478
+      ],
+      "\twait": [
+        48750
+      ],
+      " WAIT": [
+        54390
+      ],
+      " alternatively": [
+        68387
+      ],
+      "WAIT": [
+        71032
+      ],
+      "Hmm": [
+        80022
+      ],
+      " hmm": [
+        87501
+      ],
+      " Hmm": [
+        88190
+      ],
+      "Alternatively": [
+        92014
+      ]
+    },
+    "cgrs_public_id_decodes": {
+      "14190": "Wait",
+      "1988": " But",
+      "714": " but",
+      "13824": " Wait",
+      "3983": "But",
+      "3783": " wait",
+      "11489": "wait",
+      "8088": "but",
+      "38478": " Alternatively",
+      "41109": " Alternative",
+      "75763": "Alternative",
+      "92014": "Alternatively",
+      "80022": "Hmm",
+      "88190": " Hmm"
+    },
+    "close_think_ids": [
+      151668
+    ]
+  },
+  {
+    "model": "Qwen/Qwen3-32B",
+    "revision": "9216db5781bf21249d130ec9da846c4624c16137",
+    "tokenizer_git_blob": "cd71f61a15a522601badb3dc960d800d9cb3766c",
+    "tokenizer_sha256": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+    "etcrc_forms": {
+      " but": [
+        714
+      ],
+      " But": [
+        1988
+      ],
+      " wait": [
+        3783
+      ],
+      "But": [
+        3983
+      ],
+      "but": [
+        8088
+      ],
+      " BUT": [
+        10915
+      ],
+      "wait": [
+        11489
+      ],
+      " Wait": [
+        13824
+      ],
+      "Wait": [
+        14190
+      ],
+      " Alternatively": [
+        38478
+      ],
+      "\twait": [
+        48750
+      ],
+      " WAIT": [
+        54390
+      ],
+      " alternatively": [
+        68387
+      ],
+      "WAIT": [
+        71032
+      ],
+      "Hmm": [
+        80022
+      ],
+      " hmm": [
+        87501
+      ],
+      " Hmm": [
+        88190
+      ],
+      "Alternatively": [
+        92014
+      ]
+    },
+    "cgrs_public_id_decodes": {
+      "14190": "Wait",
+      "1988": " But",
+      "714": " but",
+      "13824": " Wait",
+      "3983": "But",
+      "3783": " wait",
+      "11489": "wait",
+      "8088": "but",
+      "38478": " Alternatively",
+      "41109": " Alternative",
+      "75763": "Alternative",
+      "92014": "Alternatively",
+      "80022": "Hmm",
+      "88190": " Hmm"
+    },
+    "close_think_ids": [
+      151668
+    ]
+  },
+  {
+    "model": "deepseek-ai/DeepSeek-R1-Distill-Qwen-14B",
+    "revision": "1df8507178afcc1bef68cd8c393f61a886323761",
+    "tokenizer_git_blob": "a34650995da6939a945c330eadb0687147ac3ef8",
+    "tokenizer_sha256": "88145e3c3249adc2546ede277e9819d6e405e19072456e4b521cbc724bd60773",
+    "etcrc_forms": {
+      " but": [
+        714
+      ],
+      " But": [
+        1988
+      ],
+      " wait": [
+        3783
+      ],
+      "But": [
+        3983
+      ],
+      "but": [
+        8088
+      ],
+      " BUT": [
+        10915
+      ],
+      "wait": [
+        11489
+      ],
+      " Wait": [
+        13824
+      ],
+      "Wait": [
+        14190
+      ],
+      " Alternatively": [
+        38478
+      ],
+      "\twait": [
+        48750
+      ],
+      " WAIT": [
+        54390
+      ],
+      " alternatively": [
+        68387
+      ],
+      "WAIT": [
+        71032
+      ],
+      "Hmm": [
+        80022
+      ],
+      " hmm": [
+        87501
+      ],
+      " Hmm": [
+        88190
+      ],
+      "Alternatively": [
+        92014
+      ]
+    },
+    "cgrs_public_id_decodes": {
+      "14190": "Wait",
+      "1988": " But",
+      "714": " but",
+      "13824": " Wait",
+      "3983": "But",
+      "3783": " wait",
+      "11489": "wait",
+      "8088": "but",
+      "38478": " Alternatively",
+      "41109": " Alternative",
+      "75763": "Alternative",
+      "92014": "Alternatively",
+      "80022": "Hmm",
+      "88190": " Hmm"
+    },
+    "close_think_ids": [
+      151649
+    ]
+  },
+  {
+    "model": "deepseek-ai/DeepSeek-R1-Distill-Qwen-32B",
+    "revision": "711ad2ea6aa40cfca18895e8aca02ab92df1a746",
+    "tokenizer_git_blob": "a34650995da6939a945c330eadb0687147ac3ef8",
+    "tokenizer_sha256": "88145e3c3249adc2546ede277e9819d6e405e19072456e4b521cbc724bd60773",
+    "etcrc_forms": {
+      " but": [
+        714
+      ],
+      " But": [
+        1988
+      ],
+      " wait": [
+        3783
+      ],
+      "But": [
+        3983
+      ],
+      "but": [
+        8088
+      ],
+      " BUT": [
+        10915
+      ],
+      "wait": [
+        11489
+      ],
+      " Wait": [
+        13824
+      ],
+      "Wait": [
+        14190
+      ],
+      " Alternatively": [
+        38478
+      ],
+      "\twait": [
+        48750
+      ],
+      " WAIT": [
+        54390
+      ],
+      " alternatively": [
+        68387
+      ],
+      "WAIT": [
+        71032
+      ],
+      "Hmm": [
+        80022
+      ],
+      " hmm": [
+        87501
+      ],
+      " Hmm": [
+        88190
+      ],
+      "Alternatively": [
+        92014
+      ]
+    },
+    "cgrs_public_id_decodes": {
+      "14190": "Wait",
+      "1988": " But",
+      "714": " but",
+      "13824": " Wait",
+      "3983": "But",
+      "3783": " wait",
+      "11489": "wait",
+      "8088": "but",
+      "38478": " Alternatively",
+      "41109": " Alternative",
+      "75763": "Alternative",
+      "92014": "Alternatively",
+      "80022": "Hmm",
+      "88190": " Hmm"
+    },
+    "close_think_ids": [
+      151649
+    ]
+  },
+  {
+    "model": "deepseek-ai/DeepSeek-R1-Distill-Llama-8B",
+    "revision": "6a6f4aa4197940add57724a7707d069478df56b1",
+    "tokenizer_git_blob": "e9c8e7a2359b81191c8021d0f3c5f28c67f20962",
+    "tokenizer_sha256": "b9c9eb63a8e03059914880f918cd28a880dec8b6e15e4461e1ff677e3743dbb8",
+    "etcrc_forms": {
+      " but": [
+        719
+      ],
+      " But": [
+        2030
+      ],
+      " wait": [
+        3868
+      ],
+      "But": [
+        4071
+      ],
+      "but": [
+        8248
+      ],
+      " BUT": [
+        11155
+      ],
+      "wait": [
+        11748
+      ],
+      " Wait": [
+        14144
+      ],
+      "Wait": [
+        14524
+      ],
+      " Alternatively": [
+        39578
+      ],
+      "\twait": [
+        49850
+      ],
+      " WAIT": [
+        55490
+      ],
+      " alternatively": [
+        69487
+      ],
+      "WAIT": [
+        72132
+      ],
+      "Hmm": [
+        81122
+      ],
+      " hmm": [
+        88601
+      ],
+      " Hmm": [
+        89290
+      ],
+      "Alternatively": [
+        93114
+      ]
+    },
+    "cgrs_public_id_decodes": {
+      "14524": "Wait",
+      "14144": " Wait",
+      "2030": " But",
+      "719": " but",
+      "4071": "But",
+      "3868": " wait",
+      "11748": "wait",
+      "8248": "but",
+      "39578": " Alternatively",
+      "42209": " Alternative",
+      "76863": "Alternative",
+      "93114": "Alternatively",
+      "81122": "Hmm",
+      "89290": " Hmm"
+    },
+    "close_think_ids": [
+      128014
+    ]
+  },
+  {
+    "model": "Qwen/QwQ-32B",
+    "revision": "976055f8c83f394f35dbd3ab09a285a984907bd0",
+    "tokenizer_git_blob": "90c73275ae7b61cd2b6c4f263018057d516f0c95",
+    "tokenizer_sha256": "19564a48c4f71a2a1b937cce34c737a1e662b171c5f5d7edf641a15cd896f07d",
+    "etcrc_forms": {
+      " but": [
+        714
+      ],
+      " But": [
+        1988
+      ],
+      " wait": [
+        3783
+      ],
+      "But": [
+        3983
+      ],
+      "but": [
+        8088
+      ],
+      " BUT": [
+        10915
+      ],
+      "wait": [
+        11489
+      ],
+      " Wait": [
+        13824
+      ],
+      "Wait": [
+        14190
+      ],
+      " Alternatively": [
+        38478
+      ],
+      "\twait": [
+        48750
+      ],
+      " WAIT": [
+        54390
+      ],
+      " alternatively": [
+        68387
+      ],
+      "WAIT": [
+        71032
+      ],
+      "Hmm": [
+        80022
+      ],
+      " hmm": [
+        87501
+      ],
+      " Hmm": [
+        88190
+      ],
+      "Alternatively": [
+        92014
+      ]
+    },
+    "cgrs_public_id_decodes": {
+      "14190": "Wait",
+      "1988": " But",
+      "714": " but",
+      "13824": " Wait",
+      "3983": "But",
+      "3783": " wait",
+      "11489": "wait",
+      "8088": "but",
+      "38478": " Alternatively",
+      "41109": " Alternative",
+      "75763": "Alternative",
+      "92014": "Alternatively",
+      "80022": "Hmm",
+      "88190": " Hmm"
+    },
+    "close_think_ids": [
+      151668
+    ]
+  },
+  {
+    "model": "deepseek-ai/DeepSeek-R1-Distill-Qwen-7B",
+    "revision": "916b56a44061fd5cd7d6a8fb632557ed4f724f60",
+    "tokenizer_git_blob": "a34650995da6939a945c330eadb0687147ac3ef8",
+    "tokenizer_sha256": "88145e3c3249adc2546ede277e9819d6e405e19072456e4b521cbc724bd60773",
+    "etcrc_forms": {
+      " but": [
+        714
+      ],
+      " But": [
+        1988
+      ],
+      " wait": [
+        3783
+      ],
+      "But": [
+        3983
+      ],
+      "but": [
+        8088
+      ],
+      " BUT": [
+        10915
+      ],
+      "wait": [
+        11489
+      ],
+      " Wait": [
+        13824
+      ],
+      "Wait": [
+        14190
+      ],
+      " Alternatively": [
+        38478
+      ],
+      "\twait": [
+        48750
+      ],
+      " WAIT": [
+        54390
+      ],
+      " alternatively": [
+        68387
+      ],
+      "WAIT": [
+        71032
+      ],
+      "Hmm": [
+        80022
+      ],
+      " hmm": [
+        87501
+      ],
+      " Hmm": [
+        88190
+      ],
+      "Alternatively": [
+        92014
+      ]
+    },
+    "cgrs_public_id_decodes": {
+      "14190": "Wait",
+      "1988": " But",
+      "714": " but",
+      "13824": " Wait",
+      "3983": "But",
+      "3783": " wait",
+      "11489": "wait",
+      "8088": "but",
+      "38478": " Alternatively",
+      "41109": " Alternative",
+      "75763": "Alternative",
+      "92014": "Alternatively",
+      "80022": "Hmm",
+      "88190": " Hmm"
+    },
+    "close_think_ids": [
+      151649
+    ]
+  }
+]

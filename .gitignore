@@ -8,3 +8,7 @@ data/*.jsonl
 
 .cache/
 configs/runtime.*.local.json
+
+# Private research campaigns may include licensed questions and model outputs.
+results/
+logs/

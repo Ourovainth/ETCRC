@@ -57,6 +57,19 @@ def encode(tok, cfg, question):
 def check_model(path, cfg, tok):
     model = load(path/'config.json')
     profile=cfg.get('model_profile')
+    if cfg.get('paper_version') == '0.2':
+        if (model['model_type'],model['hidden_size'],model['num_hidden_layers'],model['bos_token_id']) != (
+                profile['model_type'],profile['hidden_size'],profile['layers'],profile['bos_token_id']):
+            raise ValueError('Architecture mismatch for paper profile')
+        if not isinstance(tok.chat_template,str) or digest(tok.chat_template.encode()) != profile['template_sha256']:
+            raise ValueError('Unexpected paper tokenizer chat template')
+        for name, expected in {**profile['metadata_sha256'],'tokenizer.json':profile['tokenizer_sha256']}.items():
+            if digest((path/name).read_bytes()) != expected:
+                raise ValueError('Paper snapshot hash mismatch: '+name)
+        for form, idx in {**cfg['sr18'],'</think>':cfg['source']['close_think_id']}.items():
+            if tok.encode(form,add_special_tokens=False)!=[idx] or tok.decode([idx])!=form:
+                raise ValueError('Paper token audit failed for '+repr(form))
+        return
     layers=profile['layers'] if profile else 36
     if model['model_type']!='qwen3' or (model['hidden_size'],model['num_hidden_layers'])!=(cfg['training']['hidden_dimension'],layers):
         raise ValueError(f"Architecture mismatch for {cfg['model']}")
