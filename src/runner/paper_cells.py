@@ -7,7 +7,10 @@ import hashlib
 import json
 from collections import Counter
 import shutil
-from .paper_store import canonical,digest,file_hash,json_rows,lock,once,put,put_rows,read
+from functools import lru_cache
+from .paper_grade import GRADER_VERSION
+from .paper_review import PendingGrades, adjudicate, verify_review
+from .paper_store import contract,digest,file_hash,json_rows,lock,once,put,put_rows,read
 
 FILES=('expected_keys.jsonl','answers.jsonl','calls.jsonl','events.jsonl','grades.jsonl','errors.jsonl','executions.jsonl')
 
@@ -55,7 +58,32 @@ def restore_calls(answer,encoded):
         yield data
 
 
-def check_seal(folder,identity=None):
+def question_digest(q):
+    # Exclude E5 intervention metadata. Bind the actual frozen problem and reference.
+    return digest({k:q[k] for k in ('question_id','dataset','question','reference') if k in q})
+
+
+@lru_cache(maxsize=1)
+def _datasets():
+    return {**{v:k for k,v in contract()['dataset_aliases'].items()}, 'MATH_validation':'math'}
+
+
+def _route(identity, answer, q=None):
+    if identity.get('profile') != 'eval_ratio06_b16384':
+        return
+    method = shard_method(identity)
+    if identity.get('stage') == 'E5' and identity['config_id'] == 'single_S':
+        method = 'E5Suppress'
+    dataset = _datasets().get(identity['dataset'])
+    if ((method is not None and answer.get('method') != method)
+            or (dataset is not None and answer.get('dataset') != dataset)
+            or answer.get('stage') != identity['stage'] or answer.get('repeat') != identity['repeat']
+            or (q is not None and ('dataset' in q and q['dataset'] != answer.get('dataset')
+                                   or q['question_id'] != answer['question_id']))):
+        raise ValueError(f"Wrong method, dataset, stage, repeat or question for {answer['question_id']}")
+
+
+def check_seal(folder,identity=None,*,questions=None):
     p=Path(folder)
     receipt=read(p/'COMPLETE.json')
     if receipt.get('schema')!='paper-shard-v2' or (identity is not None and receipt['identity']!=identity):
@@ -71,6 +99,19 @@ def check_seal(folder,identity=None):
     if any(g.get('correct') not in (0,1) or g.get('total_tokens')!=total(a) or
            g.get('answer_sha256')!=digest(a) or g.get('grader_release')!=receipt['identity']['release_digest']
            for a,g in zip(answers,grades)):raise ValueError('Unresolved or misaligned grade')
+    key=receipt['identity']
+    if questions is not None and [q['question_id'] for q in questions] != ids:
+        raise ValueError('Wrong frozen question slice')
+    for i,(a,g) in enumerate(zip(answers,grades,strict=True)):
+        q=questions[i] if questions is not None else None
+        _route(key,a,q)
+        if (g.get('repeat') != key['repeat'] or a.get('total_tokens') != total(a)
+                or g.get('grader_version') != GRADER_VERSION
+                or g.get('status') not in ('graded','reviewed')
+                or (q is not None and g.get('grader_question_sha256') != question_digest(q))):
+            raise ValueError('Wrong grade version, question, reference, repeat or token cost')
+        if q is not None:
+            verify_review(key['release_digest'],q,a,g)
     ops=json_rows(p/'executions.jsonl')
     runs={x['attempt_id']:x for x in ops}
     if (not ops or len(ops)!=len(runs) or sum(x['status']=='complete' for x in ops)!=1
@@ -126,25 +167,35 @@ def check_seal(folder,identity=None):
     return receipt
 
 
-def run_shard(folder,ident,shard_index,questions,generate,grade,*,execution=None):
+def run_shard(folder,ident,shard_index,questions,generate,grade,*,execution=None,validate_answer=None):
     folder=Path(folder);folder.mkdir(parents=True,exist_ok=True)
     ids=[q['question_id'] for q in questions]
+    by_id={q['question_id']:q for q in questions}
+    root=next((x for x in folder.parents if (x/'release').is_dir()),None)
     if not ids or len(set(ids))!=len(ids): raise ValueError('Expected unique question IDs')
     with lock(folder/'.work.lock'):
         expected=[dict(ident,question_id=q) for q in ids]
         if (folder/'COMPLETE.json').exists():
-            seal=check_seal(folder,ident)
+            seal=check_seal(folder,ident,questions=questions)
             if json_rows(folder/'expected_keys.jsonl')!=expected:raise ValueError('Changed assignment')
+            if validate_answer is not None:
+                from collections import defaultdict
+                calls,events=defaultdict(list),defaultdict(list)
+                for c in json_rows(folder/'calls.jsonl'):calls[c['question_id']].append(c)
+                for e in json_rows(folder/'events.jsonl'):events[e['question_id']].append(e)
+                for a in json_rows(folder/'answers.jsonl'):
+                    qid=a['question_id']
+                    validate_answer(by_id[qid],dict(a,calls=list(restore_calls(a,calls[qid])),events=events[qid]))
             return seal
         method=shard_method(ident)
         fidelity={}
         if method in BASELINES:
-            root=next((x for x in folder.parents if (x/'release').is_dir()),None)
             if root is None:raise ValueError('Missing campaign fidelity evidence')
             live_fidelity(root,ident['model_key'],method,ident['release_digest'],[(execution or {}).get('host_digest')])
-        once(folder/'assignment.json',dict(identity=ident,questions=ids))
+        once(folder/'assignment.json',dict(identity=ident,questions=[question_digest(q) for q in questions]))
         def cached(qid,name):return folder/'progress'/digest(qid)/(name+'.json')
         todo=[q for q in questions if not cached(q['question_id'],'answer').exists()]
+        generated={q['question_id'] for q in todo}
         # Recovery after a hard stop between recording timing and publishing the seal.
         for old in (folder/'attempt_runs').glob('*/end.json'):
             prev=read(old)
@@ -157,6 +208,7 @@ def run_shard(folder,ident,shard_index,questions,generate,grade,*,execution=None
                     qid=a['question_id']
                     if qid not in pending:raise ValueError('Unexpected or repeated generator output')
                     pending.remove(qid);total(a)
+                    _route(ident,a,by_id[qid])
                     if not a.get('calls') or 'events' not in a or 'visible' not in a:raise ValueError('Missing generation ledger')
                     for role,field in (('main','G_main'),('probe','G_probe'),('estimate','G_estimate')):
                         if sum(len(c['ids']) for c in a['calls'] if c['role']==role)!=a[field]:
@@ -165,6 +217,7 @@ def run_shard(folder,ident,shard_index,questions,generate,grade,*,execution=None
                     if execution is None:
                         for i,c in enumerate(a['calls']):
                             rid=digest([qid,i]);attempt.call('start',qid,rid,c['role']);attempt.call('end',qid,rid,c['role'],len(c['ids']))
+                    if validate_answer is not None:validate_answer(by_id[qid],a)
                     a=dict(a,execution_attempt_id=attempt.where.name)
                     put(cached(qid,'answer'),a)
                     attempt.event('answer',qid)
@@ -177,16 +230,20 @@ def run_shard(folder,ident,shard_index,questions,generate,grade,*,execution=None
                 gp=cached(qid,'grade')
                 g=read(gp) if gp.exists() else None
                 if a.get('question_id')!=qid:raise ValueError('Cached answer question mismatch')
+                _route(ident,a,q)
+                if validate_answer is not None and qid not in generated:validate_answer(q,a)
                 ai={k:v for k,v in a.items() if k not in ('calls','events')}
                 answers.append(dict(ai,total_tokens=total(a)))
                 binding=dict(question_id=qid,cached_answer_sha256=cached_hash,answer_sha256=digest(answers[-1]),grader_release=ident['release_digest'],
-                             grader_question_sha256=digest({k:q[k] for k in ('question_id','dataset','reference') if k in q}))
+                             grader_question_sha256=question_digest(q),grader_version=GRADER_VERSION)
                 if (not isinstance(g,dict) or g.get('correct') not in (0,1)
                         or any(g.get(k)!=v for k,v in binding.items())):
-                    g=grade(q,a)
+                    g=adjudicate(root,ident['release_digest'],q,a,grade(q,a))
                     if g.get('question_id')!=qid:raise ValueError('Grader question mismatch')
                     g=dict(g,**binding)
+                    g.setdefault('status','graded' if g.get('correct') in (0,1) else 'grader_error')
                     put(gp,g)
+                if g['correct'] in (0,1):verify_review(ident['release_digest'],q,a,g)
                 for i,c in enumerate(pack_calls(a)):
                     calls.append(dict(c,question_id=qid,ledger_call_index=i))
                 for i,e in enumerate(a['events']):events.append(dict(e,question_id=qid,event_index=i))
@@ -195,7 +252,7 @@ def run_shard(folder,ident,shard_index,questions,generate,grade,*,execution=None
             errors=[read(p) for p in sorted(log.glob('*.json'))]+[g for g in grades if g['correct'] is None]
             for filename,rows in zip(FILES[:6],(expected,answers,calls,events,grades,errors),strict=True):put_rows(folder/filename,rows)
             if any(g['correct'] not in (0,1) for g in grades):
-                raise RuntimeError('Pending grade; generation preserved. Inspect errors.jsonl before retrying.')
+                raise PendingGrades(f'Pending grade in {folder}. Generation preserved. Inspect errors.jsonl and paper.py review.')
             attempt.finish('complete'); executions=list(Attempt.rows(folder))
             put_rows(folder/'executions.jsonl',executions)
             run_by_id={e['attempt_id']:e['execution'] for e in executions}
@@ -213,7 +270,7 @@ def run_shard(folder,ident,shard_index,questions,generate,grade,*,execution=None
             seal=dict(fidelity_file_sha256=fidelity,engine_file_sha256=engine_hashes,engines=engines,host_digests=sorted({e['execution']['host_digest'] for e in executions if 'host_digest' in e['execution']}),schema='paper-shard-v2',shard_id=shard_index,identity=ident,count=len(expected),
                       file_sha256={n:file_hash(folder/n) for n in FILES})
             put(folder/'COMPLETE.json',seal)
-            try:check_seal(folder,ident)
+            try:check_seal(folder,ident,questions=questions)
             except BaseException:
                 (folder/'COMPLETE.json').unlink()
                 raise
@@ -230,7 +287,7 @@ def validated_grades(cell,expected_questions,identity):
     result=[]
     for i in range(0,len(expected_questions),25):
         p=Path(cell)/'shards'/f's{i//25:04d}'
-        check_seal(p,identity)
+        check_seal(p,identity,questions=expected_questions[i:i+25])
         q=[r['question_id'] for r in expected_questions[i:i+25]]
         if [r['question_id'] for r in json_rows(p/'expected_keys.jsonl')]!=q:raise ValueError('Panel slice differs')
         result+=json_rows(p/'grades.jsonl')

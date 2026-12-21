@@ -50,6 +50,7 @@ def last_complete_box(text):
     return text[latest+1:end] if end is not None else None
 
 def grade_paper_leaf(text,reference,termination_reason):
+    """Historical strict leaf policy for pre-DEER archives. Not used by paper.py."""
     return grade_math500(text,reference,termination_reason,_extract=last_complete_box,_version=PAPER_GRADER_VERSION)
 
 def grade_math500(text,reference,termination_reason,*,require_think_close=True,_extract=last_boxed,_version=GRADER_VERSION):

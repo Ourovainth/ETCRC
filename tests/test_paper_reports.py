@@ -1,3 +1,4 @@
+from runner.paper_grade import GRADER_VERSION
 import tempfile
 from paper_test_host import fixture_shard
 import unittest
@@ -47,6 +48,14 @@ class ReportTests(unittest.TestCase):
             self.assertEqual(json_rows(root/'reports/E2/missing.jsonl'),[])
             e2=json_rows(root/'reports/E2/macro.jsonl')[1]
             self.assertEqual(e2['vanilla_tokens_saved_pct'],58)
+            self.assertEqual(e1['compression_rate_pct'],100)
+            self.assertEqual(e2['compression_rate_pct'],42)
+            math = next(x for x in json_rows(root/'reports/E2/datasets.jsonl')
+                        if x['method']=='AlwaysSuppress' and x['dataset']=='MATH500')
+            self.assertEqual(math['compression_rate_pct'],10)
+            cell = dict(total_tokens_per_question=2,accuracy_pct=1)
+            reports.comparisons(cell,None,'vanilla')
+            self.assertIsNone(cell['compression_rate_pct'])
             self.assertEqual(e2['suppression_rate'],1)
             e1refs=json_rows(root/'reports/E1/refs.jsonl')
             e2refs=json_rows(root/'reports/E2/refs.jsonl')
@@ -106,7 +115,7 @@ class ReportTests(unittest.TestCase):
             producer=dict(host_digest=rt['_host_digest'],engine_instance=uid,concurrency=1,
                           prefill_sha256=file_hash(Path(rt['_prefill_dir'])/(uid+'.json')))
             proof=CollectionProof(root,dict(campaign_id='campaign',release_digest='freeze',model_key=model,revision=revision,
-                    ids=['q'],schema='etcrc-paper-v0.2-tree',profile_id='collect_natural_b16384',budget=16384,think_ratio=None,force_think_close=False),'campaign','freeze')
+                    ids=['q'],grader=GRADER_VERSION,schema='etcrc-paper-v0.2-tree',profile_id='collect_natural_b16384',budget=16384,think_ratio=None,force_think_close=False),'campaign','freeze')
             put(col/'workers/run.json',dict(version=proof.version,producer=producer,one_gpu_hours=.05,completed_indices=[0],gpu_sampled_tokens=12))
             rel='controllers/m/head/validation/e40/r01/shards/s0000/COMPLETE.json'
             ops=[dict(elapsed_seconds=10,unresolved_calls=1,elapsed_is_lower_bound=True,exact_finished_call_tokens=False,

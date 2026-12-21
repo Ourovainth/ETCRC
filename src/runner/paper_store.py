@@ -87,7 +87,11 @@ def safe_id(s):
 
 
 def contract():
+    from .paper_grade import GRADER_VERSION
     spec=read(PAPER_DIR/'protocol.json')
+    if (spec['grading']['version'] != GRADER_VERSION or spec['grading']['worker'] != 'runner.paper_grade'
+            or spec['grading']['training_dataset'] != 'math'):
+        raise ValueError('Inconsistent paper grading policy')
     if (tuple(spec['repeats']['ids']) != REPEATS or tuple(spec['repeats']['engine_seeds']) != SEEDS
             or spec['panels']['e6_timing']['repeats'] != N_REPEATS):
         raise ValueError('Inconsistent paper repeat schedule')

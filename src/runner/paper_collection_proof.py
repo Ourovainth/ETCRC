@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import re
 
+from .paper_grade import GRADER_VERSION
 from .paper_prefill_receipt import verify_receipt
 from .paper_store import check_host, digest, file_hash, read
 from .profiles import PAPER_MODELS
@@ -28,6 +29,8 @@ class CollectionProof:
     """Cache immutable host and engine evidence for the duration of one verification."""
     def __init__(self, campaign_root, manifest, campaign, release):
         check_manifest(manifest, campaign, release)
+        if manifest.get('grader') != GRADER_VERSION:
+            raise ValueError('Training archive needs the current DEER grader')
         self.root = Path(campaign_root)
         self.model = manifest['model_key']
         self.revision = manifest['revision']
@@ -82,6 +85,10 @@ class CollectionProof:
     def carrier(self, carrier):
         if carrier.get('protocol_version') != self.version:
             raise ValueError('Carrier differs from original collection manifest')
+        grade = carrier.get('grade', {})
+        if (grade.get('grader_version') != GRADER_VERSION or grade.get('correct') not in (0, 1)
+                or grade.get('status') not in ('graded', 'reviewed') or grade.get('question_id') != carrier.get('question_id')):
+            raise ValueError('Unresolved or incompatible training grade')
         self.engine(carrier.get('producer'))
 
     def archive(self, data):

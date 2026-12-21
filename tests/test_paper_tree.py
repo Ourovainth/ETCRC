@@ -16,7 +16,22 @@ from treecore.greedy_stage1 import raw_features, precommit_features
 from treecore.main_tree import MainTreeDecoder
 
 
+class TestGraderFixture:
+    """Keep synthetic tree tests runnable without a separate DEER installation."""
+    __test__ = False
+    def __enter__(self): return self
+    def __exit__(self, *args): pass
+    def start(self): pass
+    def __call__(self, q, ans):
+        return dict(question_id=q['question_id'], correct=0, grader_version=pt.GRADER_VERSION,
+                    status='graded', termination=ans['termination'])
+
+
 class Tokenizer:
+    def encode(self, text, **kwargs):
+        import re
+        return [['Wait','okay','</think>','EOS','prompt'].index(t)
+                for t in re.findall('Wait|okay|</think>|EOS|prompt', text)]
     def decode(self, ids, **kw):
         return ''.join({0:'Wait',1:'okay',2:'</think>',3:'EOS',4:'prompt'}[t] for t in ids)
 
@@ -56,6 +71,7 @@ class FakeEngine:
 
 class PaperTreeTest(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.object(pt,'Grader',TestGraderFixture))
         patcher=patch.dict(PAPER_MODELS,{'toy':{'revision':'abc','hidden_size':40}})
         patcher.start()
         self.addCleanup(patcher.stop)

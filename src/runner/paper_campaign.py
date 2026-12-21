@@ -13,23 +13,24 @@ from contextlib import ExitStack
 from .cli import check_model,encode
 from .paper_repeats import REPEATS, SEEDS, seed_for_repeat
 from .paper_environment import data_location,native_bf16_capability
-from .paper_cells import run_shard,validated_grades
+from .paper_cells import question_digest,run_shard,validated_grades
+from .paper_review import PendingGrades
 from .paper_store import (campaign_root,contract,csv_rows,digest,file_hash,json_rows,matrix_path,
                          once,put,read,release,resolve_config,select_candidate,verify_weights)
 from .profiles import PAPER_DIR,PAPER_MODELS,ROOT,paper_config
 
 METHODS=('tree','vanilla','as','random','nothinking','tale','deer','cgrs')
-TOOLS=('plan','doctor','collect','fit','validate','select','e5','e6','status','report','export','import','fidelity')
+TOOLS=('plan','doctor','collect','fit','validate','select','e5','e6','status','report','export','import','fidelity','review')
 FAMILIES=('full_hidden','cheap','pca32_hidden','pca32_hidden_plus_cheap')
 SIZES={'MATH500':500,'AMC23':40,'AIME24':30,'AIME25':30,'GPQA_D':198}
 
 
 def options():
-    p=argparse.ArgumentParser(description=__doc__)
+    p=argparse.ArgumentParser(description=__doc__,allow_abbrev=False)
     p.add_argument('command',choices=METHODS+TOOLS)
     p.add_argument('--model',choices=tuple(PAPER_MODELS))
     p.add_argument('--workspace',type=Path,default=Path(os.getenv('ETCRC_WORKSPACE',ROOT)))
-    p.add_argument('--campaign',default=os.getenv('ETCRC_CAMPAIGN','paper02_e1reuse'))
+    p.add_argument('--campaign',default=os.getenv('ETCRC_CAMPAIGN','paper02_deer'))
     p.add_argument('--runtime',type=Path);p.add_argument('--model-dir',type=Path)
     p.add_argument('--data-dir',type=Path);p.add_argument('--gpu',help='one physical GPU')
     p.add_argument('--memory',type=float,help='fraction of total device memory')
@@ -42,6 +43,9 @@ def options():
     p.add_argument('--test-only',action='store_true',help='tree: require a previously selected controller')
     p.add_argument('--epoch',type=int,choices=(40,160,600),help='validate one candidate')
     p.add_argument('--method',choices=METHODS,help='plan or fidelity method')
+    p.add_argument('--review-id', help='resolve one guarded answer by its review digest')
+    p.add_argument('--correct', type=int, choices=(0,1))
+    p.add_argument('--reason', help='explain the review decision recorded with the grade')
     p.add_argument('--background',action='store_true',help='detach worker and write a persistent log')
     p.add_argument('--bundle',type=Path);p.add_argument('--include',action='append',help='export subtree relative to campaign')
     return p
@@ -79,8 +83,6 @@ def runtime(a):
     if not 0<rt['gpu_memory_utilization']<=1:raise ValueError('Invalid GPU memory fraction')
     os.environ.update(CUDA_VISIBLE_DEVICES=rt['gpu'],HF_HUB_OFFLINE='1',VLLM_USE_V1='1',VLLM_NO_USAGE_STATS='1',
                       VLLM_WORKER_MULTIPROC_METHOD='spawn',NVIDIA_TF32_OVERRIDE='0',CUBLAS_WORKSPACE_CONFIG=':4096:8')
-    science=ROOT/'.venv-collect/bin/python'
-    if science.exists():os.environ.setdefault('ETCRC_SCIENCE_PY',str(science))
     return rt
 
 
@@ -136,7 +138,7 @@ def ident(lock,campaign,row,stage,dataset,repeat,qs,ck=None):
     digest_cfg=digest([lock,row['config_id'],stage,ck,repeat])
     return dict(campaign=campaign,release_digest=lock,stage=stage,profile='eval_ratio06_b16384',
                 config_id=row['config_id'],config_digest=digest_cfg,model_key=row['model_key'],dataset=dataset,
-                repeat=repeat,engine_seed=seed_for_repeat(repeat),panel_digest=digest([q['question_id'] for q in qs]),
+                repeat=repeat,engine_seed=seed_for_repeat(repeat),panel_digest=digest([question_digest(q) for q in qs]),
                 checkpoint_sha256=ck)
 
 
@@ -246,6 +248,7 @@ def generate_cells(a,root,row,lock,rt,valid,tests,validation=False,all_options=F
     else:cs=[selected(root,row,lock,a.campaign,valid) if cd else None]
     loops=REPEATS if all_options or a.repeat is None else [a.repeat]
     normal_size=a.batch_size or (4 if row['method'] in ('DEER','CGRS') else 8)
+    deferred=[]
     for repeat in loops:
         with Grader() as grader, ExitStack() as stack:
             eng=prepared=engine_profile=None
@@ -274,10 +277,19 @@ def generate_cells(a,root,row,lock,rt,valid,tests,validation=False,all_options=F
                             return
                         yield from eng.run(row['method'],todo,stage=stage,repeat=repeat,checkpoint=cfile,call_observer=call_observer)
                     for i,b in blocks(qs,None if all_options else a.shard):
-                        run_shard(cell/'shards'/f's{i:04d}',key,i,b,generate,grader,execution=dict(
-                            host_digest=rt['_host_digest'],command=list(sys.argv),concurrency=n,gpu=rt['gpu'],
-                            seed=seed_for_repeat(repeat),chunked_prefill=True,prefix_caching=True,tp=1))
+                        execution=dict(host_digest=rt['_host_digest'],command=list(sys.argv),concurrency=n,
+                                       gpu=rt['gpu'],seed=seed_for_repeat(repeat),chunked_prefill=True,
+                                       prefix_caching=True,tp=1)
+                        try:
+                            run_shard(cell/'shards'/f's{i:04d}',key,i,b,generate,grader,execution=execution)
+                        except PendingGrades as exc:
+                            deferred.append(str(exc))
+                            print(exc, file=sys.stderr, flush=True)
+                            continue
                         print(f'{stage} {row["config_id"]} {ds} r{repeat:02d} s{i:04d} sealed',flush=True)
+
+    if deferred:
+        raise PendingGrades(f'{len(deferred)} shards pending. {deferred[0]}')
 
 
 def run(a):
@@ -295,6 +307,9 @@ def run(a):
                     configs=[dict(id=r['config_id'],owner=r['experiment_owner'],path=str(matrix_path(root,r['output_dir']))) for r in rows],
                     source='on-disk receipt count; report verifies contents')
     lock=release(root)
+    if a.command=='review':
+        from .paper_review import reviews
+        return reviews(root,lock,a.review_id,a.correct,a.reason)
     if a.command in ('export','import'):
         from .paper_transfer import export_bundle,import_bundle
         if not a.bundle:raise ValueError('Supply --bundle')
@@ -378,6 +393,8 @@ def run(a):
 
 def main(argv=None):
     p=options();args=sys.argv[1:] if argv is None else list(argv);a=p.parse_args(args)
+    if any(v is not None for v in (a.review_id,a.correct,a.reason)) and a.command!='review':
+        p.error('Use review for review decisions')
     if a.method and a.command not in ('plan','fidelity'):p.error('--method is only used by plan or fidelity')
     if a.method and a.command=='plan' and not a.model:p.error('Choose a model for a method-specific plan')
     if a.command=='fidelity' and a.method not in ('vanilla','nothinking','tale','deer','cgrs'):p.error('Choose one of five baselines with --method')
@@ -390,6 +407,10 @@ def main(argv=None):
     if a.command not in METHODS+('validate',) and a.repeat:p.error('Invalid stage for --repeat')
     if a.command not in ('tree','collect','fit','validate','select','plan') and (a.depth!=3 or a.feature!='full_hidden'):
         p.error('Only tree configurations accept training depth or feature changes')
+    if a.command in METHODS and a.shard is not None and a.shard >= 0:
+        targets=[a.dataset] if a.dataset else SIZES
+        if any(a.shard*25 >= SIZES[dataset] for dataset in targets):
+            p.error('Shard outside selected panel. Set --dataset for dataset-specific shard numbers.')
     if a.background:
         if a.command not in METHODS+('collect','validate','e5','fit'):p.error('Background is for long-running experiments')
         import datetime

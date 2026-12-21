@@ -6,7 +6,8 @@ from pathlib import Path
 import sys
 
 from . import paper_latency as latency
-from .paper_cells import check_seal, restore_calls, run_shard, total
+from .paper_cells import check_seal, pack_calls, restore_calls, run_shard
+from .paper_review import PendingGrades
 from .paper_repeats import REPEATS, seed_for_repeat
 from .paper_store import (atomic, contract, csv_rows, digest, file_hash, json_rows,
                           once, put, put_rows, read, resolve_config)
@@ -14,6 +15,8 @@ from .profiles import PAPER_MODELS, paper_config
 
 E5_MODELS = ('qwen3-8b', 'deepseek-r1-distill-llama-8b')
 S_CONFIG = 'single_S'
+REPLAY_ATOL = 1e-4  # Only for repeated forward passes in the same right-closed bin.
+SCORE_ATOL = 1e-5   # Independent CPU verification of each saved hidden state.
 
 
 def verify_indices(evaluation, spec):
@@ -25,12 +28,16 @@ def verify_indices(evaluation, spec):
     ordered = sorted(ids['MATH500'], key=lambda q: digest([p5['selection_seed'], q]))
     if (len(set(ordered)) != p5['size'] or tuple(p5['models']) != E5_MODELS or
             p5['score_bins'] != [0, .25, .5, .75, 1] or
+            p5['source_alternative_if_measured'] is not True or p5['replay_same_bin'] is not True or
+            p5['replay_score_absolute_tolerance'] != REPLAY_ATOL or
+            p5['hidden_score_absolute_tolerance'] != SCORE_ATOL or
             csv_rows(p5['file']) != [dict(pool_order=str(i), question_id=q)
                                      for i, q in enumerate(ordered, 1)]):
         raise ValueError('E5 must use the prespecified permutation of the E1 MATH500 panel')
     timed = [dict(dataset=ds, question_id=q) for ds in latency.DATASETS for q in ids[ds]]
     if (p6['model'] != latency.MODEL or tuple(p6['methods']) != latency.METHODS or
             tuple(p6['datasets']) != latency.DATASETS or p6['concurrency'] != 1 or
+            p6['timing_protocol'] != latency.PROTOCOL or p6['first_request_cached_tokens'] != 0 or
             p6['questions'] != len(timed) or csv_rows(p6['file']) != timed):
         raise ValueError('E6 index differs from the complete E1 MATH500 and AMC23 panels')
 
@@ -49,29 +56,32 @@ def _sealed(root, folder, key, index, questions, refs, conflicts):
     loc = folder/'shards'/f's{index:04d}'
     if has_conflict(root, [folder, root/'release/lock.json'], conflicts):
         raise ValueError(f'Unresolved delivery conflict: {folder}')
-    seal = check_seal(loc, key)
+    seal = check_seal(loc, key, questions=questions)
     _verify_shard_hosts(root, seal, conflicts)
     answers, grades = [json_rows(loc/name) for name in ('answers.jsonl', 'grades.jsonl')]
     ids = [q['question_id'] for q in questions]
     if seal['shard_id'] != index or [a['question_id'] for a in answers] != ids:
         raise ValueError('Wrong question slice in audit source')
-    for a, g, q in zip(answers, grades, questions, strict=True):
-        reference = digest({k: q[k] for k in ('question_id', 'dataset', 'reference') if k in q})
-        if (g['grader_question_sha256'] != reference or a['stage'] != key['stage'] or a['repeat'] != key['repeat'] or
-                g['repeat'] != key['repeat'] or a['total_tokens'] != total(a)):
-            raise ValueError('Wrong source stage, repeat or token ledger')
     path = loc/'COMPLETE.json'
     refs[str(path.relative_to(root))] = file_hash(path)
     return loc, answers, grades
 
 
-def _vanilla_records(loc, answers, grades, source):
+def _vanilla_records(loc, answers, grades, source, model):
     by_id = {a['question_id']: {} for a in answers}
+    alternatives = {qid: {} for qid in by_id}
     for e in json_rows(loc/'events.jsonl'):
         if e['kind'] == 'sr18':
             positions = by_id[e['question_id']]
             if e['main_step'] in positions or e['actual_action'] != 'A' or e['requested_action'] != 'A':
                 raise ValueError('Duplicate or intervened Vanilla event')
+            measured, alt = e.get('alternative_measured'), e.get('alternative_id')
+            if measured is True:
+                if alt is not None and (type(alt) is not int or alt < 0 or alt in source['trigger_ids']):
+                    raise ValueError('Invalid recorded Vanilla alternative')
+                alternatives[e['question_id']][e['main_step']] = alt
+            elif measured is not False or alt is not None or model != latency.MODEL:
+                raise ValueError('Missing or inconsistent Vanilla alternative evidence')
             positions[e['main_step']] = e['candidate']
     calls = json_rows(loc/'calls.jsonl')
     out = []
@@ -98,7 +108,7 @@ def _vanilla_records(loc, answers, grades, source):
         if legal != by_id[qid]:
             raise ValueError('Vanilla event does not match the precommit trace')
         out.append(dict(question_id=qid, prompt=a['prompt_ids'], tokens=tokens,
-                        events=legal, correct=g['correct'], answer_sha256=g['answer_sha256']))
+                        events=legal, alternatives=alternatives[qid], correct=g['correct'], answer_sha256=g['answer_sha256']))
     return out
 
 
@@ -109,9 +119,16 @@ def common_point(model, rows, seed):
                                          (first['question_id'], first['prompt']) for r in rows):
         raise ValueError('E5 requires a matched prompt in all three rounds')
     qid = first['question_id']
-    candidates = [at for at, tok in first['events'].items()
-                  if all(r['events'].get(at) == tok and r['tokens'][:at] == first['tokens'][:at]
-                         for r in rows[1:])]
+    candidates = []
+    for at, tok in first['events'].items():
+        if any(r['events'].get(at) != tok or r['tokens'][:at] != first['tokens'][:at] for r in rows[1:]):
+            continue
+        # Timed Vanilla does not compute S. Else require the same legal alternative
+        # in all source rounds before applying the prespecified, outcome-blind draw.
+        measured = [r['alternatives'][at] for r in rows if at in r.get('alternatives', {})]
+        if measured and (len(measured) != len(rows) or None in measured or len(set(measured)) != 1):
+            continue
+        candidates.append(at)
     if not candidates:
         return None
     at = min(candidates, key=lambda i: (digest([seed, model, qid, i]), i))
@@ -119,6 +136,7 @@ def common_point(model, rows, seed):
     token = first['tokens'][at]
     return dict(question_id=qid, checkpoint_key=digest([model, qid, first['prompt'], prefix, token]),
                 prompt_ids=first['prompt'], prefix_ids=prefix, step=at, candidate=token,
+                source_alternative=first.get('alternatives', {}).get(at),
                 allow=[dict(repeat=r, answer_sha256=row['answer_sha256'], correct=row['correct'],
                             tokens=len(row['tokens'])-at) for r, row in zip(REPEATS, rows, strict=True)])
 
@@ -140,7 +158,7 @@ def select_panel(root, model, campaign, release, questions, checkpoint_sha, conf
             folder = test_folder(root, row, 'MATH500', rep)
             key = ident(release, campaign, row, 'E1', 'MATH500', rep, questions)
             records = _sealed(root, folder, key, index, group, refs, conflicts)
-            raw.append(_vanilla_records(*records, source))
+            raw.append(_vanilla_records(*records, source, model))
         for rows in zip(*raw, strict=True):
             p = common_point(model, rows, settings['checkpoint_seed'])
             if p:
@@ -150,7 +168,7 @@ def select_panel(root, model, campaign, release, questions, checkpoint_sha, conf
     manifest = dict(campaign=campaign, model_key=model, release_digest=release,
                     checkpoint_sha256=checkpoint_sha, source_sha256=refs, eligible=len(points),
                     shortfall=settings['target_per_model']-len(selected),
-                    points=[{k: p[k] for k in ('question_id', 'checkpoint_key', 'step', 'candidate')}
+                    points=[{k: p[k] for k in ('question_id', 'checkpoint_key', 'step', 'candidate', 'source_alternative')}
                             for p in selected])
     return manifest, selected
 
@@ -161,6 +179,19 @@ def _e5_key(manifest, repeat, questions):
                 dict(model_key=manifest['model_key'], config_id=S_CONFIG), 'E5', 'MATH500',
                 repeat, questions, manifest['checkpoint_sha256'])
     return dict(key, selection_digest=digest(manifest))
+
+
+def _check_replay(anchors, point, answer, prob):
+    key = point['checkpoint_key']
+    alt = answer['alternative_id']
+    first_alt, first_score = anchors.setdefault(key, (alt, prob))
+    same_bin = all((prob <= b) == (first_score <= b) for b in (.25, .5, .75))
+    if (alt != first_alt or not same_bin
+            or not math.isclose(prob, first_score, rel_tol=0, abs_tol=REPLAY_ATOL)):
+        raise ValueError(f"E5 replay drift for {point['question_id']} r{answer['repeat']}: "
+                         f"alternative {alt} vs {first_alt}, score {prob} vs {first_score}. "
+                         "Resume with --batch-size 1 to retry uncommitted answers.")
+    return first_score
 
 
 def run_e5(root, model, campaign, release, tests, runtime, ck, checkpoint_sha, concurrency):
@@ -178,6 +209,19 @@ def run_e5(root, model, campaign, release, tests, runtime, ck, checkpoint_sha, c
     by_id = {q['question_id']: q for q in questions}
     selected = [dict(by_id[p['question_id']], intervention={k: v for k, v in p.items() if k != 'allow'})
                 for p in points]
+    anchors, deferred = {}, []
+    if selected:
+        from .policy import Actor
+        score = Actor(ck).predict
+        source = paper_config(dict(revision=PAPER_MODELS[model]['revision']), model)['source']
+
+    def validate(q, answer):
+        point = q['intervention']
+        call, = pack_calls(answer)
+        call['question_id'] = q['question_id']
+        prob = verify_s(answer, point, call, answer['events'], source, score)
+        _check_replay(anchors, point, answer, prob)
+
     for repeat in REPEATS:
         with ExitStack() as stack:
             engine = None
@@ -192,10 +236,16 @@ def run_e5(root, model, campaign, release, tests, runtime, ck, checkpoint_sha, c
             key = _e5_key(manifest, repeat, selected)
             for i, group in blocks(selected):
                 folder = base/S_CONFIG/f'r{repeat:02d}'/'shards'/f's{i:04d}'
-                run_shard(folder, key, i, group, generate, grader,
-                          execution=dict(host_digest=runtime['_host_digest'], command=sys.argv,
-                                         concurrency=concurrency, gpu=runtime['gpu'], tp=1,
-                                         seed=seed_for_repeat(repeat)))
+                try:
+                    run_shard(folder, key, i, group, generate, grader, validate_answer=validate,
+                              execution=dict(host_digest=runtime['_host_digest'], command=sys.argv,
+                                             concurrency=concurrency, gpu=runtime['gpu'], tp=1,
+                                             seed=seed_for_repeat(repeat)))
+                except PendingGrades as exc:
+                    deferred.append(str(exc))
+                    print(exc, file=sys.stderr, flush=True)
+    if deferred:
+        raise PendingGrades(f'{len(deferred)} E5 shards pending. {deferred[0]}')
     return dict(prefixes=len(selected), pairs=len(selected)*len(REPEATS), shortfall=manifest['shortfall'])
 
 
@@ -219,9 +269,11 @@ def verify_s(a, point, call, events, source, score):
             first['alternative_id'] != ids[0] or a['alternative_id'] != ids[0] or
             ids[0] in source['trigger_ids'] or any(e.get('actual_action') == 'S' for e in events[1:])):
         raise ValueError('E5 requires one substitution at the selected trigger')
+    if point.get('source_alternative') is not None and ids[0] != point['source_alternative']:
+        raise ValueError(f"E5 alternative differs from original E1 logits for {point['question_id']}")
     prob = a['p_S']
     if (not 0 <= prob <= 1 or first['p_S'] != prob or
-            not math.isclose(score(first['precommit_hidden']), prob, abs_tol=1e-5)):
+            not math.isclose(score(first['precommit_hidden']), prob, rel_tol=0, abs_tol=SCORE_ATOL)):
         raise ValueError('Suppression score does not match the frozen controller')
     close = source['close_think_id']
     eos = source['eos_ids']
@@ -269,7 +321,7 @@ def audit_e5(root, model, campaign, release, questions, checkpoint, conflicts, r
                     prefixes=0, pairs=0, reason='no shared trigger', bins=[]), []
     source = paper_config(dict(revision=PAPER_MODELS[model]['revision']), model)['source']
     score = Actor(path).predict
-    pairs = []
+    pairs, anchors = [], {}
     for repeat in REPEATS:
         folder = base/S_CONFIG/f'r{repeat:02d}'
         by_id = {q['question_id']: q for q in questions}
@@ -284,13 +336,12 @@ def audit_e5(root, model, campaign, release, questions, checkpoint, conflicts, r
             calls = json_rows(loc/'calls.jsonl')
             for p, a, grade, call in zip(group, answers, grades, calls, strict=True):
                 prob = verify_s(a, p, call, events[p['question_id']], source, score)
-                if repeat == REPEATS[0]:
-                    p.update(p_S=prob, alternative=a['alternative_id'])
-                if p['alternative'] != a['alternative_id'] or not math.isclose(p['p_S'], prob, abs_tol=1e-5):
-                    raise ValueError('S action or controller score drift across replays')
+                p['p_S'] = _check_replay(anchors, p, a, prob)
                 allow = p['allow'][REPEATS.index(repeat)]
                 pairs.append(dict(model=model, question_id=p['question_id'], step=p['step'],
                                   checkpoint_key=p['checkpoint_key'], repeat=repeat, p_S=p['p_S'],
+                                  replay_p_S=prob, alternative_id=a['alternative_id'],
+                                  source_alternative=p['source_alternative'],
                                   A_sha256=allow['answer_sha256'], S_sha256=grade['answer_sha256'],
                                   A_tokens=allow['tokens'], S_tokens=len(a['output_ids']),
                                   A_correct=allow['correct'], S_correct=grade['correct']))

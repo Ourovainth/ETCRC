@@ -5,12 +5,7 @@ import sys
 from pathlib import Path
 from transformers import AutoTokenizer
 from runner.cli import ROOT, check_model, encode, load, panel
-from treecore.math500_policy import grade_math500, grade_paper_leaf
-
-if sys.argv[1:] == ['--paper-grader']:
-    for line in sys.stdin:
-        print(json.dumps(grade_paper_leaf(*json.loads(line))), flush=True)
-    sys.exit(0)
+from treecore.math500_policy import grade_math500
 
 rt = load(Path(sys.argv[1]))
 from runner.profiles import protocol
