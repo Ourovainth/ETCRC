@@ -52,12 +52,17 @@ class Paper(unittest.TestCase):
             list(generate(qs,None))
             receipts.append((key['repeat'],key['engine_seed'],execution['seed']))
         with tempfile.TemporaryDirectory() as tmp,patch('runner.paper_online.Online') as online, \
+             patch('runner.paper_latency.prepare') as prepare, \
+             patch('runner.paper_latency.timed_answers',return_value=[]) as timed, \
              patch('runner.paper_grade.Grader'),patch('runner.paper_campaign.run_shard',shard),redirect_stdout(io.StringIO()):
             generate_cells(a,Path(tmp),row,'lock',dict(gpu='0',_host_digest='h'),[],
                            [dict(question_id='test',dataset='math')])
         seeds=[2026103005,2026103006,2026103007]
         self.assertEqual(receipts,[(r,v,v) for r,v in enumerate(seeds,1)])
         self.assertEqual([c.kwargs['seed'] for c in online.call_args_list],seeds)
+        self.assertEqual([c.kwargs['concurrency'] for c in online.call_args_list],[1,1,1])
+        self.assertEqual(prepare.call_count,3)
+        self.assertEqual(timed.call_count,3)
 
     def test_frozen_references_match_three_round_adapter(self):
         from runner.paper_fidelity_receipt import BASELINES,_reference

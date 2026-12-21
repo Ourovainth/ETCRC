@@ -3,6 +3,7 @@ from collections import Counter, defaultdict
 import json
 from pathlib import Path
 from .paper_audits import build_audit_reports,has_conflict
+from .profiles import PAPER_MODELS
 from .paper_campaign import SIZES,blocks,controller,ident,selected,test_folder
 from .paper_repeats import REPEATS, N_REPEATS, seed_for_repeat
 from .paper_cells import check_seal,total
@@ -165,7 +166,9 @@ def _offline_cost(root,row,cd,selection,proof,conflicts):
     if has_conflict(root,proof.dependencies(),conflicts):raise ValueError('unresolved collection host conflict')
     training=read(cd/'fit/training.json')
     attempts=[e for rel in selection['validation_seals'] for e in json_rows(root/Path(rel).parent/'executions.jsonl')]
-    return dict(model=row['model_key'],shared_physical_archive=str(archive.relative_to(root)),collection_questions=len(physical),
+    roots=[p['cost']['roots'] for p in physical]
+    return dict(eligible_questions=sum(n>0 for n in roots),roots=sum(roots),selected_epoch=selection['selected_epoch'],
+                model=row['model_key'],shared_physical_archive=str(archive.relative_to(root)),collection_questions=len(physical),
                 collection_complete=len(physical)==500,collection_sampled_tokens=sum(p['cost']['gpu_sampled_tokens'] for p in physical) if physical else None,
                 collection_worker_receipts=len(workers),
                 collection_worker_coverage_questions=len({i for w in workers for i in w['completed_indices']}),
@@ -223,9 +226,8 @@ def _build(root,campaign,lock,evaluation_rows,valid=None):
                 record['selection']={k:selection[k] for k in ('selected_epoch','candidate_scores','checkpoint')}
                 if row['feature_family']=='full_hidden' and row['train_depth']=='3':
                     checkpoints[model]=(cd/'fit'/winner['file'],ck)
-                    if model in ('qwen3-8b','qwen3-32b'):
-                        try:offline[model]=_offline_cost(root,row,cd,selection,archive_proof,conf)
-                        except (KeyError,OSError,ValueError) as exc:offline[model]=dict(model=model,reason=str(exc))
+                    try:offline[model]=_offline_cost(root,row,cd,selection,archive_proof,conf)
+                    except (KeyError,OSError,ValueError) as exc:offline[model]=dict(model=model,reason=str(exc))
             except (KeyError,OSError,ValueError,TypeError,RuntimeError) as exc:
                 record['missing'].append(dict(reason=str(exc)));continue
         for ds,qs in panel.items():
@@ -294,7 +296,7 @@ def _build(root,campaign,lock,evaluation_rows,valid=None):
         put(path/'summary.json',meta)
         stages[stage]=meta
     auxiliary=build_audit_reports(root,campaign=campaign,lock=lock,checkpoints=checkpoints,evaluation_rows=evaluation_rows,conflicts=conf)
-    put(root/'reports/E6/offline_cost.json',[offline.get(m,dict(model=m,reason='missing verified main controller')) for m in ('qwen3-8b','qwen3-32b')])
+    put(root/'reports/E6/offline_cost.json',[offline.get(m,dict(model=m,reason='missing verified main controller')) for m in PAPER_MODELS])
     return dict(stages=stages,auxiliary=auxiliary,
                 unique_complete_rounds=sum(len(r['raw']) for r in cfgs.values()),
                 unique_answers_in_complete_rounds=sum(v['questions'] for r in cfgs.values() for v in r['raw']))

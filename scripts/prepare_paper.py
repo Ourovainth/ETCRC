@@ -53,9 +53,6 @@ def data_assets(data,sources,offline,check):
         item=cfg['panels'][key]
         verify(PAPER_DIR/item['file'],item['sha256'])
     refs=read(ROOT/'configs/data_sources.json')['sources']
-    for name,digest in cfg['panels']['e5_candidate_pool']['source_sha256'].items():
-        if refs[name]['sha256']!=digest: raise ValueError('Frozen parquet references disagree')
-        obtain(sources/name,refs[name]['url'],digest,offline or check)
     panels=read(ROOT/'configs/panels.json')
     valid=all((data/n).is_file() and checksum(data/n)==d for n,d in panels.items())
     if not valid and not check:
@@ -66,7 +63,10 @@ def data_assets(data,sources,offline,check):
     for name,digest in panels.items(): verify(data/name,digest)
     from runner.paper_gpqa import materialize
     paper_panel=materialize(data,PAPER_DIR,cfg['panels'],check=check)
-    print(f'Verified original panels, revised paper panel {paper_panel.name}, 7 MATH training sources and E5/E6 indices. {data}')
+    from runner.paper_audits import verify_indices
+    from runner.paper_store import json_rows
+    verify_indices(json_rows(paper_panel),cfg)
+    print(f'Verified original panels, revised paper panel {paper_panel.name} and E5/E6 E1 indices. {data}')
 
 
 def check_snapshot(path,profile):
@@ -143,9 +143,10 @@ def main():
             from runner.profiles import paper_config
             from runner.cli import check_model
             rt={**old,'model_profile':key,'revision':profile['revision'],'model_path':str(path),
-                'data_dir':str(data),'source_dir':str(sources),'e5_parquet_dir':str(sources),'gpu':args.gpu or os.getenv('ETCRC_GPU') or old.get('gpu','0'),
+                'data_dir':str(data),'source_dir':str(sources),'gpu':args.gpu or os.getenv('ETCRC_GPU') or old.get('gpu','0'),
                 'output_dir':old.get('output_dir','results/paper-v0.2'),
                 'gpu_memory_utilization':old.get('gpu_memory_utilization',.85)}
+            rt.pop('e5_parquet_dir',None)
             cfg=paper_config(rt,key)
             check_model(path,cfg,AutoTokenizer.from_pretrained(path,local_files_only=True))
             runtime.parent.mkdir(parents=True,exist_ok=True)

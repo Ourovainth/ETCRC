@@ -95,7 +95,7 @@ class ReportTests(unittest.TestCase):
             root=Path(t);cd=root/'controllers/m/head'
             put(cd/'fit/training.json',{'elapsed_seconds':3.5})
             col=root/'collection/m/k3'
-            put(col/'0000/result.json',dict(cost=dict(gpu_sampled_tokens=10)))
+            put(col/'0000/result.json',dict(cost=dict(gpu_sampled_tokens=10,roots=2)))
             from paper_test_host import fixture_collection,fixture_natural_prefill
             from runner.paper_collection_proof import CollectionProof
             from runner.paper_store import file_hash
@@ -115,7 +115,8 @@ class ReportTests(unittest.TestCase):
                       execution=dict(tp=1),generated_token_counts=dict(main=8,probe=1,estimate=0))]
             put_rows(root/Path(rel).parent/'executions.jsonl',ops)
             result=reports._offline_cost(root,dict(model_key='m',train_archive='results/paper-v0.2/{campaign_id}/collection/m/k3'),cd,
-                dict(validation_seals={rel:'h'},candidate_scores=[dict(count=1,total_tokens=9)]),proof,[])
+                dict(validation_seals={rel:'h'},selected_epoch=40,candidate_scores=[dict(count=1,total_tokens=9)]),proof,[])
+            self.assertEqual((result['eligible_questions'],result['roots'],result['selected_epoch']),(1,2,40))
             self.assertEqual(result['collection_sampled_tokens'],10)
             self.assertEqual(result['collection_worker_recorded_tokens'],12)
             self.assertEqual(result['validation_shard_attempt_wall_seconds'],30)

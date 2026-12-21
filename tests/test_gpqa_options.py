@@ -16,7 +16,7 @@ class FrozenOptions(unittest.TestCase):
         rows=self.manifest['rows']; self.assertEqual(len(rows),198)
         self.assertEqual(Counter(r['new_reference'] for r in rows.values()),dict(A=50,B=50,C=49,D=49))
         self.assertEqual(len({r['official_id'] for r in rows.values()}),198)
-        with (PAPER_DIR/self.panels['e6_timing']['file']).open(encoding='utf-8-sig') as f:
+        with (PAPER_DIR/self.rev['strata_file']).open(encoding='utf-8-sig') as f:
             timed=[rows[r['question_id']]['new_reference'] for r in csv.DictReader(f) if r['dataset']=='GPQA_D']
         self.assertEqual(Counter(timed),dict(A=3,B=3,C=2,D=2))
         self.assertEqual([k for k,r in rows.items() if LETTERS[r['old_correct_index']]!=r['legacy_reference']],['GPQA-D:DEER:143'])

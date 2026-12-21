@@ -1,464 +1,355 @@
-import json
+"""CPU-only fixtures for the E1 → E5/E6 path. No model or benchmark results."""
+from contextlib import nullcontext
+from pathlib import Path
+from types import SimpleNamespace as N
 import tempfile
 import unittest
-from contextlib import contextmanager
-from pathlib import Path
-from runner.paper_audits import (DATASETS,METHODS,SEEDS,_NaturalE5,method_order,pick_event,
-                                 run_e5,run_e6,summarize_e5)
+from unittest.mock import patch
+
+import torch
+
+from paper_test_host import fixture_shard
+from runner import paper_audits as audit, paper_latency as latency
+from runner.paper_campaign import controller, ident, test_folder as cell_path
+from runner.paper_online import Online
+from runner.paper_repeats import REPEATS
+from runner.paper_store import digest, file_hash, json_rows, put, read, resolve_config
+from runner.paper_transfer import export_bundle, import_bundle
+from runner.paper_worker import PaperWorker
+from runner.profiles import PAPER_MODELS, paper_config
+
+MODEL = latency.MODEL
+GPU = 'GPU-unit, test'
+DEV = 'GPU-unit'
+CAMPAIGN = 'cpu-test'
+LOCK = 'freeze'
+REV = PAPER_MODELS[MODEL]['revision']
+SOURCE = paper_config(dict(revision=REV), MODEL)['source']
+CUE, END, CLOSE = SOURCE['trigger_ids'][0], SOURCE['eos_ids'][0], SOURCE['close_think_id']
+HOST = digest(dict(model=MODEL, release=LOCK, revision=REV, environment=dict(fixture=True, gpu=GPU)))
+PANEL = {'MATH500': [dict(question_id=q, question=q, dataset='math', reference='x') for q in ('a', 'b')],
+         'AMC23': [dict(question_id='c', question='c', dataset='amc', reference='x')]}
 
 
-def prefill_checks():
-    from runner.paper_store import digest
-    checks=[]
-    for tags in (('0-0',),('1-1',),('2-0','2-1')):
-        for tag in tags:
-            i=int(tag[-1])
-            checks.append(dict(tag=tag,prompt=[i],returned_prompt=[i],batch=list(tags),raw=i,projected=i,tokens=[i],
-                max_logit_error=0,hidden_sha256=digest([i]),relative_hidden_l2=0.0,other_prompt_l2=1.0))
-    return checks
+def grade(q, a):
+    return dict(question_id=q['question_id'], correct=int(a['visible'] == 'x'))
 
 
-class AuditTests(unittest.TestCase):
-    def test_seeds_and_bins(self):
-        events=[dict(step=i) for i in (9,13,9830)]
-        self.assertEqual(pick_event('q','id',events),pick_event('q','id',events[::-1]))
-        ps=[dict(checkpoint_key=str(i),p_S=p,step=s) for i,(p,s) in enumerate([(0,3),(.25,9830),(.5,9),(.75,10),(1,11)])]
-        pairs=[dict(checkpoint_key=p['checkpoint_key'],repeat=r,A_correct=int(r in (1,2)),S_correct=int(r!=1),
-                    A_tokens=8,S_tokens=11) for p in ps for r in range(1,4)]
-        s=summarize_e5(ps,pairs)
-        self.assertEqual(s['at_or_after_close_boundary'],1)
-        self.assertEqual([b['prefixes'] for b in s['bins']],[2,1,1,1])
-        self.assertEqual(s['bins'][0]['both_correct_mean_tokens_saved'],-3)
-        self.assertEqual(s['bins'][0]['only_S_rate'],1/3)
-        with self.assertRaises(ValueError):summarize_e5(ps,pairs[:-1])
-        with self.assertRaises(ValueError):summarize_e5(ps,pairs+[dict(pairs[0],repeat=4)])
-        with self.assertRaises(ValueError):method_order(4)
-        with self.assertRaises(ValueError):run_e5(None,'qwen3-8b',[],None,grade=None,
-            repeat_seeds=(*SEEDS,2026103008),identity={})
-        with self.assertRaises(ValueError):run_e6(None,'qwen3-8b','Vanilla',1,4,[],None,
-            seed=2026103008,hardware={},identity={})
-        self.assertEqual(method_order(3),METHODS[2:]+METHODS[:2])
+def event(step, candidate, chosen, action):
+    return dict(kind='sr18', step=step, main_step=step, candidate=candidate,
+                requested_action=action, actual_action=action, committed_id=chosen)
 
-    def test_natural_single_action(self):
-        class Tok:
-            def decode(self,ids,**kwargs):return 'tokens'
-        ev=dict(step=1,candidate_token_id=2,observation={'logit_features':{'suppression_alternative_id':3}})
+
+class ReuseTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name)
+        self.root = self.work/'campaign'
+        self.dest = self.work/'destination'
+        self.release = dict(campaign_id=CAMPAIGN, release_digest=LOCK)
+        self.rt = dict(_host_digest=HOST, gpu='0')
+        self.ck = self.install_controller(self.root)
+        self.sha = file_hash(self.ck)
+        self.order = [dict(question_id=q) for q in ('b', 'a')]
+        index = patch.object(audit, 'csv_rows', return_value=self.order)
+        index.start()
+        self.addCleanup(index.stop)
+        self.cursor = 0
+
+    def install_controller(self, root):
+        fit = controller(root, resolve_config(MODEL, 'tree'))/'fit'
+        fit.mkdir(parents=True)
+        file = fit/'e40.pt'
+        file.write_bytes(b'test-controller')
+        put(fit/'selected.json', dict(selected_epoch=40, release_digest=LOCK,
+                                     checkpoint=dict(file=file.name, sha256=file_hash(file))))
+        return file
+
+    def make_cell(self, ds, method, rep, trigger=True):
+        qs = PANEL[ds]
+        row = resolve_config(MODEL, method)
+        key = ident(LOCK, CAMPAIGN, row, 'E1', ds, rep, qs, self.sha if method == 'ETCRC' else None)
+        loc = cell_path(self.root, row, ds, rep)/'shards/s0000'
+
+        def generate(questions):
+            for q in questions:
+                qid = q['question_id']
+                hit = trigger and method == 'Vanilla' and qid == 'a'
+                ids = [6, CUE, 8, CLOSE, END] if hit else [6, CLOSE, END]
+                trace = [event(1, CUE, CUE, 'A')] if hit else []
+                self.cursor += 20_000_000_000
+                clock = self.cursor
+                duration = (rep if method == 'Vanilla' else 1) * 1_000_000_000
+                prepared = dict(method=method, actor_preloaded=method == 'ETCRC',
+                                author_precompiled=method == 'CGRS')
+                timing = dict(protocol='E1-serial-v1', host_digest=HOST, gpu_uuid=DEV, reset=True,
+                              engine_instance='0'*32, before_pids=[2], after_pids=[2], prepared=prepared,
+                              warmup='synthetic-warmup', utc_start_ns=clock, utc_end_ns=clock+duration+40)
+                calls = [dict(role='main', ids=ids, prompt_ids=[10], limit=16384,
+                              started_ns=clock+1, finished_ns=clock+100)]
+                if method == 'CGRS':
+                    calls.append(dict(role='probe', ids=[100, 101], prompt_ids=[10, 6],
+                                      started_ns=clock+120, finished_ns=clock+175))
+                yield dict(question_id=qid, method=method, stage='E1', repeat=rep, prompt_ids=[10],
+                           output_ids=ids, calls=calls, events=trace, visible='x', G_main=len(ids),
+                           G_probe=2 if method == 'CGRS' else 0, G_estimate=0, max_active=1,
+                           prefill_requests=len(calls), seconds=duration/1e9,
+                           started_ns=clock, finished_ns=clock+duration, timing=timing)
+        fixture_shard(self.root, loc, key, 0, qs, generate, grade, gpu=GPU)
+        return loc
+
+    def report(self, conflicts=(), root=None):
+        with patch('runner.policy.Actor', return_value=N(predict=lambda h: h[0])):
+            return audit.build_audit_reports(root or self.root, campaign=CAMPAIGN, lock=LOCK,
+                checkpoints={MODEL: (self.ck, self.sha)}, evaluation_rows=sum(PANEL.values(), []),
+                conflicts=conflicts)
+
+    def replay(self):
+        generated = []
+
+        def run(method, questions, *, stage, repeat, checkpoint, call_observer):
+            self.assertEqual((method, stage, checkpoint), ('E5Suppress', 'E5', self.ck))
+            for q in questions:
+                qid, p = q['question_id'], q['intervention']
+                self.assertEqual((qid, p['prefix_ids'], p['candidate']), ('a', [6], CUE))
+                self.assertNotIn('allow', p)
+                generated.append((qid, repeat))
+                ids = [9, CLOSE, END]
+                e = dict(event(0, CUE, 9, 'S'), alternative_id=9, p_S=.25, precommit_hidden=[.25])
+                call_observer('start', qid, 'test', 'main')
+                call_observer('end', qid, 'test', 'main', len(ids))
+                yield dict(question_id=qid, stage=stage, method=method, repeat=repeat, prompt_ids=[10],
+                           prefix_length=1, checkpoint_key=p['checkpoint_key'], output_ids=ids,
+                           calls=[dict(role='main', ids=ids, prompt_ids=[10, 6], limit=16383)],
+                           events=[e], alternative_id=9, p_S=.25, candidate=CUE, termination='EOS',
+                           G_main=len(ids), G_estimate=0, G_probe=0, visible='x', engine_instance='0'*32)
+        with patch('runner.paper_online.Online', side_effect=lambda *a, **kw: nullcontext(N(run=run))), \
+             patch('runner.paper_grade.Grader', side_effect=lambda: nullcontext(grade)):
+            result = audit.run_e5(self.root, MODEL, CAMPAIGN, LOCK, PANEL['MATH500'],
+                                  self.rt, self.ck, self.sha, 1)
+        return result, generated
+
+    def test_only_s_is_generated_resume_and_portable_delivery(self):
+        for r in REPEATS:
+            self.make_cell('MATH500', 'Vanilla', r)
+        result, generated = self.replay()
+        self.assertEqual(generated, [('a', r) for r in REPEATS])
+        self.assertEqual(result, dict(prefixes=1, pairs=3, shortfall=99))
+        self.assertEqual(self.replay()[1], [])
+        self.assertEqual(self.report()['E5']['complete'], 1)
+        out = self.root/'reports/E5'
+        pairs = json_rows(out/'pairs.jsonl')
+        self.assertEqual([(p['A_tokens'], p['S_tokens']) for p in pairs], [(4, 3)]*3)
+        b = read(out/'summary.json')['complete'][0]['bins'][0]
+        self.assertEqual((b['prefixes'], b['both_correct'], b['both_correct_mean_tokens_saved']), (1, 3, 1))
+        self.assertTrue((out/(MODEL+'.svg')).is_file())
+        self.install_controller(self.dest)
+        bundle = self.work/'bundle'
+        export_bundle(self.root, bundle, ['E5_score/'+MODEL], **self.release)
+        self.assertEqual(len(list((bundle/'payload/E1_main').rglob('COMPLETE.json'))), 3)
+        import_bundle(bundle, self.dest, **self.release)
+        self.assertEqual(self.report(root=self.dest)['E5']['complete'], 1)
+        self.assertEqual(json_rows(self.dest/'reports/E5/pairs.jsonl'), pairs)
+        self.assertEqual(self.report(['E1_main/'+MODEL])['E5']['complete'], 0)
+        self.assertFalse((out/(MODEL+'.svg')).exists())
+        self.assertFalse(json_rows(out/'pairs.jsonl'))
+
+    def test_empty_and_missing_are_distinct(self):
+        for r in REPEATS[:-1]:
+            self.make_cell('MATH500', 'Vanilla', r, trigger=False)
+        with self.assertRaises(FileNotFoundError):
+            self.replay()
+        self.make_cell('MATH500', 'Vanilla', REPEATS[-1], trigger=False)
+        self.assertEqual(self.replay(), (dict(prefixes=0, pairs=0, shortfall=100), []))
+        self.assertEqual(self.report()['E5']['complete'], 1)
+        self.assertEqual(read(self.root/'reports/E5/summary.json')['complete'][0]['prefixes'], 0)
+
+    def test_no_partial_or_stale_e6_results(self):
+        for ds in latency.DATASETS:
+            for method in latency.METHODS:
+                for r in REPEATS:
+                    loc = self.make_cell(ds, method, r)
+        self.assertEqual(self.report()['E6']['complete'], 6)
+        out = self.root/'reports/E6'
+        means = read(out/'means.json')
+        self.assertEqual([m['mean_seconds'] for m in means], [2, 1, 1]*2)
+        self.assertEqual(means[1]['mean_tokens'], 5)  # includes both trial tokens
+        rows = json_rows(out/'paired_speedups.jsonl')
+        self.assertEqual(len(rows), 4)
+        self.assertEqual(rows[0]['time_speedup'], 2)
+        self.assertEqual(rows[0]['token_speedup'], 1)
+        self.assertEqual(rows[1]['token_speedup'], 5/3)
+        self.assertEqual(len(json_rows(out/'requests.jsonl')), 27)
+        self.assertEqual(self.report([str(loc.relative_to(self.root))])['E6']['complete'], 0)
+        self.assertEqual(read(out/'means.json'), [])
+        self.assertFalse(json_rows(out/'paired_speedups.jsonl'))
+        (loc/'calls.jsonl').write_bytes(b'')
+        self.assertEqual(self.report()['E6']['missing'], 1)
+        self.assertIn('checksum', read(out/'summary.json')['missing'][0]['reason'])
+
+
+class InterventionTests(unittest.TestCase):
+    def test_s_below_threshold_then_allow_and_keep_original_thinking_cap(self):
+        cfg = dict(sr18={'Wait': 0, 'But': 1}, source=dict(trigger_ids=[0, 1], close_think_id=4,
+                   eos_ids=[5]), formal_main_budget=16384, think_ratio=.6)
+        worker = PaperWorker()
+        head = N(compute_logits=lambda h: h.clone())
+        worker.get_model = lambda: head
+        worker.install_paper(cfg)
+        worker.paper_actors['frozen'] = N(family='FullHidden',
+                                           predict_tensor=lambda h, c: torch.tensor([.125]))
+        spec = dict(mode='E5Suppress', call_key='test', prefix_length=9828,
+                    expected_candidate=0, checkpoint='frozen')
+        req = N(num_tokens=9829, prompt_token_ids=[8]*9829, sampling_params=N(extra_args=dict(paper=spec)))
+        worker.model_runner = N(input_batch=N(req_ids=['r']), requests={'r': req}, seq_lens=N(np=[9829]))
+        logits = torch.tensor([[6., 5., 4., 1., 0., 0.]])
+        for expected in (2, 0, 4, 0):
+            self.assertEqual(head.compute_logits(logits).argmax().item(), expected)
+            req.num_tokens += 1
+            worker.model_runner.seq_lens.np[0] += 1
+        events = worker.take_paper_trace('test')['events']
+        self.assertEqual([e.get('actual_action') for e in events], ['S', 'A', None])
+        self.assertEqual(events[0]['p_S'], .125)
+        self.assertEqual(events[0]['precommit_hidden'], logits[0].tolist())
+        self.assertTrue(events[2]['forced_close'])
+        spec['expected_candidate'] = 1
+        req.num_tokens = worker.model_runner.seq_lens.np[0] = 9829
+        with self.assertRaisesRegex(ValueError, 'candidate drift'):
+            head.compute_logits(logits)
+
+    def test_prefill_subtracts_prefix_and_grades_complete_solution(self):
+        online = Online.__new__(Online)
+        online.cfg = paper_config(dict(revision=REV), MODEL)
+        online.seed, online.cgrs_ids, online.model_key = 2026103005, [], MODEL
+        online.tok = N(decode=lambda ids, **kwargs: ' '.join(map(str, ids)),
+                       encode=lambda text, **kwargs: list(map(int, text.split())))
+        point = dict(prompt_ids=[10], candidate=CUE, prefix_ids=[7, 6], step=2, checkpoint_key='k')
+        q = dict(PANEL['MATH500'][0], intervention=point)
+        calls = []
+
+        def submit(ids, limit, stops, spec):
+            calls.append((ids, limit, spec['prefix_length'], spec['expected_candidate']))
+            tokens = [9, CUE, CLOSE, END]
+            answer = N(prompt_token_ids=ids, outputs=[N(token_ids=tokens, stop_reason=None, finish_reason='stop')])
+            events = [dict(event(0, CUE, 9, 'S'), alternative_id=9, p_S=.2, precommit_hidden=[.2]),
+                      event(1, CUE, CUE, 'A')]
+            return answer, dict(tokens=tokens, events=events, rows=[])
+
+        with patch('runner.paper_online.encode', return_value=[10]):
+            a = online._question(q, 'E5Suppress', 'E5', 1, 'ck', submit, 1)
+        self.assertEqual(calls, [([10, 7, 6], 16382, 2, CUE)])
+        self.assertEqual((a['G_main'], a['prefill_requests']), (4, 1))
+        self.assertTrue(a['visible'].startswith('7 6 9 '))
+        from runner.paper_cells import pack_calls
+        call, = pack_calls(a)
+        call['question_id'] = q['question_id']
+        point['question_id'] = q['question_id']
+        args = (a, point, call, a['events'], SOURCE)
+        self.assertEqual(audit.verify_s(*args, lambda h: h[0]), .2)
+        with self.assertRaisesRegex(ValueError, 'frozen controller'):
+            audit.verify_s(*args, lambda h: .7)
+        with self.assertRaisesRegex(ValueError, 'Incomplete event'):
+            audit.verify_s(a, point, call, a['events'][:1], SOURCE, lambda h: h[0])
+        with self.assertRaisesRegex(ValueError, 'original budget'):
+            audit.verify_s(a, point, dict(call, limit=16384), a['events'], SOURCE, lambda h: h[0])
+
+    def test_selection_uses_only_shared_events(self):
+        row = dict(question_id='q', prompt=[4], tokens=[2, CUE, 8, CUE, END],
+                   events={1: CUE, 3: CUE}, correct=0, answer_sha256='sha')
+        changed = dict(row, tokens=[2, CUE, 18, CUE, END], correct=1)
+        result = audit.common_point(MODEL, [row, row, changed], 17)
+        self.assertEqual(result['step'], 1)
+        self.assertEqual([a['correct'] for a in result['allow']], [0, 0, 1])
+        self.assertIsNone(audit.common_point(MODEL, [row, row, dict(changed, events={})], 17))
+        switched = [dict(r, correct=1-r['correct']) for r in (row, row, changed)]
+        self.assertEqual(audit.common_point(MODEL, switched, 17)['checkpoint_key'], result['checkpoint_key'])
+
+    def test_bins_are_right_closed_and_once_per_prefix(self):
+        points = [dict(checkpoint_key=i, p_S=p) for i, p in enumerate([0., .25, .5, .75, 1.])]
+        pairs = [dict(checkpoint_key=i, repeat=r, A_correct=r <= 2, S_correct=r == 2,
+                      A_tokens=15, S_tokens=5) for i in range(5) for r in REPEATS]
+        summary = audit.summarize_e5(points, pairs)
+        self.assertEqual([b['prefixes'] for b in summary['bins']], [2, 1, 1, 1])
+        self.assertEqual(summary['bins'][0]['only_A_rate'], 1/3)
+        self.assertEqual(summary['bins'][0]['both_correct_mean_tokens_saved'], 10)
+        for invalid in (pairs[:-1], pairs+[pairs[0]], [pairs[1]]+pairs[1:]):
+            with self.assertRaises(ValueError):
+                audit.summarize_e5(points, invalid)
+        with self.assertRaises(ValueError):
+            audit.summarize_e5(points+[points[0]], pairs)
+        with self.assertRaises(ValueError):
+            audit.summarize_e5([dict(checkpoint_key=0, p_S=float('nan'))], pairs[:3])
+
+
+class TimingTests(unittest.TestCase):
+    def test_warmup_reset_and_auxiliary_calls_do_not_spawn_test_repeats(self):
+        log = []
+
         class Engine:
-            eos={4}
-            tokenizer=Tok()
-            calls=[]
-            def run_batch(self,rs):
-                self.calls.append(rs)
-                if rs[0]['capture']:return [dict(events=[ev],token_ids=[2]) for _ in rs]
-                return [dict(events=[],token_ids=[4]) for _ in rs]
-        e=Engine()
-        with tempfile.TemporaryDirectory() as t:
-            n=_NaturalE5(e,Path(t),{},None,None)
-            p=dict(prompt_token_ids=[5],prefix_ids=[1],history=[],step=1,candidate=2,alternative=3)
-            q=dict(question_id='q')
-            rows=n.pair(q,p)
-            self.assertEqual([rows[a]['output_ids'] for a in ('A','S')],[[1,2,4],[1,3,4]])
-            self.assertTrue(all(r['capture']==False for r in e.calls[-1]))
-            self.assertEqual(len({r['id'] for batch in e.calls for r in batch}),4)
-            with self.assertRaisesRegex(ValueError,'drift'):n.pair(q,dict(p,candidate=0))
+            def prepare_timing(self, method, ck):
+                log.append('prepare')
+                return dict(method=method, author_precompiled=True)
 
-    def test_run_e5_selection_and_resume(self):
-        class Fake:
-            batch_size=8
-            runs=0
-            arms=0
-            sessions=0
-            fail=True
-            @contextmanager
-            def session(self,seed):
-                self.sessions+=1
-                yield self
-            def trunks(self,qs):
-                if self.fail and qs[0]['pool_order']==9:
-                    raise RuntimeError('simulated offline')
-                self.runs+=len(qs)
-                return [dict(events=[] if q['pool_order']%2 else [dict(candidate_token_id=2,step=1,
-                       observation=dict(logit_features=dict(suppression_alternative_id=3)))],
-                       prompt_token_ids=[7],token_ids=[9,2]) for q in qs]
-            def score(self,e):return .75
-            def pair(self,q,p):
-                self.arms+=2
-                return {a:dict(G_main=4,question_id=q['question_id']) for a in ('A','S')}
-        with tempfile.TemporaryDirectory() as t:
-            pool=[dict(question_id=f'q/{i}',pool_order=i) for i in range(1,501)]
-            b=Fake()
-            def run():return run_e5(t,'qwen3-8b',pool,b,grade=lambda q,r:dict(correct=1),repeat_seeds=SEEDS,identity={})
-            with self.assertRaisesRegex(RuntimeError,'offline'):run()
-            b.fail=False
-            out=run()
-            self.assertEqual((out['prefixes'],out['pairs'],b.runs,b.arms),(100,300,200,600))
-            sessions=b.sessions
-            b.batch_size=13
-            self.assertEqual(run(),out)
-            self.assertEqual(b.sessions,sessions)
-            self.assertEqual(b.arms,600)
-            # A crash before publication can leave both grades cached. Only
-            # the arm with a changed raw answer needs another grader call.
-            from runner.paper_store import read,put
-            seal=next((Path(t)/'E5_score/qwen3-8b/paired').rglob('COMPLETE.json'))
-            seal.unlink()
-            answer=seal.parent/'A/answer.json'
-            put(answer,dict(read(answer),visible='changed'))
-            rescored=[]
-            def score(q,r):
-                rescored.append(r['arm'])
-                return dict(correct=0)
-            run_e5(t,'qwen3-8b',pool,b,grade=score,repeat_seeds=SEEDS,identity={})
-            self.assertEqual(rescored,['A'])
-            self.assertEqual((read(seal)['A_correct'],read(seal)['S_correct']),(0,1))
-            self.assertEqual(b.arms,600)
+            def reset_prefix_cache(self):
+                log.append('reset')
 
-    def test_empty_selection_requires_all_frozen_candidate_receipts(self):
-        from runner.paper_audits import _panel,_verified_points,_save,_filehash,_hash,build_audit_reports
-        from runner.profiles import PAPER_DIR
-        with tempfile.TemporaryDirectory() as t:
-            root=Path(t)
-            base=root/'E5_score/qwen3-8b'
-            _save(base/'panel/selected.json',{'points':[]})
-            self.assertEqual(build_audit_reports(root)['E5']['complete'],0)
-            from unittest.mock import patch
-            import hashlib
-            inventory=[dict(question_id=str(i),pool_order=i,question='q',normalized_question_sha256=hashlib.sha256(b'q').hexdigest()) for i in range(1,501)]
-            index=[{k:str(v) for k,v in q.items() if k!='question'} for q in inventory]
-            _save(base/'panel/pool.json',inventory)
-            ordered=[(q['question_id'],q['pool_order']) for q in inventory]
-            ident=dict(pool_index_digest=_hash(ordered),pool_digest=_hash(inventory))
-            hashes={}
-            for qid,i in ordered:
-                name=f'candidate-{i:04d}.json'
-                f=base/'panel'/name
-                _save(f,dict(question_id=qid,pool_order=i,point=None,trunk=dict(events=[],prompt_token_ids=[2],token_ids=[151645],trace=[[151645,1,151645,1,False,False]]),execution=dict(host_digest='h')))
-                hashes[name]=_filehash(f)
-            selection=dict(scanned=500,no_event=500,shortfall=100,target=100,points=[],candidate_sha256=hashes)
-            def replay():
-                with patch('runner.paper_audits._panel',return_value=({},index)):
-                    return _verified_points(base,'qwen3-8b',ident,selection,lambda f:json.loads(f.read_text()),None,lambda h:None)
-            self.assertEqual(replay(),[])
-            hashes['candidate-0500.json']='wrong'
-            with self.assertRaisesRegex(ValueError,'hash'):replay()
+            def run(self, method, questions, *, stage, repeat, checkpoint, concurrency, call_observer=None):
+                q, = questions
+                log.append((stage, q['question_id'], concurrency))
+                if stage == 'E1':
+                    assert q['measure_latency']
+                    call_observer('main')
+                    call_observer('probe')
+                    log.append('finish')
+                yield dict(question_id=q['question_id'], engine_instance='abc', max_active=1)
+        engine = Engine()
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(latency, 'check_host', return_value=dict(environment=dict(gpu=GPU))), \
+             patch.object(latency, 'check_exclusive', return_value=[1]) as guard:
+            rec = latency.prepare(engine, 'CGRS', 1, None, Path(tmp), HOST, LOCK)
+            rows = list(latency.timed_answers(engine, 'CGRS', PANEL['MATH500'], 1, None, rec, log.append))
+            self.assertEqual(guard.call_count, 4)
+            self.assertEqual(len(rows), 2)
+            self.assertEqual(log, ['prepare', ('warmup', 'synthetic-warmup', 1),
+                                   'reset', ('E1', 'a', 1), 'finish', 'main', 'probe',
+                                   'reset', ('E1', 'b', 1), 'finish', 'main', 'probe'])
+            with self.assertRaises(ValueError):
+                latency.prepare(engine, 'CGRS', 2, None, Path(tmp), 'other', LOCK)
+            engine.reset_prefix_cache = lambda: False
+            with self.assertRaisesRegex(RuntimeError, 'reset'):
+                list(latency.timed_answers(engine, 'CGRS', PANEL['MATH500'], 1, None, rec, log.append))
 
-    def test_e5_report_replays_one_prefix_and_retracts_conflicted_figure(self):
-        from types import SimpleNamespace
-        from unittest.mock import patch
-        import hashlib,sys
-        from runner.paper_audits import _hash,_save,build_audit_reports
-        from runner.profiles import PAPER_MODELS,paper_config
-        model='qwen3-8b'
-        rev=PAPER_MODELS[model]['revision']
-        src=paper_config(dict(revision=rev),model,'collect_natural_b16384')['source']
-        cand=src['trigger_ids'][0];eos=src['eos_ids'][0]
-        ev=dict(step=0,candidate_token_id=cand,observation=dict(logit_features=dict(suppression_alternative_id=2)))
-        class Backend:
-            batch_size=16
-            @contextmanager
-            def session(self,seed):yield self
-            def score(self,e):return .5
-            def trunks(self,qs):
-                out=[]
-                for q in qs:
-                    hits=q['pool_order']==1
-                    ids=[cand,eos] if hits else [eos]
-                    out.append(dict(events=[ev] if hits else [],prompt_token_ids=[3],token_ids=ids,
-                        trace=[[i,0,i,0,False,i==cand] for i in ids]))
-                return out
-            def pair(self,q,p):
-                return {a:dict(question_id=q['question_id'],G_main=2,output_ids=[i,eos],
-                    prompt_token_ids=[3],requested_action=a,action_token=i,replay=dict(token_ids=[cand],events=[ev]),
-                    continuation=dict(token_ids=[eos])) for a,i in [('A',cand),('S',2)]}
-        with tempfile.TemporaryDirectory() as t:
-            root=Path(t);b=Backend()
-            host=dict(release='lock',model=model,revision=rev)
-            h=_hash(host);uid='a'*32
-            pre=dict(model_key=model,engine='natural',host_digest=h,engine_instance=uid,checks=prefill_checks(),
-                     schema='paper-engine-prefill-v1',revision=rev,batch_checked=True)
-            b.engine=SimpleNamespace(prefill=pre)
-            _save(root/'release/hosts'/h/'environment.json',host)
-            _save(root/'release/hosts'/h/'prefill'/(uid+'.json'),pre)
-            pool=[dict(pool_order=i,question_id=str(i),question='q',reference='1',normalized_question_sha256=hashlib.sha256(b'q').hexdigest()) for i in range(1,501)]
-            index=[{k:str(q[k]) for k in ('pool_order','question_id','normalized_question_sha256')} for q in pool]
-            run_e5(root,model,pool,b,grade=lambda q,r:dict(correct=1),repeat_seeds=SEEDS,
-                identity=dict(host_digest=h,campaign='camp',release_digest='lock',checkpoint_sha256='c'))
-            with patch.dict(sys.modules,{'runner.policy':SimpleNamespace(Actor=lambda p:None)}),patch.object(_NaturalE5,'score',return_value=.5),patch('runner.paper_audits._panel',return_value=({},index)):
-                def build(conflicts=()):
-                    return build_audit_reports(root,campaign='camp',lock='lock',checkpoints={model:('fixture','c')},conflicts=conflicts)
-                self.assertEqual(build()['E5']['complete'],1)
-                fig=root/f'reports/E5/{model}.svg'
-                self.assertTrue(fig.is_file())
-                self.assertEqual(build([f'release/hosts/{h}/prefill/{uid}.json'])['E5']['complete'],0)
-                self.assertFalse(fig.exists())
-                changed=dict(pre,checks=[dict(x,max_logit_error=.1) for x in pre['checks']])
-                _save(root/'release/hosts'/h/'prefill'/(uid+'.json'),changed)
-                self.assertEqual(build()['E5']['complete'],0)
-                gap=json.loads((root/'reports/E5/summary.json').read_text())['missing']
-                self.assertIn('changed prefill',next(r['reason'] for r in gap if r['model']==model))
+    def test_speedup_uses_ratios_of_means_and_rejects_unmatched_records(self):
+        panel = {'AMC23': ['amc'], 'MATH500': ['math']}
+        records = []
+        for ds in latency.DATASETS:
+            for method in latency.METHODS:
+                for rep in REPEATS:
+                    v = method == 'Vanilla'
+                    start = 2*len(records)+1
+                    records.append(dict(dataset=ds, question_id=panel[ds][0], method=method, repeat=rep,
+                        tokens=12 if v else rep, seconds=6 if v else rep,
+                        host=HOST, gpu_uuid=DEV, start=start, end=start+1))
+        means, paired = latency.aggregate(records, panel)
+        self.assertEqual(len(means), 6)
+        self.assertEqual([r['question_id'] for r in paired], ['math', 'math'])
+        self.assertEqual((paired[0]['token_speedup'], paired[0]['time_speedup']), (6., 3.))
+        for changes in (dict(gpu_uuid='GPU-other'), dict(host='elsewhere'), dict(start=1),
+                        dict(seconds=float('nan')), dict(seconds=0), dict(tokens=0), dict(repeat=1)):
+            with self.assertRaises(ValueError):
+                latency.aggregate(records[:-1]+[dict(records[-1], **changes)], panel)
+        with self.assertRaises(ValueError):
+            latency.aggregate(records[1:], panel)
 
-    def test_e6_warmup_and_whole_block_retry(self):
-        class Fake:
-            from runner.profiles import PAPER_MODELS
-            prefill=dict(engine='online',model_key='qwen3-8b',revision=PAPER_MODELS['qwen3-8b']['revision'],schema='paper-engine-prefill-v1',
-                         host_digest='test',engine_instance='0'*32,batch_checked=True,checks=prefill_checks())
-            checkpoint=None
-            calls=[]
-            resets=0
-            fail=True
-            @contextmanager
-            def session(self,seed,concurrency):yield self
-            def reset_prefix_cache(self):self.resets+=1;return True
-            def monitor(self):return self
-            def __enter__(self):return self
-            def __exit__(self,*a):pass
-            def prepare_timing(self,m,ck):return dict(method=m,actor_preloaded=False)
-            def report(self):return dict(samples=2,exclusive=False,error=None,peak_used_MiB_by_device={'gpu':42},
-                process_samples=[dict(utc_ns=t,exclusive=False,processes=[dict(gpu='gpu',owned=False,pid=17)]) for t in (1,2**63)])
-            def run(self,m,qs,**kw):
-                self.calls.append(len(qs))
-                for i,q in enumerate(qs):
-                    if self.fail and i==7:raise RuntimeError('interrupted')
-                    yield dict(question_id=q['question_id'],stage='E6',repeat=1,method=m,engine_instance=self.prefill['engine_instance'],started_ns=(i//8)*100+i%8,
-                               finished_ns=(i//8)*100+i%8+80,G_main=6,G_estimate=2,G_probe=1,
-                               output_ids=[1]*6,calls=[dict(call_id=f'c{j:04d}',role=k,ids=[1]*n,output_ids=[1]*n)
-                                   for j,(k,n) in enumerate([('main',6),('estimate',2),('probe',1)])])
-        with tempfile.TemporaryDirectory() as t:
-            from runner.paper_audits import _panel,_hash,_save,load_e6_panel,build_audit_reports
-            from runner.profiles import PAPER_DIR,ROOT
-            from runner.paper_transfer import export_bundle,import_bundle
-            from unittest.mock import patch
-            spec,index=_panel(PAPER_DIR,'e6_timing')
-            rows=[dict(question_id=q['question_id'],dataset=q['dataset']) for q in index]
-            from runner.paper_store import contract,json_rows
-            actual=ROOT/'data'/contract()['panels']['gpqa_options_revision']['evaluation_file']
-            if actual.is_file():rows=json_rows(actual)
-            qs=load_e6_panel(PAPER_DIR,rows)
-            hw={'id':'cpu-fixture'}
-            host=dict(release='lock',model='qwen3-8b',environment=hw,revision=Fake.prefill['revision'])
-            host_id=_hash(host)
-            _save(Path(t)/'release/hosts'/host_id/'environment.json',host)
-            Fake.prefill['host_digest']=host_id
-            _save(Path(t)/'release/hosts'/host_id/'prefill'/(Fake.prefill['engine_instance']+'.json'),Fake.prefill)
-            ident=dict(host_digest=host_id,release_digest='lock',campaign='campaign',checkpoint_sha256=None)
-            from paper_test_host import fixture_fidelity
-            fixture_fidelity(Path(t),'qwen3-8b','TALE-EP',host_id)
-            b=Fake()
-            def run():return run_e6(t,'qwen3-8b','TALE-EP',8,1,qs,b,seed=SEEDS[0],hardware=hw,identity=ident)
-            with self.assertRaisesRegex(RuntimeError,'interrupted'):run()
-            self.assertEqual(len(list(Path(t).rglob('interrupted.json'))),1)
-            b.fail=False;s=run()
-            self.assertEqual(s['summary']['generated_tokens'],450)
-            self.assertEqual(s['summary']['actual_peak_concurrency'],8)
-            run()
-            self.assertEqual(b.calls,[1,50,1,50])
-            self.assertEqual(b.resets,2)
-            self.assertFalse(s['summary']['comparable'])
-            from runner.paper_audits import verify_timing_payload
-            f=next(Path(t).rglob('COMPLETE.json'))
-            record=json.loads(f.read_text())
-            ids=[q['question_id'] for q in qs]
-            verify_timing_payload(f,record,ids)
-            if actual.is_file():self.assertEqual(_hash(qs),spec['panel_digest'])
-            with tempfile.TemporaryDirectory() as outer,patch('runner.paper_audits._panel',return_value=(dict(spec,panel_digest=_hash(qs)),index)):
-                bundle=Path(outer)/'bundle'
-                dest=Path(outer)/'received'
-                export_bundle(Path(t),bundle,[str(f.parent.relative_to(t))],release_digest='lock',campaign_id='campaign')
-                import_bundle(bundle,dest,release_digest='lock',campaign_id='campaign')
-                out=build_audit_reports(dest,lock='lock',campaign='campaign',evaluation_rows=rows)
-                report=json.loads((dest/'reports/E6/summary.json').read_text())
-                self.assertEqual(out['E6']['complete'],1,[r for r in report['missing'] if r.get('reason')])
-                self.assertFalse(report['complete'][0]['comparable'])
-                out=build_audit_reports(dest,lock='lock',campaign='other-campaign',evaluation_rows=rows)
-                self.assertEqual(out['E6']['complete'],0)
-                out=build_audit_reports(dest,lock='lock',campaign='campaign',evaluation_rows=rows,
-                    conflicts=['E6_runtime/qwen3-8b/hardware.json'])
-                self.assertEqual(out['E6']['complete'],0)
-            from runner.paper_audits import GPUMonitor
-            import time
-            class BoundaryMonitor(GPUMonitor):
-                def __init__(self,fail):
-                    super().__init__('fixture')
-                    self.fail=fail
-                def poll(self):self.done.wait()
-                def sample(self):
-                    if ('final' if self.done.is_set() else 'initial') in self.fail:
-                        raise OSError('GPU query unavailable')
-                    self.peak['gpu']=42
-                    self.process_samples.append(dict(utc_ns=time.time_ns(),exclusive=True,
-                            processes=[dict(gpu='gpu',owned=True,pid=1)]))
-                    self.n+=1
-            for fail in [('initial',),('final',),('initial','final')]:
-                with self.subTest(fail=fail),tempfile.TemporaryDirectory() as tmp:
-                    from shutil import copytree
-                    tmp=Path(tmp)
-                    copytree(Path(t)/'release',tmp/'release')
-                    b.monitor=lambda:BoundaryMonitor(fail)
-                    b.calls=[]
-                    def measure():
-                        return run_e6(tmp,'qwen3-8b','TALE-EP',8,1,qs,b,seed=SEEDS[0],hardware=hw,identity=ident)
-                    measure()
-                    retry=measure()
-                    block=next(tmp.rglob('COMPLETE.json'))
-                    self.assertFalse(retry['summary']['comparable'])
-                    self.assertIn('GPU query unavailable',retry['summary']['memory']['error'])
-                    self.assertEqual(len(verify_timing_payload(block,retry,ids)),50)
-                    self.assertEqual(b.calls,[1,50])
-                    self.assertFalse(list(tmp.rglob('interrupted.json')))
-                    # Missing boundary samples without the monitor error are not valid evidence.
-                    timing_path=block.parent/next(k for k in retry['files'] if k.endswith('/timing.json'))
-                    retry['summary']['memory']['error']=None
-                    _save(timing_path,retry['summary'])
-                    with self.assertRaisesRegex(ValueError,'sampling does not span'):verify_timing_payload(block,retry,ids)
-            # Different valid prefill evidence in the timing attempt and the independently
-            # sealed host receipt must also fail export with all transport hashes updated.
-            from runner.paper_audits import _filehash
-            prekey=next(k for k in record['files'] if k.endswith('/prefill.json'))
-            snapshot=f.parent/prekey
-            original=snapshot.read_bytes()
-            changed=json.loads(original)
-            changed['checks'][0]['max_logit_error']=.001
-            _save(snapshot,changed)
-            forged=dict(record,files=dict(record['files'],**{prekey:_filehash(snapshot)}))
-            _save(f,forged)
-            with tempfile.TemporaryDirectory() as outer,patch('runner.paper_audits._panel',return_value=(dict(spec,panel_digest=_hash(qs)),index)):
-                with self.assertRaisesRegex(ValueError,'prefill snapshot'):
-                    export_bundle(Path(t),Path(outer)/'bundle',[str(f.relative_to(t))],release_digest='lock',campaign_id='campaign')
-            snapshot.write_bytes(original)
-            _save(f,record)
-            with self.assertRaisesRegex(ValueError,'provenance'):verify_timing_payload(f,record,ids[::-1])
-            rows_path=f.parent/next(key for key in record['files'] if key.endswith('/answers.json'))
-            rows=json.loads(rows_path.read_text())
-            rows[0]['calls'][0]['output_ids']=[]
-            rows_path.write_text(json.dumps(rows))
-            with self.assertRaisesRegex(ValueError,'ledger'):verify_timing_payload(f,record,ids)
-
-
-    def test_e6_comparisons_require_complete_measured_rotation(self):
-        from runner.paper_audits import _timing_means
-        from copy import deepcopy
-        blocks=[]
-        for c in (1,8):
-            for r in range(1,4):
-                for i,method in enumerate(method_order(r)):
-                    start=100*r+10*i
-                    blocks.append(dict(model='qwen3-8b',concurrency=c,method=method,repeat=r,comparable=True,
-                        utc_begin_ns=start,utc_end_ns=start+10,latency_median_seconds=1,latency_p95_seconds=2,
-                        questions_per_hour=3,generated_tokens_per_second=r))
-        means=_timing_means(deepcopy(blocks[::-1]))
-        self.assertEqual(len(means),12)
-        self.assertTrue(all(row['generated_tokens_per_second']==2 for row in means))
-        for fault in ('partial','out_of_order','overlap','backwards','missing'):
-            with self.subTest(fault=fault):
-                rows=deepcopy(blocks)
-                a,b=rows[6:8]  # First two methods of the second, rotated repeat at load 1.
-                if fault=='partial':rows.remove(a)
-                if fault=='out_of_order':
-                    for k in ('utc_begin_ns','utc_end_ns'):a[k],b[k]=b[k],a[k]
-                if fault=='overlap':b['utc_begin_ns']-=1
-                if fault=='backwards':a['utc_end_ns']=a['utc_begin_ns']-1
-                if fault=='missing':a.pop('utc_end_ns')
-                self.assertEqual([m['concurrency'] for m in _timing_means(rows)],[8]*len(METHODS))
-                invalid=[x for x in rows if x['concurrency']==1 and x['repeat']==2]
-                self.assertEqual(len(invalid),len(METHODS)-(fault=='partial'))
-                self.assertTrue(all(x['rotation_exception'] and x['block_comparable'] and not x['comparable'] for x in invalid))
-                self.assertTrue(all(x['comparable'] for x in rows if x not in invalid))
-
-    def test_e6_coordinator_means_after_incremental_delivery(self):
-        import hashlib
-        import time
-        import uuid
-        from runner.paper_audits import _panel,_save,_hash,load_e6_panel,build_audit_reports
-        from runner.paper_store import resolve_config,matrix_path,contract,json_rows,read
-        from runner.paper_transfer import export_bundle,import_bundle
-        from runner.profiles import PAPER_DIR,PAPER_MODELS,ROOT
-        from paper_test_host import fixture_fidelity
-        from unittest.mock import patch
-
-        model='qwen3-8b'
-        hardware={'fixture':'cpu'}
-        rev=PAPER_MODELS[model]['revision']
-        host=dict(release='lock',model=model,environment=hardware,revision=rev)
-        h=_hash(host)
-        class Backend:
-            checkpoint=None
-            @contextmanager
-            def session(self,seed,concurrency):
-                self.uid=uuid.uuid4().hex
-                self.prefill=dict(engine='online',model_key=model,revision=rev,schema='paper-engine-prefill-v1',
-                    host_digest=h,engine_instance=self.uid,batch_checked=concurrency==8,
-                    checks=prefill_checks()[:4 if concurrency==8 else 2])
-                _save(worker/'release/hosts'/h/'prefill'/(self.uid+'.json'),self.prefill)
-                yield self
-            def reset_prefix_cache(self):return True
-            def prepare_timing(self,m,ck):
-                result=dict(method=m,actor_preloaded=m=='ETCRC')
-                if m in ('DEER','CGRS'):
-                    path={'DEER':'vendor/upstream/DEER/vllm-deer-qwen3.py','CGRS':'vendor/upstream_patched/cgrs/crgs.py'}[m]
-                    result.update(author_source=path,author_sha256=hashlib.sha256((ROOT/path).read_bytes()).hexdigest(),author_precompiled=True)
-                return result
-            def monitor(self):return self
-            def __enter__(self):self.start=time.time_ns()
-            def __exit__(self,*args):self.end=time.time_ns()
-            def report(self):
-                return dict(samples=2,exclusive=True,error=None,peak_used_MiB_by_device={'cpu-fixture':1},
-                    process_samples=[dict(utc_ns=t,exclusive=True,processes=[dict(gpu='cpu-fixture',owned=True,pid=1)])
-                                     for t in (self.start,self.end)])
-            def run(self,m,qs,*,stage,repeat,concurrency,**kw):
-                for i,q in enumerate(qs):
-                    start=i//concurrency*100+i%concurrency
-                    yield dict(question_id=q['question_id'],stage=stage,repeat=repeat,method=m,engine_instance=self.uid,
-                        started_ns=start,finished_ns=start+80,G_main=1,G_estimate=0,G_probe=0,output_ids=[2],
-                        calls=[dict(call_id='c0000',role='main',ids=[2],output_ids=[2])])
-
-        with tempfile.TemporaryDirectory() as tmp:
-            worker,coordinator=Path(tmp)/'worker',Path(tmp)/'coordinator'
-            _save(worker/'release/hosts'/h/'environment.json',host)
-            fit=matrix_path(coordinator,resolve_config(model,'tree')['controller_dir'])/'fit'
-            fit.mkdir(parents=True)
-            ck=fit/'e40.pt'
-            ck.write_bytes(b'fixture selected checkpoint')
-            sha=hashlib.sha256(ck.read_bytes()).hexdigest()
-            _save(fit/'selected.json',dict(release_digest='lock',selected_epoch=40,checkpoint=dict(file=ck.name,sha256=sha)))
-            spec,index=_panel(PAPER_DIR,'e6_timing')
-            eval_file=ROOT/'data'/contract()['panels']['gpqa_options_revision']['evaluation_file']
-            evaluation=json_rows(eval_file) if eval_file.is_file() else [dict(question_id=q['question_id'],dataset=q['dataset']) for q in index]
-            qs=load_e6_panel(PAPER_DIR,evaluation)
-            for m in METHODS:fixture_fidelity(worker,model,m,h)
-            backend=Backend()
-            sealed=[]
-            for c in (8,1):
-                for r in range(1,4):
-                    order=list(method_order(r))
-                    if (c,r)==(8,2):order[:2]=reversed(order[:2])
-                    for m in order:
-                        identity=dict(host_digest=h,campaign='campaign',release_digest='lock',checkpoint_sha256=sha if m=='ETCRC' else None)
-                        run_e6(worker,model,m,c,r,qs,backend,seed=SEEDS[r-1],hardware=hardware,identity=identity)
-                        sealed.append(Path('E6_runtime')/model/m/f'c{c:02d}'/f'r{r:02d}'/'COMPLETE.json')
-            kwargs=dict(campaign_id='campaign',release_digest='lock')
-            with patch('runner.paper_audits._panel',return_value=(dict(spec,panel_digest=_hash(qs)),index)):
-                for i,paths in enumerate((sealed[:-1],sealed[-1:])):
-                    bundle=Path(tmp)/f'bundle-{i}'
-                    export_bundle(worker,bundle,paths,**kwargs)
-                    import_bundle(bundle,coordinator,**kwargs)
-                    build_audit_reports(coordinator,lock='lock',campaign='campaign',checkpoints={model:(ck,sha)},evaluation_rows=evaluation)
-                    output=coordinator/'reports/E6'
-                    report=read(output/'summary.json')
-                    raw=report['complete']
-                    self.assertEqual(len(raw),35+i,[x for x in report['missing'] if x.get('reason')])
-                    self.assertTrue(all(x['block_comparable'] and x['requests']==50 for x in raw))
-                    invalid=[x for x in raw if x['concurrency']==8 and x['repeat']==2]
-                    self.assertEqual(len(invalid),6)
-                    self.assertTrue(all(not x['comparable'] and 'out of rotation order' in x['rotation_exception'] for x in invalid))
-                    last=[x for x in raw if x['concurrency']==1 and x['repeat']==3]
-                    self.assertEqual(len(last),5+i)
-                    self.assertTrue(all(x['comparable']==bool(i) for x in last))
-                    means=read(output/'three_round_means.json')
-                    if i==0:
-                        self.assertEqual(means,[])
-                        self.assertTrue(all(x['rotation_exception']=='incomplete method rotation' for x in last))
-                    else:
-                        self.assertEqual({(x['concurrency'],x['method']) for x in means},{(1,m) for m in METHODS})
-                        for result in means:
-                            values=[x['questions_per_hour'] for x in raw if x['concurrency']==1 and x['method']==result['method']]
-                            self.assertEqual(result['questions_per_hour'],sum(values)/3)
+    def test_scheduler_pins_exactly_the_measured_e1_shards(self):
+        import sys
+        with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[1]/'scripts'), *sys.path]):
+            from paper_assign import assign
+        jobs = list(assign('cpu', ['z', 'a'], 'test'))
+        serial = [j for j in jobs if j['serial_latency']]
+        self.assertEqual(sum(j['expected_questions'] for j in serial), (500+40)*3*3)
+        self.assertEqual({j['site'] for j in serial}, {'a'})
+        self.assertEqual({j['science_key']['model_key'] for j in serial}, {MODEL})
+        self.assertEqual({j['argv'][2] for j in serial}, {'tree', 'vanilla', 'cgrs'})
+        self.assertEqual({j['site'] for j in jobs if not j['serial_latency']}, {'a', 'z'})

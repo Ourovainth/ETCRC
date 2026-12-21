@@ -15,12 +15,13 @@ def fixture_fidelity(root,model,method,host,release='lock'):
         (f.parent/'SHA256SUMS').write_text(file_hash(f)+'  record.json\n')
 
 
-def fixture_shard(root,folder,ident,idx,questions,generate,grade,*,host_name=None):
+def fixture_shard(root,folder,ident,idx,questions,generate,grade,*,host_name=None,gpu=None):
     from pathlib import Path
     from runner.profiles import PAPER_MODELS
     from runner.paper_fidelity_receipt import shard_method
     revision=PAPER_MODELS[ident['model_key']]['revision']
     host=dict(model=ident['model_key'],release=ident['release_digest'],environment={'fixture':True},revision=revision)
+    if gpu:host['environment']['gpu']=gpu
     if host_name:host['environment']['host']=host_name
     h=digest(host);p=Path(root)/'release/hosts'/h;put(p/'environment.json',host)
     fixture_fidelity(root,ident['model_key'],shard_method(ident),h,ident['release_digest'])
