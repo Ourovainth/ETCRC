@@ -9,7 +9,7 @@ from runner.paper_cells import run_shard
 from runner.paper_store import csv_rows,json_rows
 
 class ReportTests(unittest.TestCase):
-    def test_four_rounds_five_datasets_shared_refs(self):
+    def test_three_rounds_five_datasets_shared_refs(self):
         sizes={'MATH500':2,'AMC23':1,'AIME24':1,'AIME25':1,'GPQA_D':1}
         alias=dict(zip(('math','amc','aime','aime25','gpqa'),sizes))
         panel=[dict(dataset=d,question_id=f'{d}/{i}') for d,k in alias.items() for i in range(sizes[k])]
@@ -21,7 +21,7 @@ class ReportTests(unittest.TestCase):
                 own=row['experiment_owner']
                 for d,ds in alias.items():
                     qs=[q for q in panel if q['dataset']==d]
-                    for rep in range(1,5):
+                    for rep in (1,2,3):
                         key=ident('lock','campaign',row,own,ds,rep,qs)
                         def generate(chosen):
                             for q in chosen:
@@ -33,23 +33,41 @@ class ReportTests(unittest.TestCase):
                                            actual_action='S' if row==suppress else 'A')])
                         fixture_shard(root,folder(root,row,ds,rep)/'shards/s0000',key,0,qs,generate,
                                   lambda q,a:dict(question_id=q['question_id'],correct=int(d=='math')))
+            # A leftover directory from a four-round run must never enter the paper tables.
+            import shutil
+            source=folder(root,vanilla,'MATH500',3)
+            shutil.copytree(source,source.with_name('r04'))
             out=reports.build(root,'campaign','lock',panel)
             e1=json_rows(root/'reports/E1/macro.jsonl')[0]
             self.assertEqual(e1['accuracy_pct'],20)
             self.assertAlmostEqual(e1['total_tokens_per_question'],3.6)
-            self.assertEqual(out['unique_answers_in_complete_rounds'],48)
+            self.assertEqual(out['unique_answers_in_complete_rounds'],36)
+            self.assertEqual(out['unique_complete_rounds'],30)
+            self.assertEqual(e1['questions'],18)
+            self.assertEqual(json_rows(root/'reports/E2/missing.jsonl'),[])
             e2=json_rows(root/'reports/E2/macro.jsonl')[1]
             self.assertEqual(e2['vanilla_tokens_saved_pct'],58)
             self.assertEqual(e2['suppression_rate'],1)
             e1refs=json_rows(root/'reports/E1/refs.jsonl')
             e2refs=json_rows(root/'reports/E2/refs.jsonl')
+            self.assertEqual(len(e1refs),15)
+            self.assertEqual(len(e2refs),30)
+            self.assertFalse(any('/r04/' in r['path'] for r in e2refs))
             self.assertEqual(e1refs,[r for r in e2refs if r['generation_owner']=='E1'])
             from runner.paper_store import put
             put(root/'conflicts/test.json',dict(conflicts=[str((folder(root,suppress,'AIME24',1)/'shards/s0000/grades.jsonl').relative_to(root))]))
             out=reports.build(root,'campaign','lock',panel)
             self.assertEqual(out['stages']['E2']['macro_cells'],1)
             self.assertEqual(out['stages']['E2']['dataset_cells'],9)
-            self.assertTrue(json_rows(root/'reports/E2/missing.jsonl'))
+            gaps=json_rows(root/'reports/E2/missing.jsonl')
+            self.assertEqual([(r['dataset'],r['repeat']) for r in gaps],[('AIME24',1)])
+
+    def test_fourth_round_cannot_replace_a_missing_round(self):
+        for repeats in ((1,2,4),(1,2,3,4),(1,2,2)):
+            with self.subTest(repeats=repeats),self.assertRaises(ValueError):
+                reports.summarize_dataset([dict(repeat=r) for r in repeats])
+        with self.assertRaises(ValueError):
+            reports.read_round(None,dict(repeat=4,engine_seed=2026103008),[],None)
 
 
     def test_conflicted_training_cannot_publish_selected_controller(self):
@@ -105,3 +123,34 @@ class ReportTests(unittest.TestCase):
             self.assertEqual(result['validation_observed_attempt_tokens'],dict(main=11,probe=2,estimate=0))
             self.assertTrue(result['validation_elapsed_is_lower_bound'])
             self.assertFalse(result['validation_token_counts_complete'])
+
+
+class PreviousReportTests(unittest.TestCase):
+    def test_legacy_baselines_only_complete_first_three(self):
+        import sys
+        from runner.paper_store import put,put_rows
+        with patch.object(sys,'path',[str(Path(__file__).resolve().parents[1]/'scripts'),*sys.path]):
+            import paper_first_three as old
+        baseline=next(c for c in csv_rows('RUN_MATRIX.csv') if c['method']=='Vanilla')
+        cfg=baseline['config_id']
+        raw=[dict(config_id=cfg,method='Vanilla',model_key=baseline['model_key'],dataset=d,repeat=r,
+                  questions=n,correct=n if r in (1,4) else 0,accuracy_pct=100 if r in (1,4) else 0,
+                  G_main=n*r,G_probe=0,G_estimate=0,total_tokens_per_question=r,
+                  truncation_rate=0,legal_events=0,requested_S=0,actual_S=0,no_event_questions=n,
+                  main_budget_truncations=0,main_calls=n,probe_calls=0,estimate_calls=0)
+             for d,n in old.SIZES.items() for r in (1,2,3,4)]
+        with tempfile.TemporaryDirectory() as t,patch.object(old,'digest',return_value=old.PREVIOUS):
+            root=Path(t)
+            put(root/'release/lock.json',dict(source_digest=old.PREVIOUS,inputs={}))
+            def compute():
+                put(root/'reports/E1/summary.json',dict(campaign='trial',complete_rounds=len(raw),release_digest=old.PREVIOUS))
+                put_rows(root/'reports/E1/rounds.jsonl',raw)
+                return old.summarize(root)['results'][cfg]
+            result=compute()
+            self.assertAlmostEqual(result['macro']['accuracy_pct'],100/3)
+            self.assertEqual(result['macro']['total_tokens_per_question'],2)
+            raw.pop(2)
+            self.assertIsNone(compute()['macro'])
+            self.assertEqual(compute()['missing'],{'MATH500':[3]})
+            raw.append(raw[0])
+            with self.assertRaises(ValueError):compute()

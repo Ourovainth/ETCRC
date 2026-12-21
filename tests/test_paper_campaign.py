@@ -1,18 +1,20 @@
 from pathlib import Path
 import tempfile
+import io
+from contextlib import redirect_stderr,redirect_stdout
 from paper_test_host import fixture_shard
 import unittest
 from unittest.mock import patch
-from runner.paper_campaign import blocks,ident,test_folder as cell_folder,panels,SIZES
+from runner.paper_campaign import blocks,ident,test_folder as cell_folder,panels,SIZES,options,run,generate_cells
 from runner.paper_cells import run_shard,check_seal,validated_grades
 from runner.paper_store import (contract,csv_rows,read,digest,release,resolve_config,json_rows,
-                               select_candidate,put,put_rows,ROOT)
+                               select_candidate,put,put_rows,ROOT,campaign_root)
 from runner.profiles import PAPER_MODELS,paper_config
 
 class Paper(unittest.TestCase):
     def test_contract_coverage(self):
         spec=contract();rows=csv_rows('RUN_MATRIX.csv')
-        self.assertEqual(len(rows),84);self.assertEqual(sum(int(r['expected_test_answers']) for r in rows),268128)
+        self.assertEqual(len(rows),84);self.assertEqual(sum(int(r['expected_test_answers']) for r in rows),201096)
         self.assertEqual(len({r['config_id'] for r in rows}),84)
         self.assertEqual(sum(r['train_or_direct']=='train_select_freeze' for r in rows),21)
         for key,model in PAPER_MODELS.items():
@@ -27,6 +29,43 @@ class Paper(unittest.TestCase):
             Path('/campaign/E1_main/qwen3-8b/Qwen3-8B__ETCRC__full_hidden__k3/test/AMC23/r03'))
         with self.assertRaises(ValueError):resolve_config('qwen3-4b','tree',depth=2)
         self.assertEqual(spec['profiles']['eval_ratio06_b16384']['common_event_close_step_zero_based'],9830)
+    def test_repeat_schedule_cli_and_receipt_count(self):
+        parser=options()
+        with redirect_stderr(io.StringIO()),self.assertRaises(SystemExit):
+            parser.parse_args(['vanilla','--repeat','4'])
+        self.assertEqual(parser.parse_args(['tree','--depth','4']).depth,4)
+        with tempfile.TemporaryDirectory() as tmp:
+            root=campaign_root(tmp,'example')
+            for r in (1,2,3,4):
+                put(root/f'E1_main/model/config/test/AMC23/r{r:02d}/shards/s0000/COMPLETE.json',{})
+            for cmd in ('plan','status'):
+                info=run(parser.parse_args([cmd,'--workspace',tmp,'--campaign','example']))
+                self.assertEqual(info['complete_test_shards'],3)
+                self.assertEqual(info['repeat_ids'],[1,2,3])
+                self.assertEqual(info['engine_seeds'],[2026103005,2026103006,2026103007])
+
+    def test_default_scheduler_passes_matching_seeds(self):
+        a=options().parse_args(['vanilla','--model','qwen3-8b','--dataset','MATH500'])
+        row=resolve_config(a.model,'vanilla')
+        receipts=[]
+        def shard(path,key,i,qs,generate,grader,execution):
+            list(generate(qs,None))
+            receipts.append((key['repeat'],key['engine_seed'],execution['seed']))
+        with tempfile.TemporaryDirectory() as tmp,patch('runner.paper_online.Online') as online, \
+             patch('runner.paper_grade.Grader'),patch('runner.paper_campaign.run_shard',shard),redirect_stdout(io.StringIO()):
+            generate_cells(a,Path(tmp),row,'lock',dict(gpu='0',_host_digest='h'),[],
+                           [dict(question_id='test',dataset='math')])
+        seeds=[2026103005,2026103006,2026103007]
+        self.assertEqual(receipts,[(r,v,v) for r,v in enumerate(seeds,1)])
+        self.assertEqual([c.kwargs['seed'] for c in online.call_args_list],seeds)
+
+    def test_frozen_references_match_three_round_adapter(self):
+        from runner.paper_fidelity_receipt import BASELINES,_reference
+        for model in PAPER_MODELS:
+            for method in BASELINES:
+                record=_reference(Path('release/fidelity')/model/method)
+                self.assertEqual(record['matched_overrides']['rounds'],3)
+
     def test_data_if_installed(self):
         if not (ROOT/'data/evaluation.jsonl').exists():self.skipTest('Install panels with setup_paper.sh')
         t,v,e=panels(ROOT/'data',contract());self.assertEqual((len(t),len(v),len(e)),(500,100,798))
@@ -50,9 +89,11 @@ class Paper(unittest.TestCase):
     def test_no_accuracy_gate_tie_break(self):
         cs=[dict(epoch=e) for e in (600,160,40)]
         scores={c['epoch']:[dict(question_id='q',repeat=r,correct=0,total_tokens=500+(c['epoch']==600))
-                             for r in range(1,5)] for c in cs}
+                             for r in (1,2,3)] for c in cs}
         self.assertEqual(select_candidate(cs,scores,['q'])['selected_epoch'],40)
-        scores[600].pop()
+        scores[600].append(dict(scores[600][0],repeat=4))
+        with self.assertRaises(ValueError):select_candidate(cs,scores,['q'])
+        del scores[600][-2:]
         with self.assertRaises(ValueError):select_candidate(cs,scores,['q'])
     def test_resume_and_raw_link(self):
         row=resolve_config('qwen3-8b','deer');qs=[{'question_id':'q/1'},{'question_id':'q/2'}]

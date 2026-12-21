@@ -1,5 +1,7 @@
 # v0.2 工程验收记录 · 2026-12-11
 
+> 此页保留四轮评测版本的历史验收记录。当前三轮评测规模及命令见 [README](../README.md)。
+
 ## 外机开跑前的干净检出验收
 
 [本轮机器可读记录](verification/paper-v02/launch-recovery-integration.json) · [断点、计时与交接规则](paper-audits-and-delivery.md)

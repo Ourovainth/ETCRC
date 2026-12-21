@@ -14,8 +14,8 @@ import unicodedata
 import uuid
 
 from .cli import locked
+from .paper_repeats import N_REPEATS, REPEATS, SEEDS, seed_for_repeat
 
-SEEDS = (2026103005, 2026103006, 2026103007, 2026103008)
 DATASETS = ('MATH500','AMC23','AIME24','AIME25','GPQA_D')
 METHODS = ('Vanilla','NoThinking','TALE-EP','DEER','CGRS','ETCRC')
 
@@ -221,10 +221,10 @@ def _point(model,q,trunk,engine):
 
 
 def summarize_e5(points,pairs):
-    expected = {(p['checkpoint_key'],r) for p in points for r in range(1,5)}
+    expected = {(p['checkpoint_key'],r) for p in points for r in REPEATS}
     actual = {(p['checkpoint_key'],p['repeat']) for p in pairs}
     if actual!=expected or len(pairs)!=len(expected):
-        raise ValueError('E5 requires four independent pairs per frozen prefix')
+        raise ValueError(f'E5 requires {N_REPEATS} independent pairs per frozen prefix')
     bins = []
     for i in range(4):
         members = {p['checkpoint_key'] for p in points if (p['p_S']>=0 if i==0 else p['p_S']>i/4) and p['p_S']<=(i+1)/4}
@@ -322,7 +322,7 @@ def run_e5(root, model, pool, backend, *, grade, repeat_seeds, identity):
                      candidate_sha256={f'candidate-{i:04d}.json':_filehash(panel/f'candidate-{i:04d}.json') for i in range(1,scanned+1)}))
         questions={q['question_id']:q for q in pool}
         pairs=[]
-        for repeat,seed in enumerate(repeat_seeds,1):
+        for repeat,seed in zip(REPEATS, SEEDS):
             with ExitStack() as stack:
                 eng=None
                 for p in points:
@@ -347,7 +347,7 @@ def run_e5(root, model, pool, backend, *, grade, repeat_seeds, identity):
                                 _save(f,dict(results[a],**provenance(eng),arm=a,repeat=repeat,seed=seed,checkpoint_key=key,p_S=p['p_S'],identity=identity))
                         for a,f in zip(('A','S'),files):
                             r=_read(f)
-                            if (r['checkpoint_key'],r['repeat'],r['arm'],r['identity'])!=(key,repeat,a,identity):
+                            if (r['checkpoint_key'],r['repeat'],r['arm'],r['identity'],r['seed'])!=(key,repeat,a,identity,seed):
                                 raise ValueError('paired answer identity mismatch')
                             grade_file=f.parent/'grade.json'
                             binding=dict(question_id=q['question_id'],reference=q.get('reference'),
@@ -385,7 +385,7 @@ class E6Backend:
 
 
 def method_order(repeat):
-    if repeat not in range(1,5):
+    if repeat not in REPEATS:
         raise ValueError('invalid repeat')
     k=repeat-1
     return METHODS[k:]+METHODS[:k]
@@ -507,7 +507,7 @@ def run_e6(root, model, method, concurrency, repeat, panel, backend, *, seed, ha
     if model not in ('qwen3-8b','qwen3-32b') or method not in METHODS or concurrency not in (1,8):
         raise ValueError('invalid E6 block')
     order=method_order(repeat)
-    if seed!=SEEDS[repeat-1]:
+    if seed!=seed_for_repeat(repeat):
         raise ValueError('wrong repeat seed')
     if not hardware:
         raise ValueError('E6 requires recorded hardware')
@@ -691,7 +691,7 @@ def verify_timing_payload(f,d,ids=None):
         spec,panel=_panel(PAPER_DIR,'e6_timing')
         if task['panel_digest']!=spec['panel_digest']:raise ValueError('wrong frozen E6 panel digest')
         ids=[q['question_id'] for q in panel]
-    if c not in (1,8) or method not in METHODS or r not in range(1,5) or task['seed']!=SEEDS[r-1]:
+    if c not in (1,8) or method not in METHODS or r not in REPEATS or task['seed']!=seed_for_repeat(r):
         raise ValueError('invalid E6 task')
     def payload(suffix):
         matches=[k for k in d['files'] if k.endswith('/'+suffix+'.json')]
@@ -783,9 +783,9 @@ def _timing_means(blocks):
             row['comparable']=row['block_comparable'] and reason is None
             if row['comparable']:
                 groups.setdefault((model,method,c),[]).append(row)
-    return [dict(model=m,method=met,concurrency=c,rounds=4,
-                 **{k:sum(row[k] for row in records)/4 for k in metrics})
-            for (m,met,c),records in groups.items() if len(records)==4]
+    return [dict(model=m,method=met,concurrency=c,rounds=N_REPEATS,
+                 **{k:sum(row[k] for row in records)/N_REPEATS for k in metrics})
+            for (m,met,c),records in groups.items() if len(records)==N_REPEATS]
 
 
 def build_audit_reports(root,*,campaign=None,lock=None,checkpoints=None,evaluation_rows=(),conflicts=None):
@@ -888,7 +888,7 @@ def build_audit_reports(root,*,campaign=None,lock=None,checkpoints=None,evaluati
                     pairs=[]
                     for p in points:
                         ck=p['checkpoint_key']
-                        for r in range(1,5):
+                        for r in REPEATS:
                             seal=base/'paired'/f'r{r:02d}'/ck/'COMPLETE.json'
                             if not seal.exists():
                                 missing.append(dict(model=model,repeat=r,checkpoint=ck,reason='pair missing'));continue
@@ -912,13 +912,13 @@ def build_audit_reports(root,*,campaign=None,lock=None,checkpoints=None,evaluati
                                 if (_filehash(g)!=pair['files'][a+'/grade.json'] or _filehash(f)!=grade['answer_sha256']
                                         or _filehash(f)!=pair['files'][a+'/answer.json'] or ans['repeat']!=r
                                         or ans['checkpoint_key']!=ck or ans['arm']!=a or ans['p_S']!=p['p_S']
-                                        or ans['identity']!=identity or ans['question_id']!=p['question_id'] or ans['seed']!=SEEDS[r-1]
+                                        or ans['identity']!=identity or ans['question_id']!=p['question_id'] or ans['seed']!=seed_for_repeat(r)
                                         or grade['grader_release']!=lock or grade['correct'] not in (0,1)
                                         or ans['output_ids'][:p['step']+1]!=p['prefix_ids']+[p['candidate'] if a=='A' else p['alternative']]
                                         or len(ans['output_ids'])!=ans['G_main'] or grade['correct']!=pair[a+'_correct'] or ans['G_main']!=pair[a+'_tokens']):
                                     raise ValueError('E5 graded arm hash or content changed')
                             pairs.append(pair)
-                    if len(pairs)==4*len(points):
+                    if len(pairs)==N_REPEATS*len(points):
                         summary=summarize_e5(points,pairs)
                         complete.append(dict(model=model,**summary))
                         fig=output/(model+'.svg')
@@ -929,7 +929,7 @@ def build_audit_reports(root,*,campaign=None,lock=None,checkpoints=None,evaluati
             for model in models:
                 for method in METHODS:
                     for c in (1,8):
-                        for r in range(1,5):
+                        for r in REPEATS:
                             where=dict(model=model,method=method,concurrency=c,repeat=r)
                             f=root/'E6_runtime'/model/method/f'c{c:02d}'/f'r{r:02d}'/'COMPLETE.json'
                             if not f.exists():
@@ -940,7 +940,7 @@ def build_audit_reports(root,*,campaign=None,lock=None,checkpoints=None,evaluati
                                 panel=load_e6_panel(PAPER_DIR,evaluation_rows)
                                 ids=[q['question_id'] for q in panel]
                                 d=ref(f);task=d['task']
-                                if any(task[k]!=v for k,v in where.items()) or task['seed']!=SEEDS[r-1]:
+                                if any(task[k]!=v for k,v in where.items()) or task['seed']!=seed_for_repeat(r):
                                     raise ValueError('wrong timing block')
                                 if method=='ETCRC' and model not in checkpoints:raise ValueError('missing verified main controller')
                                 ident=dict(campaign=campaign,release_digest=lock,checkpoint_sha256=checkpoints[model][1] if method=='ETCRC' else None)
@@ -961,7 +961,7 @@ def build_audit_reports(root,*,campaign=None,lock=None,checkpoints=None,evaluati
                                 complete.append(dict(where,**d['summary'],hardware=task['hardware']))
                             except (ValueError,KeyError,TypeError,OSError,StopIteration,IndexError) as exc:
                                 missing.append(dict(where,reason=str(exc)))
-            _save(output/'four_round_means.json',_timing_means(complete))
+            _save(output/'three_round_means.json',_timing_means(complete))
         _save(output/'summary.json',dict(complete=complete,missing=missing,unestimable=unestimable,command='runner.paper_audits.build_audit_reports(campaign_root)'))
         (output/'refs.jsonl').write_text(''.join(_json(r)+'\n' for r in refs),encoding='utf-8')
         reports[kind]=dict(complete=len(complete),missing=len(missing),unestimable=len(unestimable))

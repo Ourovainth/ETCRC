@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from .paper_audits import build_audit_reports,has_conflict
 from .paper_campaign import SIZES,blocks,controller,ident,selected,test_folder
+from .paper_repeats import REPEATS, N_REPEATS, seed_for_repeat
 from .paper_cells import check_seal,total
 from .paper_store import (contract,csv_rows,file_hash,json_rows,matrix_path,put,put_rows,read)
 
@@ -20,6 +21,8 @@ def _verify_shard_hosts(root,seal,conflicts):
 
 
 def read_round(folder,identity,questions,root,conflicts=()):
+    if identity['engine_seed']!=seed_for_repeat(identity['repeat']):
+        raise ValueError('wrong engine seed for round')
     counts=Counter()
     refs=[]
     missing=[]
@@ -82,8 +85,9 @@ def read_round(folder,identity,questions,root,conflicts=()):
 
 
 def summarize_dataset(raw):
-    if len(raw)!=4 or {r['repeat'] for r in raw}!={1,2,3,4}:raise ValueError('four distinct rounds required')
-    ds={k:sum(r[k] for r in raw)/4 for k in ('accuracy_pct','total_tokens_per_question','truncation_rate')}
+    if len(raw)!=N_REPEATS or {r['repeat'] for r in raw}!=set(REPEATS):
+        raise ValueError(f'required rounds: {REPEATS}')
+    ds={k:sum(r[k] for r in raw)/N_REPEATS for k in ('accuracy_pct','total_tokens_per_question','truncation_rate')}
     counts={k:sum(r[k] for r in raw) for k in (*COSTS,'questions','correct','legal_events','requested_S','actual_S',
                                                   'no_event_questions','main_budget_truncations','main_calls','probe_calls','estimate_calls')}
     return dict(ds,**counts,**{k+'_per_question':counts[k]/counts['questions'] for k in COSTS},
@@ -226,7 +230,7 @@ def _build(root,campaign,lock,evaluation_rows,valid=None):
                 record['missing'].append(dict(reason=str(exc)));continue
         for ds,qs in panel.items():
             rounds=[]
-            for repeat in range(1,5):
+            for repeat in REPEATS:
                 folder=test_folder(root,row,ds,repeat)
                 if has_conflict(root,[folder,root/'release/lock.json'],conf):
                     record['missing'].append(dict(dataset=ds,repeat=repeat,reason='unresolved delivery conflict'));continue
@@ -239,7 +243,7 @@ def _build(root,campaign,lock,evaluation_rows,valid=None):
                     record['missing'].append(dict(dataset=ds,repeat=repeat,**gap));continue
                 data=dict(r,dataset=ds,repeat=repeat)
                 rounds.append(data);record['raw'].append(data)
-            if len(rounds)==4:dsdata[cfg,ds]=summarize_dataset(rounds)
+            if len(rounds)==N_REPEATS:dsdata[cfg,ds]=summarize_dataset(rounds)
     stages={}
     for stage in ('E1','E2','E3','E4'):
         path=root/'reports'/stage
@@ -283,7 +287,7 @@ def _build(root,campaign,lock,evaluation_rows,valid=None):
                     r['fewest_tokens_among_complete']=r['total_tokens_per_question']==min(g['total_tokens_per_question'] for g in group)
         for name,rows in [('rounds',raw),('datasets',datasets),('macro',macros),('missing',missing),('refs',refs),('controllers',selection_rows)]:
             put_rows(path/(name+'.jsonl'),rows)
-        meta=dict(campaign=campaign,release_digest=lock,macro_cells=len(macros),dataset_cells=len(datasets),
+        meta=dict(campaign=campaign,release_digest=lock,repeat_ids=list(REPEATS),macro_cells=len(macros),dataset_cells=len(datasets),
                   complete_rounds=len(raw),gaps=len(missing),accuracy_units='percent',token_units='generated tokens per question',
                   savings='equal-weight average of within-dataset percentages',macro='equal weights across five datasets',
                   command=f'python paper.py report --campaign {campaign}')

@@ -13,7 +13,7 @@ class Attempts(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root=Path(td)/'host';folder=root/'E1_main/qwen3-8b/testcase/test/GPQA_D/r01/shards/s0000'
             key=dict(model_key='qwen3-8b',config_id='testcase',release_digest='lock',campaign='t',stage='E1',
-                     profile='eval_ratio06_b16384',dataset='GPQA_D',repeat=1)
+                     profile='eval_ratio06_b16384',dataset='GPQA_D',repeat=1,engine_seed=2026103005)
             qs=[dict(question_id='q')]
             from runner.profiles import PAPER_MODELS
             host=dict(model='qwen3-8b',release='lock',revision=PAPER_MODELS['qwen3-8b']['revision'],environment={'fixture':True});h=digest(host)

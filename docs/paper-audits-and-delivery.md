@@ -20,7 +20,7 @@ python paper.py e6 --campaign trial01 --model qwen3-8b --gpu 0
 python paper.py e6 --campaign trial01 --model qwen3-32b --gpu 0
 ```
 
-每模型 48 块。只复现其中一个区块可用 `--method vanilla --repeat 1 --load 8`。正式跨方法比较使用相同硬件和约定的轮转方法次序。每块独立启动引擎，执行同方法的固定面板外预热题，排空并重置前缀缓存，再执行轮转的 50 题。ETCRC 在预热前于工作进程加载冻结头并执行一次读出，作者方法在预热时装入执行代码。每 0.2 秒加查询耗时采样设备显存和计算进程 PID，核对它们是否属于本任务进程树。未能确认独占或未达到目标并发的区块保留原值，排除出四轮速度均值。采样间隔内的短时作业及显存尖峰可能漏采。Vanilla 的端到端墙钟包含事件记录和替代 Token 查找开销。GPU 占用、初始化、暖机时间与主墙钟分列；CPU 判分不计入墙钟。中断会保留已完成题和错误，恢复时对整个区块重新计时。已完成的区块只核实内容哈希。
+每模型 36 块。只复现其中一个区块可用 `--method vanilla --repeat 1 --load 8`。正式跨方法比较使用相同硬件和约定的轮转方法次序。每块独立启动引擎，执行同方法的固定面板外预热题，排空并重置前缀缓存，再执行轮转的 50 题。ETCRC 在预热前于工作进程加载冻结头并执行一次读出，作者方法在预热时装入执行代码。每 0.2 秒加查询耗时采样设备显存和计算进程 PID，核对它们是否属于本任务进程树。未能确认独占或未达到目标并发的区块保留原值，排除出三轮速度均值。采样间隔内的短时作业及显存尖峰可能漏采。Vanilla 的端到端墙钟包含事件记录和替代 Token 查找开销。GPU 占用、初始化、暖机时间与主墙钟分列；CPU 判分不计入墙钟。中断会保留已完成题和错误，恢复时对整个区块重新计时。已完成的区块只核实内容哈希。
 
 ## 分片交付
 
@@ -48,4 +48,4 @@ python paper.py report --campaign trial01
 
 ## 报告
 
-`reports/E1/` 至 `E4/` 各有 `rounds.jsonl`、`datasets.jsonl`、`macro.jsonl`、`controllers.jsonl`、`missing.jsonl` 和 `refs.jsonl`。正式值只覆盖齐套的分母。逐集准确率以百分数表示，宏平均的五集权重相同；Token 节省率也先逐集比较 Vanilla 再等权平均。E2/E3/E4 引用 E1 的原分片。E4 在 `collection_cost.json` 区分物理采集、浅视图和估算成本。E5 保留分箱分母、仅 A/仅 S 正确率和有条件长度差，并生成各模型 SVG。E6 保留区块原值和可比的四轮均值。其 `offline_cost.json` 另列两模型共享采树的物理生成量及 GPU 小时、拟合耗时和选轮验证成本。并行分片运行时间按尝试累加，不能作为端到端历时。空报告和缺失清单也可在 CPU 上重建，不据此推断模型性能。
+`reports/E1/` 至 `E4/` 各有 `rounds.jsonl`、`datasets.jsonl`、`macro.jsonl`、`controllers.jsonl`、`missing.jsonl` 和 `refs.jsonl`。正式值只覆盖齐套的分母。逐集准确率以百分数表示，宏平均的五集权重相同；Token 节省率也先逐集比较 Vanilla 再等权平均。E2/E3/E4 引用 E1 的原分片。E4 在 `collection_cost.json` 区分物理采集、浅视图和估算成本。E5 保留分箱分母、仅 A/仅 S 正确率和有条件长度差，并生成各模型 SVG。E6 保留区块原值，可比的三轮均值写入 `reports/E6/three_round_means.json`。其 `offline_cost.json` 另列两模型共享采树的物理生成量及 GPU 小时、拟合耗时和选轮验证成本。并行分片运行时间按尝试累加，不能作为端到端历时。空报告和缺失清单也可在 CPU 上重建，不据此推断模型性能。

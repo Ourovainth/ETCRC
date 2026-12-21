@@ -24,13 +24,19 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(pick_event('q','id',events),pick_event('q','id',events[::-1]))
         ps=[dict(checkpoint_key=str(i),p_S=p,step=s) for i,(p,s) in enumerate([(0,3),(.25,9830),(.5,9),(.75,10),(1,11)])]
         pairs=[dict(checkpoint_key=p['checkpoint_key'],repeat=r,A_correct=int(r in (1,2)),S_correct=int(r!=1),
-                    A_tokens=8,S_tokens=11) for p in ps for r in range(1,5)]
+                    A_tokens=8,S_tokens=11) for p in ps for r in range(1,4)]
         s=summarize_e5(ps,pairs)
         self.assertEqual(s['at_or_after_close_boundary'],1)
         self.assertEqual([b['prefixes'] for b in s['bins']],[2,1,1,1])
         self.assertEqual(s['bins'][0]['both_correct_mean_tokens_saved'],-3)
-        self.assertEqual(s['bins'][0]['only_S_rate'],.5)
+        self.assertEqual(s['bins'][0]['only_S_rate'],1/3)
         with self.assertRaises(ValueError):summarize_e5(ps,pairs[:-1])
+        with self.assertRaises(ValueError):summarize_e5(ps,pairs+[dict(pairs[0],repeat=4)])
+        with self.assertRaises(ValueError):method_order(4)
+        with self.assertRaises(ValueError):run_e5(None,'qwen3-8b',[],None,grade=None,
+            repeat_seeds=(*SEEDS,2026103008),identity={})
+        with self.assertRaises(ValueError):run_e6(None,'qwen3-8b','Vanilla',1,4,[],None,
+            seed=2026103008,hardware={},identity={})
         self.assertEqual(method_order(3),METHODS[2:]+METHODS[:2])
 
     def test_natural_single_action(self):
@@ -85,12 +91,12 @@ class AuditTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'offline'):run()
             b.fail=False
             out=run()
-            self.assertEqual((out['prefixes'],out['pairs'],b.runs,b.arms),(100,400,200,800))
+            self.assertEqual((out['prefixes'],out['pairs'],b.runs,b.arms),(100,300,200,600))
             sessions=b.sessions
             b.batch_size=13
             self.assertEqual(run(),out)
             self.assertEqual(b.sessions,sessions)
-            self.assertEqual(b.arms,800)
+            self.assertEqual(b.arms,600)
             # A crash before publication can leave both grades cached. Only
             # the arm with a changed raw answer needs another grader call.
             from runner.paper_store import read,put
@@ -105,7 +111,7 @@ class AuditTests(unittest.TestCase):
             run_e5(t,'qwen3-8b',pool,b,grade=score,repeat_seeds=SEEDS,identity={})
             self.assertEqual(rescored,['A'])
             self.assertEqual((read(seal)['A_correct'],read(seal)['S_correct']),(0,1))
-            self.assertEqual(b.arms,800)
+            self.assertEqual(b.arms,600)
 
     def test_empty_selection_requires_all_frozen_candidate_receipts(self):
         from runner.paper_audits import _panel,_verified_points,_save,_filehash,_hash,build_audit_reports
@@ -333,7 +339,7 @@ class AuditTests(unittest.TestCase):
         from copy import deepcopy
         blocks=[]
         for c in (1,8):
-            for r in range(1,5):
+            for r in range(1,4):
                 for i,method in enumerate(method_order(r)):
                     start=100*r+10*i
                     blocks.append(dict(model='qwen3-8b',concurrency=c,method=method,repeat=r,comparable=True,
@@ -341,7 +347,7 @@ class AuditTests(unittest.TestCase):
                         questions_per_hour=3,generated_tokens_per_second=r))
         means=_timing_means(deepcopy(blocks[::-1]))
         self.assertEqual(len(means),12)
-        self.assertTrue(all(row['generated_tokens_per_second']==2.5 for row in means))
+        self.assertTrue(all(row['generated_tokens_per_second']==2 for row in means))
         for fault in ('partial','out_of_order','overlap','backwards','missing'):
             with self.subTest(fault=fault):
                 rows=deepcopy(blocks)
@@ -422,7 +428,7 @@ class AuditTests(unittest.TestCase):
             backend=Backend()
             sealed=[]
             for c in (8,1):
-                for r in range(1,5):
+                for r in range(1,4):
                     order=list(method_order(r))
                     if (c,r)==(8,2):order[:2]=reversed(order[:2])
                     for m in order:
@@ -439,15 +445,15 @@ class AuditTests(unittest.TestCase):
                     output=coordinator/'reports/E6'
                     report=read(output/'summary.json')
                     raw=report['complete']
-                    self.assertEqual(len(raw),47+i,[x for x in report['missing'] if x.get('reason')])
+                    self.assertEqual(len(raw),35+i,[x for x in report['missing'] if x.get('reason')])
                     self.assertTrue(all(x['block_comparable'] and x['requests']==50 for x in raw))
                     invalid=[x for x in raw if x['concurrency']==8 and x['repeat']==2]
                     self.assertEqual(len(invalid),6)
                     self.assertTrue(all(not x['comparable'] and 'out of rotation order' in x['rotation_exception'] for x in invalid))
-                    last=[x for x in raw if x['concurrency']==1 and x['repeat']==4]
+                    last=[x for x in raw if x['concurrency']==1 and x['repeat']==3]
                     self.assertEqual(len(last),5+i)
                     self.assertTrue(all(x['comparable']==bool(i) for x in last))
-                    means=read(output/'four_round_means.json')
+                    means=read(output/'three_round_means.json')
                     if i==0:
                         self.assertEqual(means,[])
                         self.assertTrue(all(x['rotation_exception']=='incomplete method rotation' for x in last))
@@ -455,4 +461,4 @@ class AuditTests(unittest.TestCase):
                         self.assertEqual({(x['concurrency'],x['method']) for x in means},{(1,m) for m in METHODS})
                         for result in means:
                             values=[x['questions_per_hour'] for x in raw if x['concurrency']==1 and x['method']==result['method']]
-                            self.assertEqual(result['questions_per_hour'],sum(values)/4)
+                            self.assertEqual(result['questions_per_hour'],sum(values)/3)

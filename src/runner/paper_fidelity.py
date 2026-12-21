@@ -11,6 +11,7 @@ import tempfile
 import torch
 from .cli import ROOT,check_model,encode
 from .paper import GPQA_SUFFIX,paper_author
+from .paper_repeats import N_REPEATS, SEEDS
 from .paper_online import Session
 from .profiles import PAPER_MODELS,paper_config
 
@@ -19,7 +20,7 @@ def author_fixture(model,method,dataset,*,probe_score=1.,marker=True,low_loops=0
     encode_ids=lambda text: tok.encode(text,add_special_tokens=False)
     cfg=paper_config(dict(revision=PAPER_MODELS[model]["revision"]),model)
     cfg['source']['eos_ids']=[tok.eos_token_id]
-    owner=N(cfg=cfg,tok=tok,model_key=model,seed=2026103005,cgrs_ids=cfg['cgrs_ids'])
+    owner=N(cfg=cfg,tok=tok,model_key=model,seed=SEEDS[0],cgrs_ids=cfg['cgrs_ids'])
     prompt=list(encode(tok,cfg,"Compute 2 + 2.")) if hasattr(tok,"apply_chat_template") else tok.encode("Question<think>\n")
     q=dict(question_id="toy",dataset=dataset,prompt=prompt)
     calls=[]
@@ -188,7 +189,7 @@ def report(runtime,model_key,method,destination):
                'TALE-EP':dict(estimator_T=0,estimator_limit=256,parse='first [[nonnegative ASCII integer]], missing=-1'),
                'NoThinking':dict(fixed_prefix='Okay, I think I have finished thinking.'),'Vanilla':dict(extra_calls=0)}
     relevant={paths[method],'src/runner/paper.py','src/runner/paper_worker.py','src/runner/paper_online.py','src/runner/paper_fidelity.py',
-              'src/runner/paper_rng.py','src/runner/paper_numerics.py','src/runner/prompt_baselines.py','configs/prompt_baselines.json'}
+              'src/runner/paper_repeats.py','src/runner/paper_rng.py','src/runner/paper_numerics.py','src/runner/prompt_baselines.py','configs/prompt_baselines.json'}
     if method in ('DEER','CGRS'):
         relevant.update(['vendor/methods.py','vendor/baseline58/cgrs_cpu.py','vendor/baseline58/cgrs_complete_v3.py','vendor/baseline58/cgrs_v3_components.py'])
     if method=='CGRS':relevant.add('vendor/upstream_patched/cgrs/crgs.py')
@@ -196,7 +197,7 @@ def report(runtime,model_key,method,destination):
     folder=Path(destination)/model_key/method;folder.mkdir(parents=True,exist_ok=True)
     rec=dict(model_key=model_key,model_revision=runtime['revision'],method=method,upstream=dict(version=versions[method],file=paths[method]),
              algorithm_profile=algorithm[method],matched_overrides=dict(main_temperature=0,top_p=1,B=16384,think_ratio=.6,context=32768,
-                 prompt='common panel with method-specific prefixes and probe suffixes',rng='question/round Philox',rounds=4),
+                 prompt='common panel with method-specific prefixes and probe suffixes',rng='question/round Philox',rounds=N_REPEATS),
              adapter_sha256=hashes,template_sha256=cfg['model_profile']['template_sha256'],tokenizer_sha256=cfg['model_profile']['tokenizer_sha256'],
              environment=dict(python=platform.python_version(),torch=torch.__version__,numpy=importlib.metadata.version('numpy'),
                               transformers=importlib.metadata.version('transformers')),

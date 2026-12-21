@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import tempfile
 
+from .paper_repeats import REPEATS, SEEDS, N_REPEATS
 from .profiles import PAPER_DIR, PAPER_MODELS, ROOT
 
 
@@ -87,6 +88,9 @@ def safe_id(s):
 
 def contract():
     spec=read(PAPER_DIR/'protocol.json')
+    if (tuple(spec['repeats']['ids']) != REPEATS or tuple(spec['repeats']['engine_seeds']) != SEEDS
+            or spec['panels']['e6_timing']['repeats'] != N_REPEATS):
+        raise ValueError('Inconsistent paper repeat schedule')
     for path,expected in spec['artifacts'].items():
         if file_hash(PAPER_DIR/path)!=expected: raise ValueError(f'Protocol input changed: {path}')
     for name in ('e5_candidate_pool','e6_timing'):
@@ -176,9 +180,9 @@ def verify_weights(runtime,model_key,cache):
 
 
 def select_candidate(candidates,graded,expected_qids,epochs=(40,160,600)):
-    """Require exactly the Cartesian product of validation questions and four runs."""
+    """Require exactly the Cartesian product of validation questions and the frozen runs."""
     if len(candidates)!=len(epochs) or {int(c['epoch']) for c in candidates}!=set(epochs):raise ValueError('Candidate epochs')
-    ids=set(expected_qids);expected={(q,r) for q in ids for r in range(1,5)}
+    ids=set(expected_qids);expected={(q,r) for q in ids for r in REPEATS}
     if len(ids)!=len(expected_qids) or not ids:raise ValueError('Duplicate or empty validation panel')
     scores=[]
     for c in candidates:

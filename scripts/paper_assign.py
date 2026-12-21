@@ -7,6 +7,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src'))
 from runner.paper_store import canonical, contract, csv_rows, digest, file_hash, lock, once, safe_id
+from runner.paper_repeats import REPEATS
 from runner.profiles import PAPER_MODELS
 
 CLI_METHOD = {'ETCRC':'tree','AlwaysSuppress':'as','RandomSuppress-0.5':'random','Vanilla':'vanilla',
@@ -21,8 +22,10 @@ def jobs(stage, model=None):
         for config,r in rows.items():
             method = CLI_METHOD[r['method']]
             extra = (['--feature',r['feature_family'],'--depth',r['train_depth'],'--test-only'] if method=='tree' else [])
+            if tuple(map(int,r['test_repeat_ids'].split('|'))) != REPEATS:
+                raise ValueError('Invalid test repeat IDs')
             for ds in DATASETS:
-                for repeat in map(int,r['test_repeat_ids'].split('|')):
+                for repeat in REPEATS:
                     opts = ['--dataset',ds,'--repeat',str(repeat)]
                     cells.append((r['model_key'],config,ds,repeat,None,int(r[ds]),[method,*extra,*opts],r['online_profile']))
     else:
@@ -34,8 +37,8 @@ def jobs(stage, model=None):
                 r=rows[config]
                 repeats=int(a['repeat_count'])
                 count,rem=divmod(int(a['planned_units']),repeats)
-                if rem: raise ValueError('Invalid validation cell')
-                for repeat in range(1,repeats+1):
+                if repeats != len(REPEATS) or rem: raise ValueError('Invalid validation cell')
+                for repeat in REPEATS:
                     cmd=['validate','--epoch',epoch,'--feature',r['feature_family'],'--depth',r['train_depth'],'--repeat',str(repeat)]
                     cells.append((m,config,'MATH_validation',repeat,int(epoch),count,cmd,a['stage_profile']))
             elif stage=='collect' and a['task_kind']=='collect':

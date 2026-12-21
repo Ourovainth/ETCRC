@@ -9,10 +9,12 @@ from runner.paper_campaign import options
 class StaticAssignments(unittest.TestCase):
     def test_disjoint_complete_matrix_and_retry(self):
         parser=options()
-        for stage,n,total in [('test',11424,268128),('validation',1008,25200),('collect',180,4500)]:
+        for stage,n,total in [('test',8568,201096),('validation',756,18900),('collect',180,4500)]:
             first=list(assign('example',['b','a'],stage))
             retry=list(assign('example',['a','b'],stage,attempt=2))
             self.assertEqual((len(first),sum(r['expected_questions'] for r in first)),(n,total))
+            repeats={r['science_key']['repeat'] for r in first}
+            self.assertEqual(repeats, {None} if stage=='collect' else {1,2,3})
             self.assertEqual(len({r['science_id'] for r in first}),n)
             self.assertEqual([r['science_id'] for r in first],[r['science_id'] for r in retry])
             self.assertEqual([r['assignment_id'] for r in first],[r['assignment_id'] for r in retry])

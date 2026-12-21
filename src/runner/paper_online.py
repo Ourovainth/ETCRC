@@ -9,6 +9,7 @@ import gc
 import itertools
 import json
 
+from .paper_repeats import SEEDS, seed_for_repeat
 from .paper_rng import ScientificStream
 from .cli import ROOT, encode
 
@@ -82,7 +83,7 @@ class Session:
 
 
 class Online:
-    def __init__(self,runtime,model_key,cfg=None,*,concurrency=8,seed=2026103005):
+    def __init__(self,runtime,model_key,cfg=None,*,concurrency=8,seed=SEEDS[0]):
         from .profiles import paper_config
         from vllm import LLM
         self.cfg=cfg if cfg is not None else paper_config(runtime,model_key)
@@ -177,7 +178,7 @@ class Online:
         from vllm import SamplingParams
         from vllm.sampling_params import RequestOutputKind
         repeat=int(str(repeat).removeprefix("r"))
-        if not 1<=repeat<=4 or self.seed!=2026103004+repeat:
+        if self.seed!=seed_for_repeat(repeat):
             raise ValueError("Engine seed does not match the requested repeat")
         size=concurrency if concurrency is not None else self.concurrency
         if not 1<=size<=self.concurrency or method not in METHODS:

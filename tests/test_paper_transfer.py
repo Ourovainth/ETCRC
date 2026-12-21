@@ -18,13 +18,19 @@ class DeliveryTests(unittest.TestCase):
         self.identity=dict(release_digest='freeze',campaign_id='trial')
         self.bundle=self.tmpdir/'bundle'
 
-    def shard(self,idx,ids):
-        rel=f'E1_main/m/config/test/MATH500/r01/shards/s{idx:04d}'
-        ident=dict(campaign_id='trial',release_digest='freeze',repeat=1,model_key='m',config_id='config',dataset='MATH500')
+    def shard(self,idx,ids,repeat=1,seed=2026103005):
+        rel=f'E1_main/m/config/test/MATH500/r{repeat:02d}/shards/s{idx:04d}'
+        ident=dict(campaign_id='trial',release_digest='freeze',repeat=repeat,engine_seed=seed,model_key='m',config_id='config',dataset='MATH500')
         def generate(qs):
             for q in qs:yield dict(question_id=q['question_id'],calls=[dict(role='main',ids=[1],output_ids=[1])],events=[],visible='x',G_main=1,G_probe=0,G_estimate=0)
         run_shard(self.src/rel,ident,idx,[dict(question_id=q) for q in ids],generate,lambda q,a:dict(q,correct=1))
         return rel
+
+    def test_invalid_repeats_or_seeds_cannot_be_exported(self):
+        for r,seed in ((4,2026103008),(3,2026103005)):
+            rel=self.shard(0,['a'],repeat=r,seed=seed)
+            with self.subTest(repeat=r),self.assertRaisesRegex(ValueError,'repeat'):
+                export_bundle(self.src,self.tmpdir/f'bad-{r}',[rel],**self.identity)
 
     def test_idempotent_conflicts_and_keys(self):
         rel=self.shard(0,['a/1','b'])
@@ -199,7 +205,7 @@ class DeliveryTests(unittest.TestCase):
             fit=tree.fit(archive,cd/'fit',depth=1,family='full_hidden',model_key=model,revision=rev,
                 expected_questions=2,**origin)
             for c in fit['models']:
-                for rep in range(1,5):
+                for rep in (1,2,3):
                     identity=campaign.ident('freeze','trial',row,'validation','MATH_validation',rep,valid,c['sha256'])
                     shard=cd/'validation'/c['name']/f'r{rep:02d}'/'shards/s0000'
                     fixture_shard(self.src,shard,identity,0,valid,

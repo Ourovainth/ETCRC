@@ -11,6 +11,8 @@ import tempfile
 import uuid
 from pathlib import Path, PurePosixPath
 
+from .paper_repeats import seed_for_repeat
+
 
 def _plain(name):
     if not isinstance(name, str) or not name or any(ord(c) < 32 for c in name) or '\\' in name:
@@ -337,6 +339,9 @@ def _units(root, objects):
             from .paper_cells import check_seal
             seal=check_seal(root/base)
             ident=seal['identity']
+            expected_seed=seed_for_repeat(ident['repeat'])
+            if ident.get('engine_seed')!=expected_seed:
+                raise ValueError('shard seed does not match its repeat')
             if (int(parts[i+1][1:])!=seal['shard_id'] or parts[i-1]!=f"r{ident['repeat']:02d}"
                     or parts[1]!=ident['model_key'] or parts[2]!=ident['config_id']
                     or ('test' in parts and parts[i-2]!=ident['dataset'])):
@@ -366,12 +371,13 @@ def _units(root, objects):
             verify_timing_payload(root/name,data)
         elif parts[0]=='E5_score' and 'paired' in parts:
             d=_read(root/name)
+            expected_seed=seed_for_repeat(d['repeat'])
             if parts[-2]!=d['checkpoint_key'] or parts[-3]!=f"r{d['repeat']:02d}" or set(d['files'])!={'A/answer.json','S/answer.json','A/grade.json','S/grade.json'}:
                 raise ValueError('invalid paired arm assignment')
             for arm in ('A','S'):
                 ans=_read(root/(base+arm+'/answer.json'));grade=_read(root/(base+arm+'/grade.json'))
                 unit.update(identity=ans['identity'],repeat=d['repeat'],checkpoint_key=d['checkpoint_key'],actual_answers=2)
-                if (ans['arm']!=arm or ans['checkpoint_key']!=d['checkpoint_key'] or ans['repeat']!=d['repeat']
+                if (ans['seed']!=expected_seed or ans['arm']!=arm or ans['checkpoint_key']!=d['checkpoint_key'] or ans['repeat']!=d['repeat']
                      or grade['answer_sha256']!=d['files'][arm+'/answer.json'] or grade['correct']!=d[arm+'_correct']
                      or ans['G_main']!=d[arm+'_tokens']):
                     raise ValueError('inconsistent E5 arm records')

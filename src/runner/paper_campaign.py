@@ -11,6 +11,7 @@ import sys
 import time
 from contextlib import ExitStack
 from .cli import check_model,encode
+from .paper_repeats import REPEATS, SEEDS, seed_for_repeat
 from .paper_environment import data_location,native_bf16_capability
 from .paper_cells import run_shard,validated_grades
 from .paper_store import (campaign_root,contract,csv_rows,digest,file_hash,json_rows,matrix_path,
@@ -28,14 +29,14 @@ def options():
     p.add_argument('command',choices=METHODS+TOOLS)
     p.add_argument('--model',choices=tuple(PAPER_MODELS))
     p.add_argument('--workspace',type=Path,default=Path(os.getenv('ETCRC_WORKSPACE',ROOT)))
-    p.add_argument('--campaign',default=os.getenv('ETCRC_CAMPAIGN','paper01'))
+    p.add_argument('--campaign',default=os.getenv('ETCRC_CAMPAIGN','paper01_r3'))
     p.add_argument('--runtime',type=Path);p.add_argument('--model-dir',type=Path)
     p.add_argument('--data-dir',type=Path);p.add_argument('--gpu',help='one physical GPU')
     p.add_argument('--memory',type=float,help='fraction of total device memory')
     p.add_argument('--batch-size',type=int,help='number of questions in flight')
     p.add_argument('--feature',choices=FAMILIES,default='full_hidden')
     p.add_argument('--depth',type=int,choices=(1,2,3,4),default=3)
-    p.add_argument('--repeat',type=int,choices=range(1,5))
+    p.add_argument('--repeat',type=int,choices=REPEATS)
     p.add_argument('--dataset',choices=tuple(SIZES))
     p.add_argument('--shard',type=int,help='zero-based, 25 questions per shard')
     p.add_argument('--test-only',action='store_true',help='tree: require a previously selected controller')
@@ -135,7 +136,7 @@ def ident(lock,campaign,row,stage,dataset,repeat,qs,ck=None):
     digest_cfg=digest([lock,row['config_id'],stage,ck,repeat])
     return dict(campaign=campaign,release_digest=lock,stage=stage,profile='eval_ratio06_b16384',
                 config_id=row['config_id'],config_digest=digest_cfg,model_key=row['model_key'],dataset=dataset,
-                repeat=repeat,engine_seed=2026103004+repeat,panel_digest=digest([q['question_id'] for q in qs]),
+                repeat=repeat,engine_seed=seed_for_repeat(repeat),panel_digest=digest([q['question_id'] for q in qs]),
                 checkpoint_sha256=ck)
 
 
@@ -218,7 +219,7 @@ def validate_receipts(root,row,valid,lock,campaign,verify_only=False,collection_
     all_rows={}
     for c in cs:
         graded=[]
-        for r in range(1,5):
+        for r in REPEATS:
             v=cd/'validation'/c['name']/f'r{r:02d}'
             graded+=validated_grades(v,valid,ident(lock,campaign,row,'validation','MATH_validation',r,valid,c['sha256']))
             for i,_ in blocks(valid):
@@ -242,7 +243,7 @@ def generate_cells(a,root,row,lock,rt,valid,tests,validation=False,all_options=F
         if read(cd/'fit'/'models.json').get('release_digest')!=lock:raise ValueError('Wrong training release')
         if a.epoch and not all_options:cs=[c for c in cs if c['epoch']==a.epoch]
     else:cs=[selected(root,row,lock,a.campaign,valid) if cd else None]
-    loops=range(1,5) if all_options or a.repeat is None else [a.repeat]
+    loops=REPEATS if all_options or a.repeat is None else [a.repeat]
     n=a.batch_size or (4 if row['method'] in ('DEER','CGRS') else 8)
     for repeat in loops:
         with ExitStack() as stack:
@@ -258,27 +259,29 @@ def generate_cells(a,root,row,lock,rt,valid,tests,validation=False,all_options=F
                     def generate(todo,call_observer):
                         nonlocal eng
                         if eng is None:
-                            eng=stack.enter_context(Online(rt,a.model,concurrency=n,seed=2026103004+repeat))
+                            eng=stack.enter_context(Online(rt,a.model,concurrency=n,seed=seed_for_repeat(repeat)))
                         yield from eng.run(row['method'],todo,stage=stage,repeat=repeat,checkpoint=cfile,call_observer=call_observer)
                     for i,b in blocks(qs,None if all_options else a.shard):
                         run_shard(cell/'shards'/f's{i:04d}',key,i,b,generate,grader,execution=dict(
                             host_digest=rt['_host_digest'],command=list(sys.argv),concurrency=n,gpu=rt['gpu'],
-                            seed=2026103004+repeat,chunked_prefill=True,prefix_caching=True,tp=1))
+                            seed=seed_for_repeat(repeat),chunked_prefill=True,prefix_caching=True,tp=1))
                         print(f'{stage} {row["config_id"]} {ds} r{repeat:02d} s{i:04d} sealed',flush=True)
 
 
 def run(a):
     spec=contract();root=campaign_root(a.workspace,a.campaign)
     if a.command in ('plan','status'):
+        completed=sum(1 for r in REPEATS for _ in root.glob(f'E*/*/*/test/*/r{r:02d}/shards/*/COMPLETE.json'))
+        info=dict(campaign=str(root),expected=spec['expected'],repeat_ids=list(REPEATS),
+                  engine_seeds=list(SEEDS),complete_test_shards=completed)
+        if a.command=='status':
+            return dict(info,selected=len(list(root.glob('controllers/*/*/fit/selected.json'))))
         rows=csv_rows('RUN_MATRIX.csv')
         if a.model:rows=[r for r in rows if r['model_key']==a.model]
-        if a.method:rows=[resolve_config(a.model,a.method,a.feature,a.depth)] if a.model else rows
-        return dict(campaign=str(root),expected=spec['expected'],models=list(PAPER_MODELS),
+        if a.method and a.model:rows=[resolve_config(a.model,a.method,a.feature,a.depth)]
+        return dict(info,models=list(PAPER_MODELS),
                     configs=[dict(id=r['config_id'],owner=r['experiment_owner'],path=str(matrix_path(root,r['output_dir']))) for r in rows],
-                    complete_test_shards=sum(1 for f in root.glob('E*/*/*/test/*/*/shards/*/COMPLETE.json')),
-                    source='on-disk receipt count; report verifies contents') if a.command=='plan' else dict(
-                    campaign=str(root),complete_test_shards=sum(1 for _ in root.glob('E*/*/*/test/*/*/shards/*/COMPLETE.json')),
-                    selected=len(list(root.glob('controllers/*/*/fit/selected.json'))),expected=spec['expected'])
+                    source='on-disk receipt count; report verifies contents')
     lock=release(root)
     if a.command in ('export','import'):
         from .paper_transfer import export_bundle,import_bundle
@@ -340,7 +343,7 @@ def run(a):
             attest()
             generate_cells(a,root,row,lock,rt,valid,tests,validation=True,all_options=a.command=='tree')
             if a.command=='validate' and any(x is not None for x in (a.shard,a.epoch,a.repeat)):
-                return dict(validation=str(cd/'validation'),next='select after four repeats of all candidates')
+                return dict(validation=str(cd/'validation'),next='select after three repeats of all candidates')
             validate_receipts(root,row,valid,lock,a.campaign)
             if a.command=='validate':return dict(selected=str(cd/'fit'/'selected.json'))
     if a.command in METHODS:
@@ -356,7 +359,6 @@ def run(a):
             tree_row=resolve_config(a.model,'tree');c=controller(root,tree_row)
             result=selected(root,tree_row,lock,a.campaign,valid)
             return str(c/'fit'/result['file']),result['sha256']
-        seeds=spec['repeats']['engine_seeds']
         if a.command=='e5':
             if a.model not in ('qwen3-8b','deepseek-r1-distill-llama-8b'):raise ValueError('Model not in E5 panel')
             from .paper_grade import Grader
@@ -364,9 +366,9 @@ def run(a):
             pool=load_e5_pool(PAPER_DIR,parquet);ck,h=frozen()
             cfg=paper_config(rt,a.model,'collect_natural_b16384')
             eng=E5Backend(rt,cfg,root/'E5_score'/a.model,ck,a.batch_size or 8,lambda tok,q:encode(tok,cfg,q['question']))
-            with Grader() as g:return run_e5(root,a.model,pool,eng,grade=g,repeat_seeds=seeds,identity=dict(identity,checkpoint_sha256=h))
+            with Grader() as g:return run_e5(root,a.model,pool,eng,grade=g,repeat_seeds=SEEDS,identity=dict(identity,checkpoint_sha256=h))
         panel=load_e6_panel(PAPER_DIR,tests);done=[]
-        for r in ([a.repeat] if a.repeat else range(1,5)):
+        for r in ([a.repeat] if a.repeat else REPEATS):
             for load in ([a.load] if a.load else (1,8)):
                 for m in method_order(r):
                     if a.method and m!=row['method']:continue
@@ -374,7 +376,7 @@ def run(a):
                         from .paper_fidelity_receipt import ensure_fidelity
                         ensure_fidelity(root,rt,a.model,m,lock)
                     ck,h=frozen() if m=='ETCRC' else (None,None)
-                    run_e6(root,a.model,m,load,r,panel,E6Backend(rt,a.model,ck),seed=seeds[r-1],
+                    run_e6(root,a.model,m,load,r,panel,E6Backend(rt,a.model,ck),seed=seed_for_repeat(r),
                            hardware=env,identity=dict(identity,checkpoint_sha256=h))
                     done.append([m,load,r])
         return dict(blocks=done)

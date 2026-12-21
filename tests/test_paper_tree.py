@@ -118,7 +118,7 @@ class PaperTreeTest(unittest.TestCase):
                     valid=[dict(question_id='q')]
                     if fam=='full_hidden':
                         for c in result['models']:
-                            for rep in range(1,5):
+                            for rep in (1,2,3):
                                 key=pc.ident('freeze','campaign',row,'validation','MATH_validation',rep,valid,c['sha256'])
                                 shard=base/'controller'/'validation'/c['name']/f'r{rep:02d}'/'shards/s0000'
                                 fixture_shard(base,shard,key,0,valid,lambda qs:iter([dict(question_id='q',visible='42',
