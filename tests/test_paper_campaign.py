@@ -123,3 +123,62 @@ class Paper(unittest.TestCase):
             with self.assertRaises(ValueError):fixture_shard(cell,shard,dict(key,repeat=2),0,qs,gen,grade)
             put_rows(shard/'answers.jsonl',[])
             with self.assertRaisesRegex(ValueError,'checksum'):check_seal(shard)
+
+    def test_reject_abbreviated_background_before_spawning(self):
+        from runner.paper_campaign import main
+        with tempfile.TemporaryDirectory() as tmp, patch('runner.paper_campaign.subprocess.Popen') as spawn:
+            args=['vanilla','--model','qwen3-8b','--workspace',tmp]
+            with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+                main(args+['--back'])
+            spawn.assert_not_called()
+            spawn.return_value.pid=10
+            with redirect_stdout(io.StringIO()):
+                main(args+['--background'])
+            self.assertEqual(spawn.call_args.args[0][2:],args)
+
+    def test_deferred_grade_allows_other_shards_to_finish_but_never_publishes_success(self):
+        from runner.paper_review import PendingGrades
+        args=options().parse_args(['as','--model','qwen3-8b','--dataset','MATH500'])
+        qs=[dict(question_id=str(i),dataset='math') for i in range(26)]
+        rt={'gpu':'0','_host_digest':'test'}
+        row=resolve_config(args.model,'as')
+        with tempfile.TemporaryDirectory() as tmp, patch('runner.paper_campaign.run_shard',
+                side_effect=[PendingGrades('q1'),None,None,None,None,None]) as visit, \
+                redirect_stderr(io.StringIO()),redirect_stdout(io.StringIO()),self.assertRaises(PendingGrades):
+            generate_cells(args,Path(tmp),row,'release',rt,[],qs)
+        self.assertEqual(visit.call_count,6)
+
+    def test_misrouted_answer_is_rejected_before_caching(self):
+        row=resolve_config('qwen3-8b','as')
+        qs=[dict(question_id='q',dataset='amc',reference='17')]
+        identity=ident('lock','trial',row,'E2','AMC23',1,qs)
+        for mismatch in (dict(method='Vanilla'),dict(dataset='math'),dict(stage='E1'),dict(repeat=2)):
+            with self.subTest(mismatch=mismatch), tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp)
+                def generate(qs):
+                    yield dict(question_id='q',visible='17',calls=[dict(role='main',ids=[1])],
+                               events=[],G_main=1,G_probe=0,G_estimate=0,**mismatch)
+                with self.assertRaisesRegex(ValueError,'Wrong method'):
+                    fixture_shard(root,root/'cell/shards/s0000',identity,0,qs,generate,
+                                  lambda q,a:dict(question_id='q',correct=1))
+                self.assertFalse(list(root.rglob('answer.json')))
+
+    def test_sealed_validation_and_report_are_bound_to_reference_and_question(self):
+        from runner.paper_reports import read_round
+        qs=[dict(question_id='q',dataset='math',question='2+4?',reference='6')]
+        for stage,ds,method in [('validation','MATH_validation','tree'),('E2','MATH500','as')]:
+            with self.subTest(stage=stage),tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp)
+                row=resolve_config('qwen3-8b',method)
+                key=ident('lock','test',row,stage,ds,1,qs,'frozen' if stage=='validation' else None)
+                cell=root/'cell'
+                def generate(qs):
+                    yield dict(question_id='q',visible='6',termination='EOS',events=[],G_main=1,
+                               G_probe=0,G_estimate=0,calls=[dict(role='main',ids=[1])])
+                fixture_shard(root,cell/'shards/s0000',key,0,qs,generate,lambda q,a:dict(question_id='q',correct=1))
+                for altered in ([dict(qs[0],reference='7')],[dict(qs[0],question='2+5?')]):
+                    with self.assertRaisesRegex(ValueError,'reference'):
+                        if stage=='validation':
+                            validated_grades(cell,altered,key)
+                        else:
+                            read_round(cell,key,altered,root)

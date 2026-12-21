@@ -13,7 +13,7 @@ from runner import paper_audits as audit, paper_latency as latency
 from runner.paper_campaign import controller, ident, test_folder as cell_path
 from runner.paper_online import Online
 from runner.paper_repeats import REPEATS
-from runner.paper_store import digest, file_hash, json_rows, put, read, resolve_config
+from runner.paper_store import digest, file_hash, json_rows, put, put_rows, read, resolve_config
 from runner.paper_transfer import export_bundle, import_bundle
 from runner.paper_worker import PaperWorker
 from runner.profiles import PAPER_MODELS, paper_config
@@ -66,7 +66,7 @@ class ReuseTests(unittest.TestCase):
                                      checkpoint=dict(file=file.name, sha256=file_hash(file))))
         return file
 
-    def make_cell(self, ds, method, rep, trigger=True):
+    def make_cell(self, ds, method, rep, trigger=True, source_alt=None):
         qs = PANEL[ds]
         row = resolve_config(MODEL, method)
         key = ident(LOCK, CAMPAIGN, row, 'E1', ds, rep, qs, self.sha if method == 'ETCRC' else None)
@@ -77,19 +77,21 @@ class ReuseTests(unittest.TestCase):
                 qid = q['question_id']
                 hit = trigger and method == 'Vanilla' and qid == 'a'
                 ids = [6, CUE, 8, CLOSE, END] if hit else [6, CLOSE, END]
-                trace = [event(1, CUE, CUE, 'A')] if hit else []
+                trace = [dict(event(1, CUE, CUE, 'A'), alternative_measured=source_alt is not None,
+                              alternative_id=source_alt)] if hit else []
                 self.cursor += 20_000_000_000
                 clock = self.cursor
                 duration = (rep if method == 'Vanilla' else 1) * 1_000_000_000
                 prepared = dict(method=method, actor_preloaded=method == 'ETCRC',
                                 author_precompiled=method == 'CGRS')
-                timing = dict(protocol='E1-serial-v1', host_digest=HOST, gpu_uuid=DEV, reset=True,
+                timing = dict(protocol='E1-serial-v2', host_digest=HOST, gpu_uuid=DEV, reset_requested=True,
+                              first_cached_tokens=0,
                               engine_instance='0'*32, before_pids=[2], after_pids=[2], prepared=prepared,
                               warmup='synthetic-warmup', utc_start_ns=clock, utc_end_ns=clock+duration+40)
-                calls = [dict(role='main', ids=ids, prompt_ids=[10], limit=16384,
+                calls = [dict(role='main', ids=ids, prompt_ids=[10], limit=16384, num_cached_tokens=0,
                               started_ns=clock+1, finished_ns=clock+100)]
                 if method == 'CGRS':
-                    calls.append(dict(role='probe', ids=[100, 101], prompt_ids=[10, 6],
+                    calls.append(dict(role='probe', ids=[100, 101], prompt_ids=[10, 6], num_cached_tokens=1,
                                       started_ns=clock+120, finished_ns=clock+175))
                 yield dict(question_id=qid, method=method, stage='E1', repeat=rep, prompt_ids=[10],
                            output_ids=ids, calls=calls, events=trace, visible='x', G_main=len(ids),
@@ -105,7 +107,7 @@ class ReuseTests(unittest.TestCase):
                 checkpoints={MODEL: (self.ck, self.sha)}, evaluation_rows=sum(PANEL.values(), []),
                 conflicts=conflicts)
 
-    def replay(self):
+    def replay(self, scores=(.25,.25,.25), alternatives=(9,9,9)):
         generated = []
 
         def run(method, questions, *, stage, repeat, checkpoint, call_observer):
@@ -115,16 +117,18 @@ class ReuseTests(unittest.TestCase):
                 self.assertEqual((qid, p['prefix_ids'], p['candidate']), ('a', [6], CUE))
                 self.assertNotIn('allow', p)
                 generated.append((qid, repeat))
-                ids = [9, CLOSE, END]
-                e = dict(event(0, CUE, 9, 'S'), alternative_id=9, p_S=.25, precommit_hidden=[.25])
+                prob, alt = scores[repeat-1], alternatives[repeat-1]
+                ids = [alt, CLOSE, END]
+                e = dict(event(0, CUE, alt, 'S'), alternative_id=alt, p_S=prob, precommit_hidden=[prob])
                 call_observer('start', qid, 'test', 'main')
                 call_observer('end', qid, 'test', 'main', len(ids))
-                yield dict(question_id=qid, stage=stage, method=method, repeat=repeat, prompt_ids=[10],
+                yield dict(question_id=qid, stage=stage, method=method, dataset='math', repeat=repeat, prompt_ids=[10],
                            prefix_length=1, checkpoint_key=p['checkpoint_key'], output_ids=ids,
                            calls=[dict(role='main', ids=ids, prompt_ids=[10, 6], limit=16383)],
-                           events=[e], alternative_id=9, p_S=.25, candidate=CUE, termination='EOS',
+                           events=[e], alternative_id=alt, p_S=prob, candidate=CUE, termination='EOS',
                            G_main=len(ids), G_estimate=0, G_probe=0, visible='x', engine_instance='0'*32)
         with patch('runner.paper_online.Online', side_effect=lambda *a, **kw: nullcontext(N(run=run))), \
+             patch('runner.policy.Actor', return_value=N(predict=lambda h: h[0])), \
              patch('runner.paper_grade.Grader', side_effect=lambda: nullcontext(grade)):
             result = audit.run_e5(self.root, MODEL, CAMPAIGN, LOCK, PANEL['MATH500'],
                                   self.rt, self.ck, self.sha, 1)
@@ -154,6 +158,57 @@ class ReuseTests(unittest.TestCase):
         self.assertEqual(self.report(['E1_main/'+MODEL])['E5']['complete'], 0)
         self.assertFalse((out/(MODEL+'.svg')).exists())
         self.assertFalse(json_rows(out/'pairs.jsonl'))
+
+    def test_small_same_bin_variation_survives_sealing_restart_and_report(self):
+        for rep in REPEATS:
+            self.make_cell('MATH500', 'Vanilla', rep)
+        scores = (.35, .35002, .34999)
+        self.assertEqual(len(self.replay(scores)[1]), 3)
+        self.assertFalse(self.replay()[1])
+        self.assertEqual(self.report()['E5']['complete'], 1)
+        pairs = json_rows(self.root/'reports/E5/pairs.jsonl')
+        self.assertEqual([p['p_S'] for p in pairs], [.35]*3)
+        self.assertEqual([p['replay_p_S'] for p in pairs], list(scores))
+
+    def test_cross_bin_or_large_drift_is_retryable_before_seal(self):
+        for rep in REPEATS:
+            self.make_cell('MATH500', 'Vanilla', rep)
+        for scores in ((.25, .25002, .25), (.25, .21, .25)):
+            with self.assertRaisesRegex(ValueError, 'replay drift'):
+                self.replay(scores)
+        with self.assertRaisesRegex(ValueError, 'replay drift'):
+            self.replay(alternatives=(9, 10, 9))
+        base = self.root/'E5_score'/MODEL/audit.S_CONFIG
+        self.assertEqual(len(list((base/'r01').rglob('COMPLETE.json'))), 1)
+        self.assertFalse(list((base/'r02').rglob('COMPLETE.json')))
+        self.assertFalse(list((base/'r02').rglob('answer.json')))
+        self.assertEqual(self.replay()[1], [('a',2),('a',3)])
+        self.assertEqual(self.report()['E5']['complete'], 1)
+
+    def test_e1_measured_alternative_cannot_silently_change(self):
+        for rep in REPEATS:
+            self.make_cell('MATH500', 'Vanilla', rep, source_alt=10)
+        with self.assertRaisesRegex(ValueError, 'original E1 logits'):
+            self.replay()
+        self.assertFalse(list((self.root/'E5_score').rglob('COMPLETE.json')))
+        self.assertEqual(len(self.replay(alternatives=(10,10,10))[1]), 3)
+        self.assertEqual(self.report()['E5']['complete'],1)
+
+    def test_e6_rereads_the_first_call_not_just_the_timing_claim(self):
+        for ds in latency.DATASETS:
+            for method in latency.METHODS:
+                for r in REPEATS:
+                    loc = self.make_cell(ds, method, r)
+        calls = json_rows(loc/'calls.jsonl')
+        for bad in (None, 1, False):
+            calls[0]['num_cached_tokens'] = bad
+            put_rows(loc/'calls.jsonl', calls)
+            receipt = read(loc/'COMPLETE.json')
+            receipt['file_sha256']['calls.jsonl'] = file_hash(loc/'calls.jsonl')
+            put(loc/'COMPLETE.json', receipt)
+            self.assertEqual(self.report()['E6']['complete'], 0)
+            self.assertIn('cold first',read(self.root/'reports/E6/summary.json')['missing'][0]['reason'])
+            self.assertEqual(json_rows(self.root/'reports/E6/requests.jsonl'), [])
 
     def test_empty_and_missing_are_distinct(self):
         for r in REPEATS[:-1]:
@@ -262,6 +317,10 @@ class InterventionTests(unittest.TestCase):
         self.assertEqual(result['step'], 1)
         self.assertEqual([a['correct'] for a in result['allow']], [0, 0, 1])
         self.assertIsNone(audit.common_point(MODEL, [row, row, dict(changed, events={})], 17))
+        two = dict(row, alternatives={1: 8, 3: 7})
+        other = dict(row, alternatives={1: 9, 3: 7})
+        self.assertEqual(audit.common_point(MODEL, [two, two, other],17)['step'], 3)
+        self.assertIsNone(audit.common_point(MODEL, [two, two, changed],17))
         switched = [dict(r, correct=1-r['correct']) for r in (row, row, changed)]
         self.assertEqual(audit.common_point(MODEL, switched, 17)['checkpoint_key'], result['checkpoint_key'])
 
@@ -302,7 +361,8 @@ class TimingTests(unittest.TestCase):
                     call_observer('main')
                     call_observer('probe')
                     log.append('finish')
-                yield dict(question_id=q['question_id'], engine_instance='abc', max_active=1)
+                yield dict(question_id=q['question_id'], engine_instance='abc', max_active=1,
+                           calls=[dict(role='main',num_cached_tokens=0),dict(role='probe',num_cached_tokens=6)])
         engine = Engine()
         with tempfile.TemporaryDirectory() as tmp, \
              patch.object(latency, 'check_host', return_value=dict(environment=dict(gpu=GPU))), \
@@ -316,6 +376,15 @@ class TimingTests(unittest.TestCase):
                                    'reset', ('E1', 'b', 1), 'finish', 'main', 'probe'])
             with self.assertRaises(ValueError):
                 latency.prepare(engine, 'CGRS', 2, None, Path(tmp), 'other', LOCK)
+            original = engine.run
+            for cached in (None, 48, -1, False):
+                def contaminated(*args, value=cached, **kwargs):
+                    row, = original(*args, **kwargs)
+                    row['calls'][0]['num_cached_tokens'] = value
+                    yield row
+                engine.run = contaminated
+                with self.assertRaisesRegex(ValueError, 'cold first'):
+                    list(latency.timed_answers(engine, 'CGRS', PANEL['MATH500'], 1, None, rec, log.append))
             engine.reset_prefix_cache = lambda: False
             with self.assertRaisesRegex(RuntimeError, 'reset'):
                 list(latency.timed_answers(engine, 'CGRS', PANEL['MATH500'], 1, None, rec, log.append))

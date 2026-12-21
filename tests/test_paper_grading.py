@@ -10,7 +10,7 @@ from treecore.math500_policy import grade_math500, grade_paper_leaf
 
 
 class GradingTests(unittest.TestCase):
-    def test_last_complete_box_only_in_final_answer(self):
+    def test_archived_strict_policy_last_complete_box_only_in_final_answer(self):
         self.assertEqual(grade_paper_leaf(r'</think> \boxed{9} \boxed{\frac{2}{4}} \boxed{','1/2','EOS')['correct'],1)
         text=r'</think> \boxed{42} and \boxed{'
         self.assertEqual(grade_paper_leaf(text,'42','EOS')['correct'],1)

@@ -1,3 +1,4 @@
+from runner.paper_grade import GRADER_VERSION
 import hashlib
 import json
 import tempfile
@@ -122,7 +123,7 @@ class DeliveryTests(unittest.TestCase):
         arch=matrix_path(self.src,row['train_archive'])
         fit=matrix_path(self.src,row['controller_dir'])/'fit'
         ids=['q']
-        col=dict(**self.identity,schema='etcrc-paper-v0.2-tree',profile_id='collect_natural_b16384',budget=16384,
+        col=dict(**self.identity,grader=GRADER_VERSION,schema='etcrc-paper-v0.2-tree',profile_id='collect_natural_b16384',budget=16384,
                  think_ratio=None,force_think_close=False,model_key=row['model_key'],revision=row['audited_revision'],depth=4,ids=ids,panel_sha256=digest(['panel']))
         put(arch/'manifest.json',col)
         version=digest(col)
@@ -136,7 +137,8 @@ class DeliveryTests(unittest.TestCase):
         for member in ('tokens.jsonl','completion.txt'):(folder/member).write_text('')
         producer=dict(host_digest=runtime['_host_digest'],engine_instance=uid,concurrency=1,
                       prefill_sha256=file_hash(Path(runtime['_prefill_dir'])/(uid+'.json')))
-        carrier=dict(carrier_id='c',producer=producer,directory=str(folder.relative_to(arch)),protocol_version=version)
+        carrier=dict(carrier_id='c',question_id='q',producer=producer,
+                     grade=dict(grader_version=GRADER_VERSION,correct=1,status='graded',question_id='q'),directory=str(folder.relative_to(arch)),protocol_version=version)
         put(folder/'outcome.json',carrier)
         put(folder/'receipt.json',dict(sha256=file_hash(folder/'outcome.json'),
             sidecars={n:file_hash(folder/n) for n in ('tokens.jsonl','completion.txt')}))
@@ -184,7 +186,7 @@ class DeliveryTests(unittest.TestCase):
 
     def test_receiver_can_replay_controller_selection_from_selected_file_only(self):
         from unittest.mock import patch
-        from test_paper_tree import FakeEngine
+        from test_paper_tree import FakeEngine,TestGraderFixture
         from paper_test_host import fixture_shard,fixture_collection
         from runner import paper_tree as tree,paper_campaign as campaign
         from runner.paper_store import resolve_config,matrix_path,digest,contract
@@ -196,7 +198,7 @@ class DeliveryTests(unittest.TestCase):
         valid=[dict(question_id='v')]
         frozen=contract()
         frozen['panels'].update(train_ids_sha256=digest(['0','1']),train_rows_sha256=digest(train))
-        with patch.object(tree,'NaturalEngine',FakeEngine),patch.object(campaign,'contract',return_value=frozen),patch(
+        with patch.object(tree,'NaturalEngine',FakeEngine),patch.object(tree,'Grader',TestGraderFixture),patch.object(campaign,'contract',return_value=frozen),patch(
                 'runner.paper_store.contract',return_value=frozen),patch.dict(campaign.PAPER_MODELS[model],hidden_size=40):
             runtime,origin=fixture_collection(self.src,model,rev,'trial','freeze')
             tree.collect(runtime,archive,train,depth=4,model_key=model,**origin,

@@ -57,6 +57,12 @@
       ]
     }
   },
+  "grading": {
+    "version": "deer-visible-v1",
+    "worker": "runner.paper_grade",
+    "training_dataset": "math",
+    "pending_grades": "retain the completion and require resolution before publication"
+  },
   "training": {
     "seed": 2026110401,
     "root_seed": 2026111306,
@@ -121,6 +127,10 @@
       ],
       "source": "E1 Vanilla",
       "shared_prefix_across_rounds": true,
+      "source_alternative_if_measured": true,
+      "replay_same_bin": true,
+      "replay_score_absolute_tolerance": 0.0001,
+      "hidden_score_absolute_tolerance": 0.00001,
       "only_new_generation": "single S then allow"
     },
     "e6_timing": {
@@ -141,6 +151,8 @@
       "concurrency": 1,
       "repeats": 3,
       "metric": "mean_request_seconds",
+      "timing_protocol": "E1-serial-v2",
+      "first_request_cached_tokens": 0,
       "scatter": "MATH500; Vanilla / method per question after averaging rounds",
       "include": "G_main + G_estimate + G_probe"
     },
@@ -227,5 +239,5 @@
       "profile_mask_source": "references/tokenizer_audit_2026-12-11.json#cgrs_public_id_decodes"
     }
   },
-  "audit_revision": "e1-paired-v1"
+  "audit_revision": "deer-paired-v2"
 }

@@ -7,10 +7,9 @@ import socket
 import json
 import os
 from pathlib import Path
-import subprocess
-import sys
 import time
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack
+from functools import partial
 from types import SimpleNamespace
 
 import numpy as np
@@ -22,7 +21,8 @@ from runner.carriers import CarrierDecoder, Missing
 from runner.policy import (CHEAP_KEYS, FAMILIES, cheap_from_observation, path_probabilities)
 from treecore.greedy_stage1 import family as token_family, COMPACT_LOGITS, compact_action
 from treecore.main_tree import QuestionTree, immutable_json
-from treecore.math500_policy import grade_paper_leaf as grade_math500, PAPER_GRADER_VERSION as GRADER_VERSION
+from .paper_grade import Grader, GRADER_VERSION, visible_text
+from .paper_review import PendingGrades, adjudicate
 from treecore.value_dataset import atomic_json, encoded, file_sha
 
 PROFILE = 'collect_natural_b16384'
@@ -138,22 +138,53 @@ class NaturalEngine:
         return [results[r['id']] for r in requests]
 
 
-@contextmanager
-def tree_grader():
-    science=os.environ.get('ETCRC_SCIENCE_PY')
-    if not science:
-        yield grade_math500
-        return
-    cmd=[science,'-u',str(Path(__file__).resolve().parents[2]/'scripts/carrier_science.py'),'--paper-grader']
-    with subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,encoding='utf8') as proc:
-        def grade(*args):
-            proc.stdin.write(json.dumps(args)+'\n')
-            proc.stdin.flush()
-            return json.loads(proc.stdout.readline())
+def grade_leaf(scorer, tokenizer, root, release, qid, text, reference, termination):
+    """The same isolated DEER worker and visible text as validation and online testing."""
+    q = dict(question_id=qid, dataset='math', reference=reference)
+    ans = dict(visible=visible_text(tokenizer, text), termination=termination)
+    result = adjudicate(root, release, q, ans, scorer(q, ans))
+    if result.get('question_id') != qid:
+        raise ValueError('DEER returned a grade for another training question')
+    return result
+
+
+class PaperCarrierDecoder(CarrierDecoder):
+    """Retain generated tokens and hidden states while a DEER grade is outstanding."""
+    def _publish(self, folder, result):
+        grade = result['grade']
+        if grade.get('correct') not in (0, 1):
+            pending = dict(result=result, sidecars={n: file_sha(folder/n)
+                                                   for n in ('completion.txt', 'tokens.jsonl')})
+            atomic_json(folder/'pending_grade.json', pending)
+            raise PendingGrades(f"Pending grade for {result['question_id']} in {folder}")
+        if grade.get('grader_version') != GRADER_VERSION:
+            raise ValueError('Incorrect training grader')
+        outcome = super()._publish(folder, result)
+        (folder/'pending_grade.json').unlink(missing_ok=True)
+        return outcome
+
+    def generate(self, question, folder, *, carrier_id, **kw):
         try:
-            yield grade
-        finally:
-            proc.stdin.close()
+            return super().generate(question, folder, carrier_id=carrier_id, **kw)
+        except Missing:
+            # A worker may have stopped after decoding but before the first valid grade.
+            path = next(folder.parents[2].glob(f'attempt-*/carriers/{carrier_id}/pending_grade.json'), None)
+            if path is None:
+                raise
+        saved = read(path)
+        result = saved['result']
+        if (result['carrier_id'] != carrier_id or result['question_id'] != question['question_id']
+                or result['protocol_version'] != self.version or result['directory'] != str(path.parent.relative_to(self.project))
+                or saved['sidecars'] != {n: file_sha(path.parent/n) for n in ('completion.txt', 'tokens.jsonl')}):
+            raise ValueError('Changed pending training trajectory')
+        text = self.tok.decode(result['token_ids'], skip_special_tokens=False, clean_up_tokenization_spaces=False)
+        if text != (path.parent/'completion.txt').read_text():
+            raise ValueError('Pending training text does not match tokens')
+        result['grade'] = self.grader(text, question['reference'], result['termination_reason'])
+        self._publish(path.parent, result)
+        self.finished.pop(carrier_id)
+        # Reuse the full producer, parent, prefix and hidden-state checks on recovery.
+        return super().generate(question, folder, carrier_id=carrier_id, **kw)
 
 
 def extract_view(data, depth):
@@ -303,12 +334,13 @@ def collect(runtime, collection_dir, rows, *, model_key, depth, profile, encode_
             return False
         stack.push(finish_meter)
         meter['status']='running'
-        grade_impl=stack.enter_context(tree_grader())
-        def grader(*args):
+        scorer=stack.enter_context(Grader())
+        scorer.start()
+        def grader(qid,*args):
             start=time.monotonic()
-            try: return grade_impl(*args)
+            try: return grade_leaf(scorer,engine.tokenizer,campaign_root,release_digest,qid,*args)
             finally: meter['grade_seconds']+=time.monotonic()-start
-        dec=CarrierDecoder(out,None,engine.tokenizer,dict(profile,collection_identity=version,paper_capture=True),
+        dec=PaperCarrierDecoder(out,None,engine.tokenizer,dict(profile,collection_identity=version,paper_capture=True),
                            None,device='cpu',budget=BUDGET,grader=grader)
         uid=engine.prefill['engine_instance']
         host=runtime['_host_digest']
@@ -321,6 +353,15 @@ def collect(runtime, collection_dir, rows, *, model_key, depth, profile, encode_
         snapshot()
         dec.finished={}
         pending={}
+        deferred=[]
+        def defer(job, exc):
+            deferred.append(str(exc))
+            meter['pending_grade_indices'] = sorted(set(meter.get('pending_grade_indices', [])) | {job.i})
+            for cid in [k for k,v in dec.finished.items() if v['question_id']==job.q['question_id']]:
+                dec.finished.pop(cid)
+            job.guard.close()
+            snapshot()
+
         def next_job():
             for _ in range(len(todo)):
                 i=todo.popleft()
@@ -352,15 +393,23 @@ def collect(runtime, collection_dir, rows, *, model_key, depth, profile, encode_
             while True:
                 if job is None: job=next_job()
                 if job is None: return
+                dec.grader=partial(grader,job.q['question_id'])
                 tree=QuestionTree(out,job.q,job.attempt,dec,depth=depth,root_seed=ROOT_SEED)
                 try:
                     if not (job.attempt/'COMPLETE.json').exists():
                         tree.collect()
+                except PendingGrades as exc:
+                    defer(job,exc)
+                    job=None
+                    continue
                 except Missing as missing:
                     row=dec.start(missing.args[0])
                     if dec.done(row):
                         row.cached_tokens=0
-                        dec.finish(row)
+                        try: dec.finish(row)
+                        except PendingGrades as exc:
+                            defer(job,exc)
+                            job=None
                         continue
                     hist=[dict(step=e['step'],candidate_token_id=e['candidate_token_id']) for e in row.events]
                     engine.add(dict(id=row.cid,prompt_token_ids=row.prompt,prefix_ids=row.ids,
@@ -412,9 +461,15 @@ def collect(runtime, collection_dir, rows, *, model_key, depth, profile, encode_
                 if not dec.done(row):
                     raise ValueError('Premature natural carrier termination')
                 start=time.monotonic()
-                dec.finish(row)
+                dec.grader=partial(grader,job.q['question_id'])
+                try: dec.finish(row)
+                except PendingGrades as exc:
+                    defer(job,exc)
+                    job=None
                 meter['archive_seconds']+=time.monotonic()-start
                 fill(job)
+        if deferred:
+            raise PendingGrades(f"{len(deferred)} training questions pending. Run paper.py review and resume. {deferred[0]}")
 
 
 def _scale(a):

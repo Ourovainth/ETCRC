@@ -164,9 +164,12 @@ class CarrierDecoder(MainTreeDecoder):
         )
         if self.protocol.get("paper_capture"):
             result["producer"] = self.producer
-        immutable_json(r.folder / "outcome.json", result)
+        return self._publish(r.folder, result)
+
+    def _publish(self, folder, result):
+        immutable_json(folder / "outcome.json", result)
         immutable_json(
-            r.folder / "receipt.json", {"sha256": file_sha(r.folder / "outcome.json"),
-            "sidecars": {n:file_sha(r.folder/n) for n in ("completion.txt","tokens.jsonl")}}
+            folder / "receipt.json", {"sha256": file_sha(folder / "outcome.json"),
+            "sidecars": {n:file_sha(folder/n) for n in ("completion.txt","tokens.jsonl")}}
         )
-        self.finished[r.cid] = result
+        self.finished[result["carrier_id"]] = result

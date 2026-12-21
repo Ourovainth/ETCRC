@@ -35,7 +35,7 @@ def read_round(folder,identity,questions,root,conflicts=()):
         seal_path=loc/'COMPLETE.json'
         if not seal_path.exists():
             missing.append(i);continue
-        seal=check_seal(loc,identity)
+        seal=check_seal(loc,identity,questions=sub)
         _verify_shard_hosts(root,seal,conflicts)
         ids=[q['question_id'] for q in sub]
         if seal['shard_id']!=i or [q['question_id'] for q in json_rows(loc/'expected_keys.jsonl')]!=ids:
@@ -96,6 +96,9 @@ def summarize_dataset(raw):
 
 
 def comparisons(cell,baseline,name):
+    if name=='vanilla':
+        base=baseline['total_tokens_per_question'] if baseline else None
+        cell['compression_rate_pct']=100*cell['total_tokens_per_question']/base if base else None
     if baseline is None:
         cell.update({name+'_accuracy_delta_pp':None,name+'_tokens_saved_pct':None})
         return
@@ -108,7 +111,7 @@ def macro_average(bydataset):
     if set(bydataset)!=set(SIZES):raise ValueError('five completed datasets required')
     values=list(bydataset.values())
     keys=['accuracy_pct','total_tokens_per_question','truncation_rate',*(k+'_per_question' for k in COSTS)]
-    keys+=[k for k in values[0] if k.endswith(('_delta_pp','_saved_pct'))]
+    keys+=[k for k in values[0] if k.endswith(('_delta_pp','_saved_pct')) or k=='compression_rate_pct']
     out={k:sum(v[k] for v in values)/5 if all(v.get(k) is not None for v in values) else None for k in keys}
     for k in ('legal_events','actual_S','requested_S','no_event_questions','questions'):
         out[k]=sum(v[k] for v in values)
@@ -291,6 +294,7 @@ def _build(root,campaign,lock,evaluation_rows,valid=None):
             put_rows(path/(name+'.jsonl'),rows)
         meta=dict(campaign=campaign,release_digest=lock,repeat_ids=list(REPEATS),macro_cells=len(macros),dataset_cells=len(datasets),
                   complete_rounds=len(raw),gaps=len(missing),accuracy_units='percent',token_units='generated tokens per question',
+                  compression_rate_pct='100 * mean tokens / Vanilla mean tokens within each dataset',
                   savings='equal-weight average of within-dataset percentages',macro='equal weights across five datasets',
                   command=f'python paper.py report --campaign {campaign}')
         put(path/'summary.json',meta)

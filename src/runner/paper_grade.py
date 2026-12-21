@@ -10,7 +10,19 @@ from pathlib import Path
 from .profiles import ROOT
 
 GUARD = re.compile(r"""__|[\x00;'"\x60]|\b(import|eval|exec|compile|open|lambda|globals|locals|getattr|setattr|builtins|subprocess|os|sys)\b""")
+GRADER_VERSION = 'deer-visible-v1'
 DATASETS = {'math','amc','aime','aime25','gpqa'}
+
+
+def visible_text(tokenizer, text):
+    """Use the same visible completion as Online._question, including for truncated leaves."""
+    ids = tokenizer.encode(text, add_special_tokens=False)
+    return tokenizer.decode(ids, skip_special_tokens=True, clean_up_tokenization_spaces=False)
+
+
+def _tex_spacing(value):
+    # A TeX thick space is presentation only. Never pass a semicolon to the parser.
+    return re.sub(r'(?<!\\)\\;', ' ', value)
 
 
 def checked_symbolic_call(func,*args,timeout=3,**kwargs):
@@ -53,10 +65,11 @@ def load_grader():
         if dataset not in DATASETS:raise ValueError(f'Unknown grader dataset {dataset}')
         pred=extract_answer(ans['visible'],dataset)
         gold=parse_ground_truth({'answer':q['reference']},dataset)[1]
+        pred, gold = _tex_spacing(pred), _tex_spacing(gold)
         review=any(GUARD.search(str(x)) for y in (gold,pred) for x in (y,strip_string(y)))
         failed=ans['termination']=='METHOD_CONFIDENCE_FAILURE'
         correct=0 if failed else None if review else int(grader.check_is_correct(pred,gold))
-        return dict(question_id=q['question_id'],correct=correct,pred=pred,gold=gold,
+        return dict(question_id=q['question_id'],correct=correct,pred=pred,gold=gold,grader_version=GRADER_VERSION,
                     status='review' if correct is None else 'graded',termination=ans['termination'])
     return grade
 
@@ -97,7 +110,11 @@ class Grader:
         try:
             if self.proc is None:self.start()
             self.proc.stdin.write(json.dumps(payload)+'\n');self.proc.stdin.flush()
-            return self.line(self.timeout)
+            result = self.line(self.timeout)
+            if (not isinstance(result, dict) or result.get('question_id') != q['question_id']
+                    or (result.get('status') != 'grader_error' and result.get('grader_version') != GRADER_VERSION)):
+                raise RuntimeError('Invalid or incompatible DEER result')
+            return result
         except (OSError,RuntimeError,json.JSONDecodeError) as exc:
             self.close()
             return dict(question_id=q['question_id'],correct=None,status='grader_error',error=str(exc))
