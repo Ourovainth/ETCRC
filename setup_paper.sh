@@ -76,9 +76,12 @@ for pair in scorer:deps antlr47:antlr47; do
     --target ".scorer/${pair#*:}" -r "requirements/paper/${pair%:*}.lock"
 done
 .venv-grade/bin/python scripts/grade_results.py --runtime configs/runtime.example.json --method VanillaRatio06 --self-test
-.venv-collect/bin/python - <<'PY'
-from treecore.math500_policy import grade_math500
-assert grade_math500(r'</think>\boxed{2}','2','EOS')['correct']==1
+.venv-grade/bin/python - <<'PY'
+from runner.paper_grade import Grader, GRADER_VERSION
+with Grader() as grade:
+    result=grade(dict(question_id='setup', dataset='math', reference='2'),
+                 dict(visible=r'</think>\boxed{2}', termination='EOS'))
+    assert result['correct']==1 and result['grader_version']==GRADER_VERSION
 PY
 setup_index=$(nvidia-smi -i "$setup_gpu" --query-gpu=index --format=csv,noheader,nounits)
 [[ "$setup_index" =~ ^[0-9]+$ ]] || { echo 'Could not resolve a single assigned NVIDIA GPU.' >&2; exit 2; }
