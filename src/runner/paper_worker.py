@@ -104,6 +104,17 @@ class PaperWorker:
                     s["tokens"].append(None)
                     continue
                 raw, mode = logits[i], spec["mode"]
+                absolute_step = step
+                if mode == "E5Suppress":
+                    # The shared prefix is in the prompt. Keep the ORIGINAL
+                    # thinking boundary and force S exactly once, even for p<=.5.
+                    absolute_step += spec["prefix_length"]
+                    if step == 0:
+                        if (top != spec["expected_candidate"] or top not in triggers or top in ends or
+                                absolute_step >= int(cfg["formal_main_budget"] * cfg["think_ratio"])):
+                            raise ValueError("E5 precommit candidate drift or invalid decision")
+                    else:
+                        mode = "Vanilla"
                 event = None
                 if mode == "probe":
                     token,row,u = probe_sample(raw,s["stream"],spec["probe"])
@@ -117,8 +128,8 @@ class PaperWorker:
                         token = int(raw.argmax())
                     event = dict(kind="cgrs_gate", step=step, probability=spec["gate"], u=u,
                                  draw_index=s["stream"].draws-1, applied=masked, hit=masked and top in spec["cgrs_ids"])
-                elif mode in ("Vanilla","TALE-EP","ETCRC","RandomSuppress","AlwaysSuppress") and not s["closed"]:
-                    if step == int(cfg["formal_main_budget"] * cfg["think_ratio"]) and top not in ends:
+                elif mode in ("Vanilla","TALE-EP","ETCRC","RandomSuppress","AlwaysSuppress","E5Suppress") and not s["closed"]:
+                    if absolute_step == int(cfg["formal_main_budget"] * cfg["think_ratio"]) and top not in ends:
                         token = close
                         event = dict(kind="forced_close",step=step,forced_close=True)
                     elif mode != "TALE-EP" and top in triggers and top not in ends:
@@ -143,7 +154,7 @@ class PaperWorker:
                     vals, alts = alternatives.max(1)
                     support, alts = vals.isfinite().tolist(), alts.tolist()
                 ps = [float(mode=="AlwaysSuppress") if mode!="RandomSuppress" else .5]*len(indices)
-                if mode=="ETCRC":
+                if mode in ("ETCRC","E5Suppress"):
                     from .policy import Actor,cheap_tensor
                     if path not in self.paper_actors:
                         self.paper_actors[path] = Actor(path).to(hidden.device)
@@ -157,7 +168,9 @@ class PaperWorker:
                     if not math.isfinite(p) or not 0<=p<=1:
                         raise ValueError("Invalid controller probability")
                     u=s["stream"].uniform() if mode=="RandomSuppress" else None
-                    ask=u<.5 if u is not None else p>.5
+                    ask=u<.5 if u is not None else mode=="E5Suppress" or p>.5
+                    if mode=="E5Suppress" and not valid:
+                        raise ValueError("No legal S alternative at the paired prefix")
                     use=ask and valid
                     token=alt if use else top
                     if use:
@@ -167,6 +180,9 @@ class PaperWorker:
                     s["events"].append(dict(kind="sr18",step=step,candidate=top,alternative_id=alt if valid else None,
                         alternative_measured=not skip_alternative,p_S=p,requested_action="S" if ask else "A",actual_action="S" if use else "A",
                         committed_id=token,fallback=ask and not valid,u=u,draw_index=s["stream"].draws-1 if u is not None else None))
+                    if mode=="E5Suppress":
+                        # Only audit replay needs the vector for CPU score verification.
+                        s["events"][-1]["precommit_hidden"]=hidden[i].detach().float().cpu().tolist()
                     s["history"].append((step,top))
             return logits
         head.compute_logits=compute
