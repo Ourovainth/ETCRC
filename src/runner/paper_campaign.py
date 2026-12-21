@@ -29,7 +29,7 @@ def options():
     p.add_argument('command',choices=METHODS+TOOLS)
     p.add_argument('--model',choices=tuple(PAPER_MODELS))
     p.add_argument('--workspace',type=Path,default=Path(os.getenv('ETCRC_WORKSPACE',ROOT)))
-    p.add_argument('--campaign',default=os.getenv('ETCRC_CAMPAIGN','paper01_r3'))
+    p.add_argument('--campaign',default=os.getenv('ETCRC_CAMPAIGN','paper02_e1reuse'))
     p.add_argument('--runtime',type=Path);p.add_argument('--model-dir',type=Path)
     p.add_argument('--data-dir',type=Path);p.add_argument('--gpu',help='one physical GPU')
     p.add_argument('--memory',type=float,help='fraction of total device memory')
@@ -41,9 +41,7 @@ def options():
     p.add_argument('--shard',type=int,help='zero-based, 25 questions per shard')
     p.add_argument('--test-only',action='store_true',help='tree: require a previously selected controller')
     p.add_argument('--epoch',type=int,choices=(40,160,600),help='validate one candidate')
-    p.add_argument('--method',choices=METHODS,help='plan, fidelity or E6 method')
-    p.add_argument('--load',type=int,choices=(1,8),help='E6 concurrency')
-    p.add_argument('--parquet-dir',type=Path)
+    p.add_argument('--method',choices=METHODS,help='plan or fidelity method')
     p.add_argument('--background',action='store_true',help='detach worker and write a persistent log')
     p.add_argument('--bundle',type=Path);p.add_argument('--include',action='append',help='export subtree relative to campaign')
     return p
@@ -62,6 +60,8 @@ def panels(data,spec):
     if (len(c)!=600 or len(train)!=500 or len(valid)!=100 or len({x['group_id'] for x in c})!=600 or
         len({x['question_id'] for x in c+e})!=len(c)+len(e) or Counter(aliases[x['dataset']] for x in e)!=SIZES):
         raise ValueError('Question partition, uniqueness or panel sizes changed')
+    from .paper_audits import verify_indices
+    verify_indices(e, spec)
     return train,valid,e
 
 
@@ -236,6 +236,7 @@ def validate_receipts(root,row,valid,lock,campaign,verify_only=False,collection_
 def generate_cells(a,root,row,lock,rt,valid,tests,validation=False,all_options=False):
     from .paper_online import Online
     from .paper_grade import Grader
+    from . import paper_latency
     aliases=contract()['dataset_aliases']
     cd=controller(root,row) if row['method']=='ETCRC' else None
     if validation:
@@ -244,22 +245,33 @@ def generate_cells(a,root,row,lock,rt,valid,tests,validation=False,all_options=F
         if a.epoch and not all_options:cs=[c for c in cs if c['epoch']==a.epoch]
     else:cs=[selected(root,row,lock,a.campaign,valid) if cd else None]
     loops=REPEATS if all_options or a.repeat is None else [a.repeat]
-    n=a.batch_size or (4 if row['method'] in ('DEER','CGRS') else 8)
+    normal_size=a.batch_size or (4 if row['method'] in ('DEER','CGRS') else 8)
     for repeat in loops:
-        with ExitStack() as stack:
-            grader=stack.enter_context(Grader());eng=None
+        with Grader() as grader, ExitStack() as stack:
+            eng=prepared=engine_profile=None
             for c in cs:
                 cfile=str(cd/'fit'/c['file']) if c else None
                 datasets=['MATH_validation'] if validation else ([a.dataset] if a.dataset else SIZES.keys())
                 for ds in datasets:
+                    timed=not validation and paper_latency.measured(row,ds)
+                    n=1 if timed else normal_size
+                    if engine_profile!=(timed,n):
+                        stack.close()
+                        eng=prepared=None
+                        engine_profile=(timed,n)
                     qs=valid if validation else [q for q in tests if aliases[q['dataset']]==ds]
                     stage='validation' if validation else row['experiment_owner']
                     cell=(cd/'validation'/c['name']/f'r{repeat:02d}') if validation else test_folder(root,row,ds,repeat)
                     key=ident(lock,a.campaign,row,stage,ds,repeat,qs,c['sha256'] if c else None)
                     def generate(todo,call_observer):
-                        nonlocal eng
+                        nonlocal eng,prepared
                         if eng is None:
                             eng=stack.enter_context(Online(rt,a.model,concurrency=n,seed=seed_for_repeat(repeat)))
+                            if timed:
+                                prepared=paper_latency.prepare(eng,row['method'],repeat,cfile,root,rt['_host_digest'],lock)
+                        if timed:
+                            yield from paper_latency.timed_answers(eng,row['method'],todo,repeat,cfile,prepared,call_observer)
+                            return
                         yield from eng.run(row['method'],todo,stage=stage,repeat=repeat,checkpoint=cfile,call_observer=call_observer)
                     for i,b in blocks(qs,None if all_options else a.shard):
                         run_shard(cell/'shards'/f's{i:04d}',key,i,b,generate,grader,execution=dict(
@@ -292,10 +304,16 @@ def run(a):
         return export_bundle(root,a.bundle,a.include,**args)
     rtpath=a.runtime or (ROOT/'configs'/f'runtime.paper.{a.model}.local.json' if a.model else None)
     if a.runtime and not a.runtime.is_file():raise FileNotFoundError(a.runtime)
-    if a.command=='report':
+    if a.command in ('report','e6'):
         from .paper_reports import build
         _,valid,tests=panels(data_location(a.data_dir,runtime_path=rtpath),spec)
-        return build(root,a.campaign,lock,tests,valid=valid)
+        reports=build(root,a.campaign,lock,tests,valid=valid)
+        if a.command=='e6':
+            status=reports['auxiliary']['E6']
+            if status['missing']:
+                raise ValueError('E6 needs matched E1 serial records. See reports/E6/summary.json')
+            return status
+        return reports
     if not a.model:raise ValueError('Supply --model')
     method=a.command if a.command in METHODS else a.method or 'tree'
     row=resolve_config(a.model,method,a.feature,a.depth)
@@ -350,52 +368,30 @@ def run(a):
         attest()
         generate_cells(a,root,row,lock,rt,valid,tests)
         return dict(test=str(matrix_path(root,row['output_dir'])))
-    if a.command in ('e5','e6'):
-        from .paper_audits import E5Backend,E6Backend,load_e5_pool,load_e6_panel,method_order,run_e5,run_e6
-        identity=dict(release_digest=lock,campaign=a.campaign,host_digest=rt['_host_digest'])
-        from functools import lru_cache
-        @lru_cache(maxsize=1)
-        def frozen():
-            tree_row=resolve_config(a.model,'tree');c=controller(root,tree_row)
-            result=selected(root,tree_row,lock,a.campaign,valid)
-            return str(c/'fit'/result['file']),result['sha256']
-        if a.command=='e5':
-            if a.model not in ('qwen3-8b','deepseek-r1-distill-llama-8b'):raise ValueError('Model not in E5 panel')
-            from .paper_grade import Grader
-            parquet=a.parquet_dir or Path(rt.get('source_dir',ROOT/'.cache'/'sources'))
-            pool=load_e5_pool(PAPER_DIR,parquet);ck,h=frozen()
-            cfg=paper_config(rt,a.model,'collect_natural_b16384')
-            eng=E5Backend(rt,cfg,root/'E5_score'/a.model,ck,a.batch_size or 8,lambda tok,q:encode(tok,cfg,q['question']))
-            with Grader() as g:return run_e5(root,a.model,pool,eng,grade=g,repeat_seeds=SEEDS,identity=dict(identity,checkpoint_sha256=h))
-        panel=load_e6_panel(PAPER_DIR,tests);done=[]
-        for r in ([a.repeat] if a.repeat else REPEATS):
-            for load in ([a.load] if a.load else (1,8)):
-                for m in method_order(r):
-                    if a.method and m!=row['method']:continue
-                    if m!='ETCRC':
-                        from .paper_fidelity_receipt import ensure_fidelity
-                        ensure_fidelity(root,rt,a.model,m,lock)
-                    ck,h=frozen() if m=='ETCRC' else (None,None)
-                    run_e6(root,a.model,m,load,r,panel,E6Backend(rt,a.model,ck),seed=seed_for_repeat(r),
-                           hardware=env,identity=dict(identity,checkpoint_sha256=h))
-                    done.append([m,load,r])
-        return dict(blocks=done)
+    if a.command=='e5':
+        from .paper_audits import run_e5
+        winner=selected(root,row,lock,a.campaign,valid)
+        ck=controller(root,row)/'fit'/winner['file']
+        return run_e5(root,a.model,a.campaign,lock,tests,rt,ck,winner['sha256'],a.batch_size or 8)
     raise ValueError(a.command)
 
 
 def main(argv=None):
     p=options();args=sys.argv[1:] if argv is None else list(argv);a=p.parse_args(args)
-    if a.method and a.command not in ('plan','fidelity','e6'):p.error('--method is only used by plan, fidelity or e6')
+    if a.method and a.command not in ('plan','fidelity'):p.error('--method is only used by plan or fidelity')
     if a.method and a.command=='plan' and not a.model:p.error('Choose a model for a method-specific plan')
     if a.command=='fidelity' and a.method not in ('vanilla','nothinking','tale','deer','cgrs'):p.error('Choose one of five baselines with --method')
-    if a.command=='e6' and a.method in ('random','as'):p.error('AS and Random are not E6 methods')
+    if a.command=='e5' and a.model not in ('qwen3-8b','deepseek-r1-distill-llama-8b'):
+        p.error('E5 needs Qwen3-8B or R1-Distill-Llama-8B')
+    if a.command=='e6' and (a.model not in (None,'qwen3-8b') or a.gpu or a.batch_size):
+        p.error('E6 only reads the existing Qwen3-8B E1 records. Use paper.py e6 without GPU options.')
     if a.command not in METHODS+('collect','validate') and a.shard is not None:p.error('This stage does not accept --shard')
     if a.command not in METHODS and a.dataset:p.error('Dataset selection applies to online tests')
-    if a.command not in METHODS+('validate','e6') and a.repeat:p.error('Invalid stage for --repeat')
+    if a.command not in METHODS+('validate',) and a.repeat:p.error('Invalid stage for --repeat')
     if a.command not in ('tree','collect','fit','validate','select','plan') and (a.depth!=3 or a.feature!='full_hidden'):
         p.error('Only tree configurations accept training depth or feature changes')
     if a.background:
-        if a.command not in METHODS+('collect','validate','e5','e6','fit'):p.error('Background is for long-running experiments')
+        if a.command not in METHODS+('collect','validate','e5','fit'):p.error('Background is for long-running experiments')
         import datetime
         logs=a.workspace.resolve()/'logs'/'paper'/campaign_root(a.workspace,a.campaign).name
         logs.mkdir(parents=True,exist_ok=True)

@@ -1,590 +1,390 @@
-"""Frozen E5 single-action intervention and E6 end-to-end timing workflows."""
-from contextlib import contextmanager, ExitStack
-import csv
-import hashlib
-import json
+"""E5 generates only S from a sealed E1 prefix. E6 only reads measured E1 rows."""
+from collections import defaultdict
+from contextlib import ExitStack
 import math
-import os
 from pathlib import Path
-import subprocess
 import sys
-import threading
-import time
-import unicodedata
-import uuid
 
-from .cli import locked
-from .paper_repeats import N_REPEATS, REPEATS, SEEDS, seed_for_repeat
+from . import paper_latency as latency
+from .paper_cells import check_seal, restore_calls, run_shard, total
+from .paper_repeats import REPEATS, seed_for_repeat
+from .paper_store import (atomic, contract, csv_rows, digest, file_hash, json_rows,
+                          once, put, put_rows, read, resolve_config)
+from .profiles import PAPER_MODELS, paper_config
 
-DATASETS = ('MATH500','AMC23','AIME24','AIME25','GPQA_D')
-METHODS = ('Vanilla','NoThinking','TALE-EP','DEER','CGRS','ETCRC')
-
-
-def _json(x):
-    return json.dumps(x, ensure_ascii=False, separators=(',', ':'), sort_keys=True, allow_nan=False)
+E5_MODELS = ('qwen3-8b', 'deepseek-r1-distill-llama-8b')
+S_CONFIG = 'single_S'
 
 
-def _hash(x):
-    return hashlib.sha256(_json(x).encode()).hexdigest()
+def verify_indices(evaluation, spec):
+    """Check membership and order against the actual frozen E1 evaluation file."""
+    p5, p6 = (spec['panels'][k] for k in ('e5_candidate_pool', 'e6_timing'))
+    ids = defaultdict(list)
+    for q in evaluation:
+        ids[spec['dataset_aliases'][q['dataset']]].append(q['question_id'])
+    ordered = sorted(ids['MATH500'], key=lambda q: digest([p5['selection_seed'], q]))
+    if (len(set(ordered)) != p5['size'] or tuple(p5['models']) != E5_MODELS or
+            p5['score_bins'] != [0, .25, .5, .75, 1] or
+            csv_rows(p5['file']) != [dict(pool_order=str(i), question_id=q)
+                                     for i, q in enumerate(ordered, 1)]):
+        raise ValueError('E5 must use the prespecified permutation of the E1 MATH500 panel')
+    timed = [dict(dataset=ds, question_id=q) for ds in latency.DATASETS for q in ids[ds]]
+    if (p6['model'] != latency.MODEL or tuple(p6['methods']) != latency.METHODS or
+            tuple(p6['datasets']) != latency.DATASETS or p6['concurrency'] != 1 or
+            p6['questions'] != len(timed) or csv_rows(p6['file']) != timed):
+        raise ValueError('E6 index differs from the complete E1 MATH500 and AMC23 panels')
 
 
-def _filehash(path):
-    with path.open('rb') as f:
-        h = hashlib.sha256()
-        while data := f.read(1024*1024):
-            h.update(data)
-    return h.hexdigest()
+def has_conflict(root, paths, conflicts):
+    for path in paths:
+        rel = Path(path).relative_to(root)
+        if any(rel == Path(c) or rel in Path(c).parents or Path(c) in rel.parents for c in conflicts):
+            return True
+    return False
 
 
-def _save(path, x):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.parent/('.'+uuid.uuid4().hex+'.tmp')
-    tmp.write_text(_json(x)+'\n', encoding='utf-8')
-    os.replace(tmp, path)
+def _sealed(root, folder, key, index, questions, refs, conflicts):
+    """Require the exact model, frozen controller, panel, repeat, grade and host evidence."""
+    from .paper_reports import _verify_shard_hosts
+    loc = folder/'shards'/f's{index:04d}'
+    if has_conflict(root, [folder, root/'release/lock.json'], conflicts):
+        raise ValueError(f'Unresolved delivery conflict: {folder}')
+    seal = check_seal(loc, key)
+    _verify_shard_hosts(root, seal, conflicts)
+    answers, grades = [json_rows(loc/name) for name in ('answers.jsonl', 'grades.jsonl')]
+    ids = [q['question_id'] for q in questions]
+    if seal['shard_id'] != index or [a['question_id'] for a in answers] != ids:
+        raise ValueError('Wrong question slice in audit source')
+    for a, g, q in zip(answers, grades, questions, strict=True):
+        reference = digest({k: q[k] for k in ('question_id', 'dataset', 'reference') if k in q})
+        if (g['grader_question_sha256'] != reference or a['stage'] != key['stage'] or a['repeat'] != key['repeat'] or
+                g['repeat'] != key['repeat'] or a['total_tokens'] != total(a)):
+            raise ValueError('Wrong source stage, repeat or token ledger')
+    path = loc/'COMPLETE.json'
+    refs[str(path.relative_to(root))] = file_hash(path)
+    return loc, answers, grades
 
 
-def _read(path):
-    return json.loads(path.read_text(encoding='utf-8'))
+def _vanilla_records(loc, answers, grades, source):
+    by_id = {a['question_id']: {} for a in answers}
+    for e in json_rows(loc/'events.jsonl'):
+        if e['kind'] == 'sr18':
+            positions = by_id[e['question_id']]
+            if e['main_step'] in positions or e['actual_action'] != 'A' or e['requested_action'] != 'A':
+                raise ValueError('Duplicate or intervened Vanilla event')
+            positions[e['main_step']] = e['candidate']
+    calls = json_rows(loc/'calls.jsonl')
+    out = []
+    triggers = set(source['trigger_ids'])
+    for a, g, c in zip(answers, grades, calls, strict=True):
+        qid, tokens = a['question_id'], a['output_ids']
+        c, = restore_calls(a, [c])
+        if (a['method'] != 'Vanilla' or c['question_id'] != qid or c['role'] != 'main' or
+                c['prompt_ids'] != a['prompt_ids'] or c['limit'] != 16384 or
+                tokens != c['output_ids'] or len(tokens) != a['G_main'] or
+                a['G_probe'] or a['G_estimate'] or not tokens or len(tokens) > 16384):
+            raise ValueError('Expected an uninterrupted E1 Vanilla generation')
+        eos, close = source['eos_ids'], source['close_think_id']
+        if (any(t in eos for t in tokens[:-1]) or
+                (tokens[-1] not in eos and len(tokens) != 16384) or
+                (len(tokens) > 9830 and close not in tokens[:9831] and tokens[9830] not in eos)):
+            raise ValueError('Bad Vanilla termination or thinking boundary')
+        legal = {}
+        for i, token in enumerate(tokens[:9830]):
+            if token == source['close_think_id'] or token in source['eos_ids']:
+                break
+            if token in triggers:
+                legal[i] = token
+        if legal != by_id[qid]:
+            raise ValueError('Vanilla event does not match the precommit trace')
+        out.append(dict(question_id=qid, prompt=a['prompt_ids'], tokens=tokens,
+                        events=legal, correct=g['correct'], answer_sha256=g['answer_sha256']))
+    return out
 
 
-def _panel(protocol_dir, key):
-    base = Path(protocol_dir)
-    spec = _read(base/'protocol.json')['panels'][key]
-    source = base/spec['file']
-    if _filehash(source) != spec['sha256']:
-        raise ValueError('panel digest mismatch')
-    with source.open(encoding='utf-8-sig', newline='') as f:
-        return spec, list(csv.DictReader(f))
-
-
-def load_e5_pool(protocol_dir, parquet_dir):
-    from pyarrow.parquet import read_table
-    from treecore.evaluation import last_boxed
-    spec, index = _panel(protocol_dir, 'e5_candidate_pool')
-    tables, seen, frozen = {}, set(), []
-    for name, digest in spec['source_sha256'].items():
-        p = Path(parquet_dir)/name
-        if _filehash(p) != digest:
-            raise ValueError(f'MATH source mismatch {p}')
-        tables[name] = read_table(p, columns=['problem', 'solution']).to_pylist()
-    for i, entry in enumerate(index, 1):
-        question_id = entry['question_id']
-        row = tables[entry['source_file']][int(entry['source_row_zero_based'])]
-        norm = ' '.join(unicodedata.normalize('NFKC',row['problem']).split())
-        if (int(entry['pool_order']) != i or question_id in seen
-                or hashlib.sha256(norm.encode()).hexdigest() != entry['normalized_question_sha256']):
-            raise ValueError(f'E5 source/index mismatch for {question_id}')
-        reference = last_boxed(row['solution'])
-        if reference is None and r'\boxed ' in row['solution']:
-            # The locked MATH source also uses TeX's unbraced one-token argument.
-            import re
-            m = re.search(r'\\boxed\s+([0-9A-Za-z])\$',row['solution'])
-            reference = m.group(1) if m else None
-        if reference is None:
-            raise ValueError(f'cannot extract frozen reference for {question_id}')
-        seen.add(question_id)
-        frozen.append(dict(entry, pool_order=i, question=row['problem'], reference=reference, dataset='math'))
-    if len(frozen) != 500:
-        raise ValueError('expected frozen 500-question pool')
-    return frozen
-
-
-def load_e6_panel(protocol_dir, evaluation_rows):
-    _, index = _panel(protocol_dir,'e6_timing')
-    by_id = {q['question_id']:q for q in evaluation_rows}
-    chosen = []
-    for i, item in enumerate(index):
-        if item['dataset'] != DATASETS[i%5] or int(item['timing_order']) != i+1:
-            raise ValueError('invalid frozen timing panel')
-        chosen.append(dict(by_id[item['question_id']], timing_order=i+1, paper_dataset=item['dataset']))
-    if len({q['question_id'] for q in chosen}) != 50:
-        raise ValueError('expected 50 different timing questions')
-    return chosen
-
-
-def pick_event(model, qid, events):
-    return min(events, key=lambda e:(_hash(['etcrc-paper-v0.2','e5-event',2026121115,model,qid,e['step']]),e['step']))
-
-
-class E5Backend:
-    def __init__(self,runtime,profile,archive_dir,checkpoint,batch_size=8,encode_prompt=None):
-        self.rt, self.profile, self.base = runtime,profile,Path(archive_dir).absolute()
-        self.checkpoint, self.batch_size, self.encode_prompt = checkpoint,batch_size,encode_prompt
-
-    @contextmanager
-    def session(self, seed):
-        from .paper_tree import NaturalEngine
-        from .policy import Actor
-        engine = NaturalEngine(self.rt,self.profile.get("source",self.profile),self.base,batch_size=self.batch_size,seed=seed)
-        try:
-            yield _NaturalE5(engine,self.base,self.profile,Actor(self.checkpoint),self.encode_prompt)
-        finally:
-            engine.close()
-            del engine
-            import gc
-            gc.collect()
-
-
-class _NaturalE5:
-    def __init__(self,engine,base,profile,actor,encode_prompt):
-        self.engine,self.base,self.profile,self.actor,self.encode_prompt = engine,base,profile,actor,encode_prompt
-
-    def request(self,q,prompt,prefix,history,capture,limit=None):
-        uid = uuid.uuid4().hex
-        return dict(id=uid,prompt_token_ids=prompt,prefix_ids=prefix,history=history,
-                    folder=str(self.base/'objects'/uid),capture=capture,
-                    **({'max_new_tokens':limit} if limit is not None else {}))
-
-    def trunks(self, questions):
-        prompts = [self.encode(q) for q in questions]
-        reqs = [self.request(q,p,[],[],True) for q,p in zip(questions,prompts)]
-        return [dict(result,prompt_token_ids=p) for p,result in zip(prompts,self.engine.run_batch(reqs),strict=True)]
-
-    def encode(self,q):
-        if 'prompt_token_ids' in q:
-            return q['prompt_token_ids']
-        if self.encode_prompt is None:
-            from .cli import encode
-            return encode(self.engine.tokenizer,self.profile,q['question'])
-        return list(self.encode_prompt(self.engine.tokenizer,q))
-
-    def score(self, event):
-        import numpy as np
-        hidden = event['observation']['hidden']
-        path = (self.base/hidden['file']).resolve()
-        if not path.is_relative_to(self.base.resolve()):raise ValueError('hidden outside E5 archive')
-        if _filehash(path) != hidden['sha256']:
-            raise ValueError('hidden digest mismatch')
-        return self.actor.predict(np.fromfile(path,dtype='<f4'))
-
-    def pair(self,q,point):
-        prompt, pre, hist = (point[k] for k in ('prompt_token_ids','prefix_ids','history'))
-        arms=('A','S')
-        replays=self.engine.run_batch([self.request(q,prompt,pre,hist,True,1) for _ in arms])
-        eos = self.engine.eos
-        follow, results = [], {}
-        for arm,observed in zip(arms,replays,strict=True):
-            def signature(row):
-                if len(row['events'])!=1:return None
-                ev=row['events'][0]
-                return (ev['step'],ev['candidate_token_id'],ev['observation']['logit_features']['suppression_alternative_id'])
-            expected=(point['step'],point['candidate'],point['alternative'])
-            initial=None
-            if signature(observed)!=expected:
-                initial=observed
-                observed=self.engine.run_batch([self.request(q,prompt,pre,hist,True,1)])[0]
-                if signature(observed)!=expected:
-                    raise ValueError(f'candidate drift after singleton replay: expected {expected}, batch {signature(initial)}, singleton {signature(observed)}')
-            e=observed['events'][0]
-            _,cand,alt=expected
-            tok=cand if arm=='A' else alt
-            after=hist + [dict(step=e['step'],candidate_token_id=cand)]
-            ids = pre+[tok]
-            if len(ids) < 16384 and tok not in eos:
-                follow.append((arm,self.request(q,prompt,ids,after,False)))
-            results[arm] = dict(prompt_token_ids=prompt,output_ids=ids,action_token=tok,
-                                requested_action=arm,effective_action='S' if tok!=cand else 'A',replay=observed,
-                                physically_generated_after_action=0,initial_drift_replay=initial)
-        if follow:
-            for (arm,req),r in zip(follow,self.engine.run_batch([req for _,req in follow]),strict=True):
-                results[arm]['output_ids'] += r['token_ids']
-                results[arm].update(continuation=r,physically_generated_after_action=len(r['token_ids']))
-        for arm,r in results.items():
-            ids = r['output_ids']
-            term = 'EOS' if ids[-1] in eos else 'MAX_NEW_TOKENS'
-            if len(ids)>16384 or (term=='MAX_NEW_TOKENS' and len(ids)!=16384):
-                raise ValueError('unexplained E5 termination')
-            text = self.engine.tokenizer.decode(ids,skip_special_tokens=False,clean_up_tokenization_spaces=False)
-            visible=self.engine.tokenizer.decode(ids,skip_special_tokens=True,clean_up_tokenization_spaces=False)
-            r.update(visible=visible,text=text,source_new_tokens=r['physically_generated_after_action'] + 1 + int(r['initial_drift_replay'] is not None),termination=term,G_main=len(ids),G_probe=0,
-                     G_estimate=0,forced_close=False,question_id=q['question_id'])
-        return results
-
-
-def _point(model,q,trunk,engine):
-    events = trunk['events']
-    if not events:
+def common_point(model, rows, seed):
+    """Choose by seed alone, without using grades, lengths after the event or scores."""
+    first = rows[0]
+    if len(rows) != len(REPEATS) or any((r['question_id'], r['prompt']) !=
+                                         (first['question_id'], first['prompt']) for r in rows):
+        raise ValueError('E5 requires a matched prompt in all three rounds')
+    qid = first['question_id']
+    candidates = [at for at, tok in first['events'].items()
+                  if all(r['events'].get(at) == tok and r['tokens'][:at] == first['tokens'][:at]
+                         for r in rows[1:])]
+    if not candidates:
         return None
-    ev = pick_event(model,q['question_id'],events)
-    at = ev['step']
-    if not 0<=at<len(trunk['token_ids']) or trunk['token_ids'][at]!=ev['candidate_token_id']:
-        raise ValueError('E5 candidate/trunk mismatch')
-    score = float(engine.score(ev))
-    if not 0<=score<=1:
-        raise ValueError('non-probability E5 score')
-    p = dict(question_id=q['question_id'],pool_order=q['pool_order'],step=at,p_S=score,
-             candidate=ev['candidate_token_id'],alternative=ev['observation']['logit_features']['suppression_alternative_id'],
-             history=[dict(step=e['step'],candidate_token_id=e['candidate_token_id']) for e in events if e['step']<at],
-             remaining_budget=16384-at,thinking=True,prompt_token_ids=trunk['prompt_token_ids'],
-             prefix_ids=trunk['token_ids'][:at],observation=ev['observation'])
-    return dict(p,checkpoint_key=_hash([model,q['question_id'],p['prompt_token_ids'],p['prefix_ids'],at])[:32])
+    at = min(candidates, key=lambda i: (digest([seed, model, qid, i]), i))
+    prefix = first['tokens'][:at]
+    token = first['tokens'][at]
+    return dict(question_id=qid, checkpoint_key=digest([model, qid, first['prompt'], prefix, token]),
+                prompt_ids=first['prompt'], prefix_ids=prefix, step=at, candidate=token,
+                allow=[dict(repeat=r, answer_sha256=row['answer_sha256'], correct=row['correct'],
+                            tokens=len(row['tokens'])-at) for r, row in zip(REPEATS, rows, strict=True)])
 
 
-def summarize_e5(points,pairs):
-    expected = {(p['checkpoint_key'],r) for p in points for r in REPEATS}
-    actual = {(p['checkpoint_key'],p['repeat']) for p in pairs}
-    if actual!=expected or len(pairs)!=len(expected):
-        raise ValueError(f'E5 requires {N_REPEATS} independent pairs per frozen prefix')
+def select_panel(root, model, campaign, release, questions, checkpoint_sha, conflicts):
+    from .paper_campaign import blocks, ident, test_folder
+    if model not in E5_MODELS:
+        raise ValueError('Unsupported E5 model')
+    settings = contract()['panels']['e5_candidate_pool']
+    order = [q['question_id'] for q in csv_rows(settings['file'])]
+    if set(order) != {q['question_id'] for q in questions} or len(order) != len(questions):
+        raise ValueError('E5 requires the complete E1 MATH500 panel')
+    row = resolve_config(model, 'vanilla')
+    source = paper_config(dict(revision=PAPER_MODELS[model]['revision']), model)['source']
+    refs, points = {}, {}
+    for index, group in blocks(questions):
+        raw = []
+        for rep in REPEATS:
+            folder = test_folder(root, row, 'MATH500', rep)
+            key = ident(release, campaign, row, 'E1', 'MATH500', rep, questions)
+            records = _sealed(root, folder, key, index, group, refs, conflicts)
+            raw.append(_vanilla_records(*records, source))
+        for rows in zip(*raw, strict=True):
+            p = common_point(model, rows, settings['checkpoint_seed'])
+            if p:
+                points[p['question_id']] = p
+    selected = [points[q] for q in order if q in points][:settings['target_per_model']]
+    # Keep only references in the manifest. Prefixes and A are reconstructed from E1.
+    manifest = dict(campaign=campaign, model_key=model, release_digest=release,
+                    checkpoint_sha256=checkpoint_sha, source_sha256=refs, eligible=len(points),
+                    shortfall=settings['target_per_model']-len(selected),
+                    points=[{k: p[k] for k in ('question_id', 'checkpoint_key', 'step', 'candidate')}
+                            for p in selected])
+    return manifest, selected
+
+
+def _e5_key(manifest, repeat, questions):
+    from .paper_campaign import ident
+    key = ident(manifest['release_digest'], manifest['campaign'],
+                dict(model_key=manifest['model_key'], config_id=S_CONFIG), 'E5', 'MATH500',
+                repeat, questions, manifest['checkpoint_sha256'])
+    return dict(key, selection_digest=digest(manifest))
+
+
+def run_e5(root, model, campaign, release, tests, runtime, ck, checkpoint_sha, concurrency):
+    """Replay only the suppressed suffix, under the same budget and grader as E1."""
+    from .paper_campaign import blocks
+    from .paper_grade import Grader
+    from .paper_online import Online
+    conflicts = [p for f in (root/'conflicts').glob('*.json') for p in read(f)['conflicts']]
+    questions = [q for q in tests if q['dataset'] == 'math']
+    manifest, points = select_panel(root, model, campaign, release, questions, checkpoint_sha, conflicts)
+    base = root/'E5_score'/model
+    if has_conflict(root, [base], conflicts):
+        raise ValueError('Resolve E5 delivery conflicts before resuming')
+    once(base/'panel'/'selected.json', manifest)
+    by_id = {q['question_id']: q for q in questions}
+    selected = [dict(by_id[p['question_id']], intervention={k: v for k, v in p.items() if k != 'allow'})
+                for p in points]
+    for repeat in REPEATS:
+        with ExitStack() as stack:
+            engine = None
+            grader = stack.enter_context(Grader())
+            def generate(todo, observer):
+                nonlocal engine
+                if engine is None:
+                    engine = stack.enter_context(Online(runtime, model, concurrency=concurrency,
+                                                        seed=seed_for_repeat(repeat)))
+                yield from engine.run('E5Suppress', todo, stage='E5', repeat=repeat,
+                                      checkpoint=ck, call_observer=observer)
+            key = _e5_key(manifest, repeat, selected)
+            for i, group in blocks(selected):
+                folder = base/S_CONFIG/f'r{repeat:02d}'/'shards'/f's{i:04d}'
+                run_shard(folder, key, i, group, generate, grader,
+                          execution=dict(host_digest=runtime['_host_digest'], command=sys.argv,
+                                         concurrency=concurrency, gpu=runtime['gpu'], tp=1,
+                                         seed=seed_for_repeat(repeat)))
+    return dict(prefixes=len(selected), pairs=len(selected)*len(REPEATS), shortfall=manifest['shortfall'])
+
+
+def verify_s(a, point, call, events, source, score):
+    """Tie the new suffix to the original prefix, token, score, budget and policy."""
+    at = point['step']
+    ids = a['output_ids']
+    first = events[0] if events else {}
+    decoded, = restore_calls(a, [call])
+    if (a['method'] != 'E5Suppress' or a['checkpoint_key'] != point['checkpoint_key'] or
+            a['question_id'] != point['question_id'] or call['question_id'] != a['question_id'] or
+            a['prefix_length'] != at or a['prompt_ids'] != point['prompt_ids'] or
+            decoded['prompt_ids'] != point['prompt_ids'] + point['prefix_ids'] or
+            decoded['limit'] != 16384-at or decoded['role'] != 'main' or decoded['output_ids'] != ids or
+            not ids or len(ids) != a['G_main'] or a['G_probe'] or a['G_estimate'] or
+            at+len(ids) > 16384 or not 0 <= at < 9830):
+        raise ValueError('S branch violates the source prefix or original budget')
+    if (first.get('kind') != 'sr18' or first['step'] != 0 or first['actual_action'] != 'S' or
+            first['requested_action'] != 'S' or first['committed_id'] != ids[0] or
+            first['candidate'] != point['candidate'] or a['candidate'] != point['candidate'] or
+            first['alternative_id'] != ids[0] or a['alternative_id'] != ids[0] or
+            ids[0] in source['trigger_ids'] or any(e.get('actual_action') == 'S' for e in events[1:])):
+        raise ValueError('E5 requires one substitution at the selected trigger')
+    prob = a['p_S']
+    if (not 0 <= prob <= 1 or first['p_S'] != prob or
+            not math.isclose(score(first['precommit_hidden']), prob, abs_tol=1e-5)):
+        raise ValueError('Suppression score does not match the frozen controller')
+    close = source['close_think_id']
+    eos = source['eos_ids']
+    if (ids[-1] not in eos and at+len(ids) != 16384 or
+            a['termination'] != ('EOS' if ids[-1] in eos else 'MAX_NEW_TOKENS') or
+            any(t in eos for t in ids[:-1])):
+        raise ValueError('S branch terminated incorrectly')
+    boundary = 9830-at
+    if len(ids)>boundary and close not in ids[:boundary+1] and ids[boundary] not in eos:
+        raise ValueError('S branch exceeded the shared thinking budget')
+    continuation = []
+    for pos, tok in enumerate(ids):
+        if tok == close or tok in eos:
+            break
+        if pos and tok in source['trigger_ids']:
+            continuation.append(pos)
+    if continuation != [e['step'] for e in events[1:] if e['kind'] == 'sr18']:
+        raise ValueError('Incomplete event ledger after the S action')
+    for e in events[1:]:
+        step = e['step']
+        if not 0 < step < len(ids) or e['committed_id'] != ids[step]:
+            raise ValueError('Unaligned S continuation event')
+        if e['kind'] == 'forced_close':
+            if step != boundary or ids[step] != close:
+                raise ValueError('Incorrect S thinking boundary')
+        elif (e['kind'] != 'sr18' or e['actual_action'] != 'A' or
+              e['requested_action'] != 'A' or e['candidate'] != ids[step]):
+            raise ValueError('S branch did not return to Vanilla')
+    return prob
+
+
+def audit_e5(root, model, campaign, release, questions, checkpoint, conflicts, refs):
+    from .paper_campaign import blocks
+    from .policy import Actor
+    path, sha = checkpoint
+    base = root/'E5_score'/model
+    manifest, points = select_panel(root, model, campaign, release, questions, sha, conflicts)
+    selected = base/'panel'/'selected.json'
+    if has_conflict(root, [base], conflicts) or read(selected) != manifest:
+        raise ValueError('E5 selection or E1 source changed')
+    refs.update(manifest['source_sha256'])
+    refs[str(selected.relative_to(root))] = file_hash(selected)
+    if not points:
+        return dict(model=model, eligible=0, shortfall=manifest['shortfall'],
+                    prefixes=0, pairs=0, reason='no shared trigger', bins=[]), []
+    source = paper_config(dict(revision=PAPER_MODELS[model]['revision']), model)['source']
+    score = Actor(path).predict
+    pairs = []
+    for repeat in REPEATS:
+        folder = base/S_CONFIG/f'r{repeat:02d}'
+        by_id = {q['question_id']: q for q in questions}
+        selected_questions = [by_id[p['question_id']] for p in points]
+        key = _e5_key(manifest, repeat, selected_questions)
+        for i, group in blocks(points):
+            loc, answers, grades = _sealed(root, folder, key, i,
+                                           [by_id[p['question_id']] for p in group], refs, conflicts)
+            events = defaultdict(list)
+            for e in json_rows(loc/'events.jsonl'):
+                events[e['question_id']].append(e)
+            calls = json_rows(loc/'calls.jsonl')
+            for p, a, grade, call in zip(group, answers, grades, calls, strict=True):
+                prob = verify_s(a, p, call, events[p['question_id']], source, score)
+                if repeat == REPEATS[0]:
+                    p.update(p_S=prob, alternative=a['alternative_id'])
+                if p['alternative'] != a['alternative_id'] or not math.isclose(p['p_S'], prob, abs_tol=1e-5):
+                    raise ValueError('S action or controller score drift across replays')
+                allow = p['allow'][REPEATS.index(repeat)]
+                pairs.append(dict(model=model, question_id=p['question_id'], step=p['step'],
+                                  checkpoint_key=p['checkpoint_key'], repeat=repeat, p_S=p['p_S'],
+                                  A_sha256=allow['answer_sha256'], S_sha256=grade['answer_sha256'],
+                                  A_tokens=allow['tokens'], S_tokens=len(a['output_ids']),
+                                  A_correct=allow['correct'], S_correct=grade['correct']))
+    return dict(model=model, eligible=manifest['eligible'], shortfall=manifest['shortfall'],
+                **summarize_e5(points, pairs)), pairs
+
+
+def audit_e6(root, campaign, release, panel, checkpoint, conflicts, refs):
+    from .paper_campaign import blocks, ident, test_folder
+    records = []
+    for method in latency.METHODS:
+        row = resolve_config(latency.MODEL, method)
+        sha = checkpoint[1] if method == 'ETCRC' else None
+        for ds in latency.DATASETS:
+            qs = panel[ds]
+            for rep in REPEATS:
+                key = ident(release, campaign, row, 'E1', ds, rep, qs, sha)
+                folder = test_folder(root, row, ds, rep)
+                for index, group in blocks(qs):
+                    loc, answers, _ = _sealed(root, folder, key, index, group, refs, conflicts)
+                    if any(a['method'] != method for a in answers):
+                        raise ValueError('Wrong timed method')
+                    records.extend(latency.latency_records(root, loc, answers, method, ds, rep, release))
+    ids = {ds: [q['question_id'] for q in panel[ds]] for ds in latency.DATASETS}
+    means, paired = latency.aggregate(records, ids)
+    return means, paired, records
+
+
+def build_audit_reports(root, *, campaign, lock, checkpoints, evaluation_rows, conflicts, valid=None):
+    """Only complete, matched cells can produce publication values. Invalidate stale reports."""
+    aliases = contract()['dataset_aliases']
+    panel = defaultdict(list)
+    for q in evaluation_rows:
+        panel[aliases[q['dataset']]].append(q)
+    reports = {}
+    for kind, models in [('E5', E5_MODELS), ('E6', (latency.MODEL,))]:
+        out = root/'reports'/kind
+        out.mkdir(parents=True, exist_ok=True)
+        refs, complete, missing, paired, measurements = {}, [], [], [], []
+        for model in models:
+            try:
+                if model not in checkpoints:
+                    raise ValueError('missing verified main controller')
+                if kind == 'E5':
+                    summary, rows = audit_e5(root, model, campaign, lock, panel['MATH500'],
+                                             checkpoints[model], conflicts, refs)
+                    complete.append(summary)
+                    paired.extend(rows)
+                    if summary['prefixes']:
+                        atomic(out/(model+'.svg'), _score_svg(model, summary).encode())
+                    else:
+                        (out/(model+'.svg')).unlink(missing_ok=True)
+                else:
+                    complete, paired, measurements = audit_e6(root, campaign, lock, panel, checkpoints[model],
+                                                              conflicts, refs)
+            except (ValueError, KeyError, IndexError, TypeError, OSError, RuntimeError) as exc:
+                missing.append(dict(model=model, reason=str(exc)))
+                if kind == 'E5':
+                    (out/(model+'.svg')).unlink(missing_ok=True)
+        put_rows(out/'refs.jsonl', [dict(path=p, sha256=h) for p, h in refs.items()])
+        if kind == 'E6':
+            put_rows(out/'requests.jsonl', measurements)
+            put_rows(out/'paired_speedups.jsonl', paired)
+            put(out/'means.json', complete)
+        else:
+            put_rows(out/'pairs.jsonl', paired)
+        put(out/'summary.json', dict(campaign=campaign, release_digest=lock, complete=complete, missing=missing))
+        reports[kind] = dict(complete=len(complete), missing=len(missing), path=str(out))
+    return reports
+
+
+def summarize_e5(points, pairs):
+    """Keep the prefix count separate from the three matched outcomes per prefix."""
+    scores = {p['checkpoint_key']: p['p_S'] for p in points}
+    if len(scores) != len(points) or any(not 0 <= p <= 1 for p in scores.values()):
+        raise ValueError('Duplicate prefix or invalid score')
+    expected = {(key, r) for key in scores for r in REPEATS}
+    actual = {(p['checkpoint_key'], p['repeat']) for p in pairs}
+    if actual != expected or len(pairs) != len(expected):
+        raise ValueError(f'E5 requires {len(REPEATS)} matched pairs per frozen prefix')
     bins = []
     for i in range(4):
-        members = {p['checkpoint_key'] for p in points if (p['p_S']>=0 if i==0 else p['p_S']>i/4) and p['p_S']<=(i+1)/4}
+        members = {k for k, s in scores.items() if (i == 0 or s > i/4) and s <= (i+1)/4}
         group = [p for p in pairs if p['checkpoint_key'] in members]
+        n = len(group)
         a = sum(p['A_correct'] and not p['S_correct'] for p in group)
         s = sum(p['S_correct'] and not p['A_correct'] for p in group)
         diff = [p['A_tokens']-p['S_tokens'] for p in group if p['A_correct'] and p['S_correct']]
-        bins.append(dict(lower=i/4,upper=(i+1)/4,lower_inclusive=i==0,prefixes=len(members),pairs=len(group),
-                         only_A=a,only_S=s,both_correct=len(diff),only_A_rate=a/len(group) if group else None,
-                         only_S_rate=s/len(group) if group else None,both_correct_mean_tokens_saved=sum(diff)/len(diff) if diff else None))
-    return dict(prefixes=len(points),pairs=len(pairs),before_close_boundary=sum(p['step']<9830 for p in points),
-                at_or_after_close_boundary=sum(p['step']>=9830 for p in points),bins=bins)
-
-
-def _prefill_link(root,host,instance):
-    import re
-    if not isinstance(host,str) or not re.fullmatch('[0-9a-f]{64}',host) or not re.fullmatch('[0-9a-f]{32}',instance):
-        raise ValueError('invalid engine prefill locator')
-    rel=f'release/hosts/{host}/prefill/{instance}.json'
-    return {rel:_filehash(Path(root)/rel)}
-
-
-def run_e5(root, model, pool, backend, *, grade, repeat_seeds, identity):
-    if model not in ('qwen3-8b','deepseek-r1-distill-llama-8b') or tuple(repeat_seeds)!=SEEDS:
-        raise ValueError('invalid E5 model or seeds')
-    pool=list(pool)
-    if len(pool)!=500 or [q['pool_order'] for q in pool]!=list(range(1,501)) or len({q['question_id'] for q in pool})!=500:
-        raise ValueError('expected frozen pool in global order')
-    base = Path(root)/'E5_score'/model
-    panel=base/'panel'
-    panel.mkdir(parents=True,exist_ok=True)
-    identity=dict(identity)
-    execution=dict(host_digest=identity.pop('host_digest',None),command=list(sys.argv),concurrency=backend.batch_size)
-    def provenance(eng):
-        if not execution['host_digest']:return dict(execution=execution)
-        receipt=eng.engine.prefill
-        if receipt['host_digest']!=execution['host_digest']:raise ValueError('wrong E5 engine prefill host')
-        return dict(execution=dict(execution,engine_instance=receipt['engine_instance']),
-                    engines=[[execution['host_digest'],receipt['engine_instance']]],
-                    engine_file_sha256=_prefill_link(root,execution['host_digest'],receipt['engine_instance']))
-    identity=dict(identity,pool_index_digest=_hash([(q['question_id'],q['pool_order']) for q in pool]),pool_digest=_hash(pool),profile='collect_natural_b16384',model_key=model)
-    with locked(base/'.run.lock'):
-        bind = panel/'identity.json'
-        if bind.exists() and _read(bind)!=identity:
-            raise ValueError('E5 identity changed')
-        _save(bind,identity)
-        pool_file=panel/'pool.json'
-        if pool_file.exists() and _hash(_read(pool_file))!=identity['pool_digest']:raise ValueError('changed E5 frozen pool')
-        if not pool_file.exists():_save(pool_file,pool)
-        points=[]
-        scanned=0
-        selected_file=panel/'selected.json'
-        if selected_file.exists():
-            frozen=_read(selected_file)
-            scanned=frozen['scanned']
-            proofs=frozen['candidate_sha256']
-            if sorted(proofs)!=[f'candidate-{i:04d}.json' for i in range(1,scanned+1)]:
-                raise ValueError('missing E5 candidate provenance')
-            for i,(q,(name,h)) in enumerate(zip(pool[:scanned],sorted(proofs.items()),strict=True),1):
-                f=panel/name
-                if _filehash(f)!=h:raise ValueError('changed frozen candidate record')
-                record=_read(f)
-                if record['question_id']!=q['question_id'] or record['pool_order']!=i:raise ValueError('changed frozen candidate order')
-                if record['point'] is not None:points.append(record['point'])
-            if points!=frozen['points'] or len(points)>100 or (len(points)<100 and scanned!=500):
-                raise ValueError('changed E5 selection')
-        else:
-            with ExitStack() as stack:
-                eng=None
-                for start in range(0,len(pool),backend.batch_size):
-                    batch=pool[start:start+backend.batch_size]
-                    def fn(q): return panel/f"candidate-{q['pool_order']:04d}.json"
-                    todo=[q for q in batch if not fn(q).exists()]
-                    try:
-                        if todo and eng is None:eng=stack.enter_context(backend.session(SEEDS[0]))
-                        rows=eng.trunks(todo) if todo else []
-                        for q,trunk in zip(todo,rows,strict=True):
-                            point=_point(model,q,trunk,eng)
-                            _save(fn(q),dict(**provenance(eng),question_id=q['question_id'],pool_order=q['pool_order'],point=point,trunk=trunk))
-                    except Exception as exc:
-                        _save(panel/f'error-{time.time_ns()}.json',dict(questions=[q['question_id'] for q in todo],error=repr(exc)))
-                        raise
-                    for q in batch:
-                        row=_read(fn(q))
-                        if row['question_id']!=q['question_id']:
-                            raise ValueError('cached candidate identity mismatch')
-                        scanned+=1
-                        if row['point'] is not None:
-                            points.append(row['point'])
-                        if len(points)==100:
-                            break
-                    if len(points)==100:
-                        break
-            _save(panel/'selected.json',dict(points=points,scanned=scanned,no_event=scanned-len(points),target=100,shortfall=100-len(points),
-                     candidate_sha256={f'candidate-{i:04d}.json':_filehash(panel/f'candidate-{i:04d}.json') for i in range(1,scanned+1)}))
-        questions={q['question_id']:q for q in pool}
-        pairs=[]
-        for repeat,seed in zip(REPEATS, SEEDS):
-            with ExitStack() as stack:
-                eng=None
-                for p in points:
-                    key=p['checkpoint_key']
-                    q=questions[p['question_id']]
-                    dest=base/'paired'/f'r{repeat:02d}'/key
-                    pair=dict(checkpoint_key=key,repeat=repeat)
-                    files=[dest/a/'answer.json' for a in ('A','S')]
-                    try:
-                        if (dest/'COMPLETE.json').is_file():
-                            pair=_read(dest/'COMPLETE.json')
-                            if (pair['repeat']!=repeat or pair['checkpoint_key']!=key or
-                                    any(_filehash(dest/rel)!=h for rel,h in pair['files'].items())):
-                                raise ValueError('changed E5 pair seal')
-                            pairs.append(pair)
-                            continue
-                        if not all(f.exists() for f in files):
-                            if eng is None:eng=stack.enter_context(backend.session(seed))
-                            results=eng.pair(q,p)
-                            for a,f in zip(('A','S'),files):
-                                if f.exists():continue
-                                _save(f,dict(results[a],**provenance(eng),arm=a,repeat=repeat,seed=seed,checkpoint_key=key,p_S=p['p_S'],identity=identity))
-                        for a,f in zip(('A','S'),files):
-                            r=_read(f)
-                            if (r['checkpoint_key'],r['repeat'],r['arm'],r['identity'],r['seed'])!=(key,repeat,a,identity,seed):
-                                raise ValueError('paired answer identity mismatch')
-                            grade_file=f.parent/'grade.json'
-                            binding=dict(question_id=q['question_id'],reference=q.get('reference'),
-                                         answer_sha256=_filehash(f),grader_release=identity.get('release_digest'))
-                            g=_read(grade_file) if grade_file.exists() else {}
-                            if (not isinstance(g,dict) or g.get('correct') not in (0,1)
-                                    or any(k not in g or g[k]!=v for k,v in binding.items())):
-                                g=grade(q,r)
-                                if g.get('question_id',q['question_id'])!=q['question_id']:raise ValueError('E5 grade linked to wrong question')
-                                g=dict(g,**binding)
-                                g['correct']=g.get('correct',g.get('score',g.get('accuracy')))
-                                _save(grade_file,g)
-                            c=g['correct']
-                            if c not in (0,1):
-                                raise ValueError('unresolved E5 grade')
-                            pair[a+'_correct']=int(c)
-                            pair[a+'_tokens']=r['G_main']
-                        _save(dest/'COMPLETE.json',dict(pair,files={str(f.relative_to(dest)):_filehash(f) for f in (*files,*(f.parent/'grade.json' for f in files))}))
-                    except Exception as exc:
-                        _save(dest/f'error-{time.time_ns()}.json',dict(question_id=q['question_id'],error=repr(exc)))
-                        raise
-                    pairs.append(pair)
-        summary=summarize_e5(points,pairs)
-        _save(base/'summary.json',summary)
-        return summary
-
-
-class E6Backend:
-    def __init__(self,runtime,model,checkpoint=None):
-        self.runtime,self.model,self.checkpoint=runtime,model,checkpoint
-
-    def session(self,seed,concurrency):
-        from .paper_online import Online
-        return Online(self.runtime,self.model,concurrency=concurrency,seed=seed)
-
-
-def method_order(repeat):
-    if repeat not in REPEATS:
-        raise ValueError('invalid repeat')
-    k=repeat-1
-    return METHODS[k:]+METHODS[:k]
-
-
-def _percentile(values, p):
-    vs=sorted(values)
-    x=(len(vs)-1)*p
-    return vs[math.floor(x)]*(1-(x%1))+vs[math.ceil(x)]*(x%1)
-
-
-class GPUMonitor:
-    """Poll device-level used memory on assigned GPU(s), with the sampling method in the receipt."""
-    def __init__(self,devices):
-        self.devices=devices
-        self.peak={}
-        self.process_samples=[]
-        self.n=0
-        self.error=None
-        self.done=threading.Event()
-
-    def sample(self):
-        cmd=['nvidia-smi','--query-gpu=uuid,memory.used','--format=csv,noheader,nounits']
-        if self.devices is not None:
-            cmd+=['-i',str(self.devices)]
-        out=subprocess.check_output(cmd,text=True,timeout=10)
-        vals={k.strip():int(v.strip()) for k,v in (line.split(',') for line in out.splitlines())}
-        if not vals:
-            raise RuntimeError('no assigned GPU')
-        for k,v in vals.items():
-            self.peak[k]=max(self.peak.get(k,0),v)
-        proc_cmd=['nvidia-smi','--query-compute-apps=gpu_uuid,pid','--format=csv,noheader,nounits']
-        raw=subprocess.check_output(proc_cmd,text=True,timeout=10)
-        records=[]
-        for line in raw.splitlines():
-            uuid,pid=(v.strip() for v in line.split(','))
-            if uuid not in vals:continue
-            ancestor=int(pid)
-            seen=set()
-            while ancestor>1 and ancestor!=os.getpid() and ancestor not in seen:
-                seen.add(ancestor)
-                try:ancestor=int(Path(f'/proc/{ancestor}/stat').read_text().rsplit(')',1)[1].split()[1])
-                except (FileNotFoundError,PermissionError):break
-            records.append(dict(gpu=uuid,pid=int(pid),owned=ancestor==os.getpid()))
-        self.process_samples.append(dict(utc_ns=time.time_ns(),processes=records,
-            exclusive=all(r['owned'] for r in records) and set(vals)=={r['gpu'] for r in records}))
-        self.n+=1
-
-    def sample_if_available(self,phase):
-        try:
-            self.sample()
-        except Exception as exc:
-            message=f'{phase} GPU query failed: {exc!r}'
-            self.error=f'{self.error}; {message}' if self.error else message
-            return False
-        return True
-
-    def poll(self):
-        while not self.done.wait(.2):
-            if not self.sample_if_available('periodic'):
-                return
-
-    def __enter__(self):
-        self.sample_if_available('initial')
-        self.thread=threading.Thread(target=self.poll,daemon=True)
-        self.thread.start()
-        return self
-
-    def __exit__(self,*args):
-        self.done.set()
-        self.thread.join()
-        self.sample_if_available('final')
-
-    def report(self):
-        return dict(peak_used_MiB_by_device=self.peak,samples=self.n,error=self.error,
-                    process_samples=self.process_samples,exclusive=not self.error and all(s['exclusive'] for s in self.process_samples),
-                    source='nvidia-smi device memory.used sampled every 0.2s plus command time')
-
-
-def _verify_timing_calls(row):
-    counts=dict(main=0,probe=0,estimate=0)
-    main=[]
-    if not row['calls']:raise ValueError('missing timing calls')
-    for i,call in enumerate(row['calls']):
-        ids=call['output_ids']
-        if (call['call_id']!=f'c{i:04d}' or call['role'] not in counts or not isinstance(ids,list)
-                or not ids or ids!=call['ids'] or any(type(t)!=int or t<0 for t in ids)):
-            raise ValueError('invalid timing call ledger')
-        counts[call['role']]+=len(ids)
-        if call['role']=='main':main.extend(ids)
-    if main!=row['output_ids'] or len(main)>16384 or any(counts[k]!=row['G_'+k] for k in counts):
-        raise ValueError('timing token ledger differs')
-
-
-def _timing_summary(rows,concurrency):
-    for row in rows:_verify_timing_calls(row)
-    starts=[r['started_ns'] for r in rows]
-    ends=[r['finished_ns'] for r in rows]
-    if any(b<=a for a,b in zip(starts,ends)):
-        raise ValueError('invalid monotonic request times')
-    wall=(max(ends)-min(starts))*1e-9
-    lat=[(b-a)*1e-9 for a,b in zip(starts,ends)]
-    active=peak=0
-    for _,delta in sorted([(a,1) for a in starts]+[(b,-1) for b in ends]):
-        active+=delta
-        peak=max(peak,active)
-    counts={k:sum(r[k] for r in rows) for k in ('G_main','G_estimate','G_probe')}
-    if any(type(r[k])!=int or r[k]<0 for r in rows for k in counts):
-        raise ValueError('invalid generation cost')
-    total=sum(counts.values())
-    return dict(requests=len(rows),requested_concurrency=concurrency,actual_peak_concurrency=peak,
-                comparable=peak==concurrency,start_perf_counter_ns=min(starts),end_perf_counter_ns=max(ends),
-                wall_seconds=wall,latency_median_seconds=_percentile(lat,.5),latency_p95_seconds=_percentile(lat,.95),
-                questions_per_hour=len(rows)*3600/wall,generated_tokens=total,generated_tokens_per_second=total/wall,
-                token_components=counts)
-
-
-def run_e6(root, model, method, concurrency, repeat, panel, backend, *, seed, hardware, identity):
-    if model not in ('qwen3-8b','qwen3-32b') or method not in METHODS or concurrency not in (1,8):
-        raise ValueError('invalid E6 block')
-    order=method_order(repeat)
-    if seed!=seed_for_repeat(repeat):
-        raise ValueError('wrong repeat seed')
-    if not hardware:
-        raise ValueError('E6 requires recorded hardware')
-    panel=list(panel)
-    ids=[q['question_id'] for q in panel]
-    if len(ids)!=50 or len(set(ids))!=50 or any(q.get('timing_order')!=i+1 or q['paper_dataset']!=DATASETS[i%5] for i,q in enumerate(panel)):
-        raise ValueError('E6 requires the complete ordered 50-question block')
-    base=Path(root)/'E6_runtime'/model
-    dest=base/method/f'c{concurrency:02d}'/f'r{repeat:02d}'
-    dest.mkdir(parents=True,exist_ok=True)
-    with locked(base/'.timing.lock'):
-        hw=base/'hardware.json'
-        if hw.exists() and _read(hw)!=hardware:
-            raise ValueError('hardware changed for this backbone')
-        _save(hw,hardware)
-        from .paper_fidelity_receipt import live_fidelity
-        fidelity=live_fidelity(root,model,method,identity['release_digest'],[identity['host_digest']])
-        task=dict(identity=identity,model=model,method=method,repeat=repeat,seed=seed,
-                  panel_digest=_hash(panel),concurrency=concurrency,hardware=hardware)
-        seal=dest/'COMPLETE.json'
-        if seal.exists():
-            prior=_read(seal)
-            if prior.get('fidelity_file_sha256',{})!=fidelity or prior['task']!=task or any(_filehash(dest/p)!=h for p,h in prior['files'].items()):
-                raise ValueError('E6 sealed timing block mismatch')
-            return prior
-        attempt=dest/'attempts'/uuid.uuid4().hex
-        attempt.mkdir(parents=True)
-        rows=[]
-        setup_start=time.perf_counter_ns()
-        try:
-            with backend.session(seed,concurrency) as engine:
-                prepared=engine.prepare_timing(method,backend.checkpoint)
-                prefill=engine.prefill
-                _save(attempt/'prefill.json',prefill)
-                init_s=(time.perf_counter_ns()-setup_start)*1e-9
-                warm=[dict(question_id='synthetic-e6-warmup',dataset='math',question='Calculate the sum of the integers from 1 through 12.',reference='78')]
-                opts=dict(repeat=repeat,checkpoint=backend.checkpoint,concurrency=concurrency)
-                warm_t=time.perf_counter_ns()
-                warmed=list(engine.run(method,warm,stage='E6',**opts))
-                if len(warmed)!=1 or warmed[0]['question_id']!=warm[0]['question_id']:
-                    raise ValueError('warmup did not complete')
-                warm_s=(time.perf_counter_ns()-warm_t)*1e-9
-                _save(attempt/'warmup.json',dict(question=warm[0],output=warmed[0],seconds=warm_s))
-                if engine.reset_prefix_cache() is False:
-                    raise RuntimeError('could not reset prefix cache after warmup')
-                monitor=(backend.monitor() if hasattr(backend,'monitor') else
-                         GPUMonitor(os.environ.get('CUDA_VISIBLE_DEVICES') or backend.runtime.get('gpu')))
-                with monitor:
-                    utc_begin=time.time_ns()
-                    for row in engine.run(method,panel,stage='E6',**opts):
-                        rows.append(row)
-                    utc_end=time.time_ns()
-                if {r['question_id'] for r in rows}!=set(ids) or len(rows)!=50:
-                    raise ValueError('incomplete or duplicated timed block')
-                if [r['question_id'] for r in sorted(rows,key=lambda r:r['started_ns'])]!=ids:
-                    raise ValueError('timed arrival order differs from panel')
-                result=_timing_summary(rows,concurrency)
-                memory=monitor.report()
-                result['comparable'] &= bool(memory['exclusive'])
-                result.update(memory=memory,prepared=prepared,engine_instance=prefill['engine_instance'],cache_at_start='reset after drained synthetic warmup',init_seconds=init_s,
-                              warmup_seconds=warm_s,utc_begin_ns=utc_begin,utc_end_ns=utc_end,method_order=order,
-                              position_in_method_order=order.index(method)+1,arrival_order=ids)
-                if result['actual_peak_concurrency']>concurrency:
-                    raise ValueError('backend exceeded requested in-flight questions')
-                if not result['comparable']:
-                    result['load_exception']='target concurrency or sampled GPU exclusivity unverified'
-                _save(attempt/'answers.json',rows)
-                _save(attempt/'timing.json',result)
-                files={str(f.relative_to(dest)):_filehash(f) for f in sorted(attempt.glob('*.json'))}
-                record=dict(task=task,fidelity_file_sha256=fidelity,files=files,summary=result,engines=[[identity['host_digest'],prefill['engine_instance']]],
-                            engine_file_sha256=_prefill_link(root,identity['host_digest'],prefill['engine_instance']),execution=dict(command=list(sys.argv),
-                            concurrency=concurrency,host_digest=identity.get('host_digest')))
-                _save(seal,record)
-                return record
-        except BaseException as exc:
-            _save(attempt/'interrupted.json',dict(task=task,error=repr(exc),completed_rows=rows))
-            raise
+        bins.append(dict(lower=i/4, upper=(i+1)/4, lower_inclusive=i == 0,
+                         prefixes=len(members), pairs=n, only_A=a, only_S=s, both_correct=len(diff),
+                         only_A_rate=a/n if n else None, only_S_rate=s/n if n else None,
+                         delta_accuracy_pp=100*(s-a)/n if n else None,
+                         both_correct_mean_tokens_saved=sum(diff)/len(diff) if diff else None))
+    return dict(prefixes=len(points), pairs=len(pairs), bins=bins)
 
 
 def _score_svg(model,summary):
@@ -617,352 +417,3 @@ def _score_svg(model,summary):
         label=('[0,.25]','(.25,.50]','(.50,.75]','(.75,1]')[i]
         parts+=[f'<text x="{x}" y="435">{label}</text><text x="{x}" y="456" font-size="12">{b["prefixes"]} prefixes</text>']
     return ''.join(parts+['<text x="276" y="482">Frozen suppression score</text></g></svg>'])
-
-
-def has_conflict(root, paths, conflicts):
-    for path in paths:
-        rel=Path(path).relative_to(root)
-        if any(rel==Path(c) or rel in Path(c).parents or Path(c) in rel.parents for c in conflicts):
-            return True
-    return False
-
-
-def _verified_points(base,model,identity,selection,ref,score,verify_host):
-    from .profiles import PAPER_DIR
-    _,pool=_panel(PAPER_DIR,'e5_candidate_pool')
-    inventory=ref(base/'panel/pool.json')
-    if len(inventory)!=len(pool) or _hash(inventory)!=identity['pool_digest']:raise ValueError('E5 pool digest mismatch')
-    for q,entry in zip(inventory,pool,strict=True):
-        norm=' '.join(unicodedata.normalize('NFKC',q['question']).split())
-        if (any(str(q[k])!=v for k,v in entry.items()) or hashlib.sha256(norm.encode()).hexdigest()!=entry['normalized_question_sha256']):
-            raise ValueError('E5 pool differs from locked source index')
-    from .profiles import PAPER_MODELS,paper_config
-    profile=paper_config(dict(revision=PAPER_MODELS[model]['revision']),model,'collect_natural_b16384')['source']
-    eos=set(profile['eos_ids'])
-    triggers=set(profile['trigger_ids'])
-    ordered=[(q['question_id'],int(q['pool_order'])) for q in pool]
-    if identity['pool_index_digest']!=_hash(ordered):raise ValueError('wrong E5 frozen pool')
-    scanned=selection['scanned']
-    if type(scanned)!=int or not 1<=scanned<=len(pool):raise ValueError('invalid E5 scan length')
-    names=[f'candidate-{i:04d}.json' for i in range(1,scanned+1)]
-    if sorted(selection['candidate_sha256'])!=names:raise ValueError('incomplete E5 scan proofs')
-    points=[]
-    for (qid,i),name in zip(ordered,names):
-        f=base/'panel'/name
-        row=ref(f)
-        if _filehash(f)!=selection['candidate_sha256'][name] or (row['question_id'],row['pool_order'])!=(qid,i):
-            raise ValueError('wrong E5 candidate order or hash')
-        verify_host(row)
-        trunk=row['trunk']
-        tokens=trunk['token_ids']
-        trace=trunk['trace']
-        if (not trunk['prompt_token_ids'] or not 0<len(tokens)<=16384 or len(trace)!=len(tokens)
-                or tokens[-1] not in eos and len(tokens)!=16384 or eos.intersection(tokens[:-1])):
-            raise ValueError('incomplete E5 natural trunk')
-        closed=False
-        expected=[]
-        for step,(token,t) in enumerate(zip(tokens,trace,strict=True)):
-            legal=not closed and token in triggers
-            if t[0]!=token or t[2]!=token or t[4] or t[5]!=legal:raise ValueError('E5 trunk trace mismatch')
-            if legal:expected.append((step,token))
-            closed |= token==profile['close_think_id']
-        if expected!=[(e['step'],e['candidate_token_id']) for e in trunk['events']]:
-            raise ValueError('E5 event inventory differs from committed tokens')
-        point=_point(model,row,trunk,score)
-        if point is not None and row['point'] and math.isclose(point['p_S'],row['point']['p_S'],abs_tol=1e-7,rel_tol=0):
-            # CPU reduction order can vary across hosts. Preserve the emitted probability and its bin.
-            if math.ceil(4*point['p_S'])==math.ceil(4*row['point']['p_S']):point['p_S']=row['point']['p_S']
-        if point!=row['point']:raise ValueError('E5 candidate selection or score differs')
-        if point:points.append(point)
-        if len(points)==100 and i!=scanned:raise ValueError('continued after first 100 eligible prefixes')
-    if (points!=selection['points'] or len(points)<100 and scanned!=500 or selection['target']!=100
-            or selection['shortfall']!=100-len(points) or selection['no_event']!=scanned-len(points)):
-        raise ValueError('incomplete E5 selection')
-    return points
-
-
-def verify_timing_payload(f,d,ids=None):
-    from .profiles import PAPER_DIR
-    task=d['task']
-    from .paper_fidelity_receipt import verify_fidelity
-    verify_fidelity(f.parents[5],task['model'],task['method'],task['identity']['release_digest'],[task['identity']['host_digest']],d)
-    c,r,method=task['concurrency'],task['repeat'],task['method']
-    if ids is None:
-        spec,panel=_panel(PAPER_DIR,'e6_timing')
-        if task['panel_digest']!=spec['panel_digest']:raise ValueError('wrong frozen E6 panel digest')
-        ids=[q['question_id'] for q in panel]
-    if c not in (1,8) or method not in METHODS or r not in REPEATS or task['seed']!=seed_for_repeat(r):
-        raise ValueError('invalid E6 task')
-    def payload(suffix):
-        matches=[k for k in d['files'] if k.endswith('/'+suffix+'.json')]
-        if len(matches)!=1:raise ValueError('missing or ambiguous E6 payload')
-        return _read(f.parent/matches[0])
-    rows=payload('answers')
-    timing=payload('timing')
-    warm=payload('warmup')
-    prefill=payload('prefill')
-    from .profiles import PAPER_MODELS
-    if (prefill['engine']!='online' or prefill['model_key']!=task['model'] or prefill['revision']!=PAPER_MODELS[task['model']]['revision']
-            or prefill['schema']!='paper-engine-prefill-v1' or prefill['host_digest']!=task['identity']['host_digest']
-            or prefill['engine_instance']!=timing['engine_instance'] or prefill['batch_checked']!=(c>=2)):
-        raise ValueError('wrong E6 prefill receipt')
-    from .paper_prefill_receipt import verify_receipt
-    verify_receipt(prefill,model=task['model'],host=task['identity']['host_digest'],instance=timing['engine_instance'],
-                   kind='online',concurrency=c,host_revision=PAPER_MODELS[task['model']]['revision'])
-    root=f.parents[5]
-    links=_prefill_link(root,task['identity']['host_digest'],timing['engine_instance'])
-    if d['engine_file_sha256']!=links or prefill!=_read(root/next(iter(links))):
-        raise ValueError('wrong E6 engine prefill snapshot')
-    expected_preparation=dict(method=method,actor_preloaded=method=='ETCRC')
-    if method in ('DEER','CGRS'):
-        from .profiles import ROOT
-        path='vendor/upstream/DEER/vllm-deer-qwen3.py' if method=='DEER' else 'vendor/upstream_patched/cgrs/crgs.py'
-        expected_preparation.update(author_source=path,author_sha256=_filehash(ROOT/path),author_precompiled=True)
-    if (timing!=d['summary'] or timing['arrival_order']!=ids or
-            [e['question_id'] for e in sorted(rows,key=lambda e:e['started_ns'])]!=ids or
-            any((e['method'],e['repeat'],e['stage'])!=(method,r,'E6') for e in rows)
-            or timing['prepared']!=expected_preparation
-            or timing['method_order']!=list(method_order(r)) or timing['position_in_method_order']!=method_order(r).index(method)+1
-            or timing['cache_at_start']!='reset after drained synthetic warmup'
-            or warm['seconds']!=timing['warmup_seconds']
-            or (warm['output']['method'],warm['output']['stage'],warm['output']['repeat'])!=(method,'E6',r)
-            or warm['output']['question_id']!='synthetic-e6-warmup'):
-        raise ValueError('invalid E6 timing provenance')
-    if (any(e['engine_instance']!=prefill['engine_instance'] for e in rows+[warm['output']])
-            or d['execution']['host_digest']!=prefill['host_digest'] or d['execution']['concurrency']!=c
-            or not d['execution']['command']):
-        raise ValueError('inconsistent timing execution provenance')
-    raw=_timing_summary(rows,c)
-    memory=timing['memory']
-    samples=memory['process_samples']
-    devices=set(memory['peak_used_MiB_by_device'])
-    if len(samples)!=memory['samples'] or (samples and not devices):
-        raise ValueError('inconsistent GPU sample inventory')
-    # A failed optional probe can leave either boundary (or all samples) missing.
-    if not memory['error'] and (len(samples)<2 or _valid_utc_window(timing) and
-            (samples[0]['utc_ns']>timing['utc_begin_ns'] or samples[-1]['utc_ns']<timing['utc_end_ns'])):
-        raise ValueError('GPU process sampling does not span timing block')
-    if devices and 'gpu' in task['hardware'] and devices!={line.split(',')[0].strip() for line in task['hardware']['gpu'].splitlines()}:
-        raise ValueError('timing monitor sampled different devices')
-    for sample in samples:
-        records=sample['processes']
-        observed=all(p['owned'] is True for p in records) and {p['gpu'] for p in records}==devices
-        if sample['exclusive']!=observed:raise ValueError('inconsistent process ownership')
-    exclusive=not memory['error'] and all(s['exclusive'] for s in samples)
-    if exclusive!=memory['exclusive']:raise ValueError('inconsistent GPU process evidence')
-    raw['comparable'] &= exclusive
-    if raw['actual_peak_concurrency']>c or len(rows)!=50 or len({e['question_id'] for e in rows})!=50 or any(d['summary'][k]!=v for k,v in raw.items()):
-        raise ValueError('invalid timed raw records')
-    return rows
-
-
-def _valid_utc_window(row):
-    start,end=row.get('utc_begin_ns'),row.get('utc_end_ns')
-    return type(start) is int and type(end) is int and 0<start<end
-
-
-def _timing_means(blocks):
-    """Verify the measured chronology of each rotation before pooling its blocks."""
-    rotations={}
-    groups={}
-    metrics=('latency_median_seconds','latency_p95_seconds','questions_per_hour','generated_tokens_per_second')
-    for row in blocks:
-        rotations.setdefault((row['model'],row['concurrency'],row['repeat']),{})[row['method']]=row
-    for (model,c,r),methods in rotations.items():
-        order=method_order(r)
-        reason=None
-        if set(methods)!=set(order):
-            reason='incomplete method rotation'
-        elif any(not _valid_utc_window(row) for row in methods.values()):
-            reason='invalid UTC timing window'
-        elif any(methods[a]['utc_end_ns']>methods[b]['utc_begin_ns'] for a,b in zip(order,order[1:])):
-            reason='UTC timing windows overlap or methods ran out of rotation order'
-        for method,row in methods.items():
-            row['block_comparable']=row['comparable']
-            row['rotation_exception']=reason
-            row['comparable']=row['block_comparable'] and reason is None
-            if row['comparable']:
-                groups.setdefault((model,method,c),[]).append(row)
-    return [dict(model=m,method=met,concurrency=c,rounds=N_REPEATS,
-                 **{k:sum(row[k] for row in records)/N_REPEATS for k in metrics})
-            for (m,met,c),records in groups.items() if len(records)==N_REPEATS]
-
-
-def build_audit_reports(root,*,campaign=None,lock=None,checkpoints=None,evaluation_rows=(),conflicts=None):
-    """Rebuild completed E5/E6 cells from immutable outputs; leave missing blocks explicit."""
-    root=Path(root)
-    from .profiles import PAPER_DIR
-    if conflicts is None:conflicts=[c for f in (root/'conflicts').glob('*.json') for c in _read(f)['conflicts']]
-    campaign=campaign or root.name
-    if lock is None and (root/'release/lock.json').is_file():
-        from .paper_store import contract,matrix_path,resolve_config,release
-        from .paper_campaign import panels,controller,selected
-        from .paper_reports import _verify_shard_hosts
-        from .profiles import ROOT
-        from .paper_store import lock as import_lock
-        from .paper_transfer import _recover
-        with import_lock(root/'.import.lock'):
-            _recover(root)
-            lock=release(root)
-            _,valid,evaluation_rows=panels(ROOT/'data',contract())
-            conflicts=[c for f in (root/'conflicts').glob('*.json') for c in _read(f)['conflicts']]
-            checkpoints={}
-            for model in ('qwen3-8b','qwen3-32b','deepseek-r1-distill-llama-8b'):
-                row=resolve_config(model,'tree')
-                cd=controller(root,row)
-                if has_conflict(root,[cd,matrix_path(root,row['train_archive']),root/'release/lock.json'],conflicts):continue
-                try:
-                    winner=selected(root,row,lock,campaign,valid)
-                    for rel in _read(cd/'fit/selected.json')['validation_seals']:_verify_shard_hosts(root,_read(root/rel),conflicts)
-                    checkpoints[model]=(cd/'fit'/winner['file'],winner['sha256'])
-                except (KeyError,ValueError,OSError,TypeError,RuntimeError):
-                    continue  # A verified winner is mandatory. The auxiliary report records the gap.
-            return build_audit_reports(root,campaign=campaign,lock=lock,checkpoints=checkpoints,
-                                       evaluation_rows=evaluation_rows,conflicts=conflicts)
-    checkpoints=checkpoints or {}
-    reports={}
-    for kind,models in [('E5',('qwen3-8b','deepseek-r1-distill-llama-8b')),('E6',('qwen3-8b','qwen3-32b'))]:
-        output=root/'reports'/kind
-        output.mkdir(parents=True,exist_ok=True)
-        refs=[]
-        def ref(p):
-            refs.append(dict(path=str(p.relative_to(root)),sha256=_filehash(p)))
-            return _read(p)
-        hosts={}
-        def verify_host(digest,model,hw=None):
-            from .profiles import PAPER_MODELS
-            if not isinstance(digest,str) or len(digest)!=64 or any(k not in '0123456789abcdef' for k in digest):
-                raise ValueError('invalid host snapshot digest')
-            hostpath=root/'release/hosts'/digest/'environment.json'
-            if has_conflict(root,[hostpath],conflicts):raise ValueError('unresolved host dependency conflict')
-            if digest not in hosts:hosts[digest]=ref(hostpath)
-            host=hosts[digest]
-            if (_hash(host)!=digest or host['model']!=model or host['revision']!=PAPER_MODELS[model]['revision']
-                    or host['release']!=lock or hw is not None and hw!=host['environment']):
-                raise ValueError('wrong host snapshot')
-        checked_engines={}
-        def verify_engine(record,model,kind):
-            execution=record['execution']
-            host=execution['host_digest']
-            verify_host(host,model)
-            uid=record['summary']['engine_instance'] if kind=='online' else execution['engine_instance']
-            if not isinstance(uid,str) or len(uid)!=32 or any(k not in '0123456789abcdef' for k in uid):
-                raise ValueError('invalid engine instance')
-            key=(host,uid)
-            f=root/'release/hosts'/host/'prefill'/(uid+'.json')
-            if has_conflict(root,[f],conflicts):raise ValueError('unresolved engine prefill conflict')
-            if key not in checked_engines:checked_engines[key]=ref(f),_prefill_link(root,host,uid)
-            pre,links=checked_engines[key]
-            if record['engines']!=[[host,uid]] or record['engine_file_sha256']!=links:
-                raise ValueError('changed prefill evidence')
-            from .paper_prefill_receipt import verify_receipt
-            verify_receipt(pre,model=model,host=host,instance=uid,kind=kind,concurrency=execution['concurrency'],
-                           host_revision=hosts[host]['revision'])
-            if (pre['model_key'],pre['engine'],pre['host_digest'],pre['engine_instance'])!=(model,kind,host,uid):
-                raise ValueError('invalid engine prefill identity')
-            return pre
-        complete=[]
-        missing=[]
-        unestimable=[]
-        if kind=='E5':
-            for model in models:
-                base=root/'E5_score'/model
-                (output/(model+'.svg')).unlink(missing_ok=True)
-                try:
-                    selected=base/'panel/selected.json'
-                    if not selected.exists():
-                        missing.append(dict(model=model,reason='panel missing'));continue
-                    if has_conflict(root,[base,root/'release/lock.json'],conflicts):raise ValueError('unresolved delivery conflict')
-                    if model not in checkpoints:raise ValueError('missing verified main controller')
-                    ckfile,ckhash=checkpoints[model]
-                    identity=ref(base/'panel/identity.json')
-                    if any(identity[k]!=v for k,v in dict(campaign=campaign,release_digest=lock,model_key=model,
-                            profile='collect_natural_b16384',checkpoint_sha256=ckhash).items()):
-                        raise ValueError('wrong E5 identity')
-                    from .policy import Actor
-                    scorer=_NaturalE5(None,base,{},Actor(ckfile),None)
-                    points=_verified_points(base,model,identity,ref(selected),ref,scorer,lambda e:verify_engine(e,model,'natural'))
-                    if not points:
-                        unestimable.append(dict(model=model,reason='zero eligible prefixes after complete scan',scanned=500,prefixes=0));continue
-                    frozen_qs={q['question_id']:q for q in _read(base/'panel/pool.json')}
-                    pairs=[]
-                    for p in points:
-                        ck=p['checkpoint_key']
-                        for r in REPEATS:
-                            seal=base/'paired'/f'r{r:02d}'/ck/'COMPLETE.json'
-                            if not seal.exists():
-                                missing.append(dict(model=model,repeat=r,checkpoint=ck,reason='pair missing'));continue
-                            pair=ref(seal)
-                            if pair['checkpoint_key']!=ck or pair['repeat']!=r:raise ValueError('wrong pair seal')
-                            for a in ('A','S'):
-                                f=seal.parent/a/'answer.json'
-                                g=seal.parent/a/'grade.json'
-                                ans=ref(f);grade=ref(g)
-                                verify_engine(ans,model,'natural')
-                                replay=ans['replay']
-                                acted=p['candidate'] if a=='A' else p['alternative']
-                                follow=ans.get('continuation',{}).get('token_ids',[])
-                                if (ans['prompt_token_ids']!=p['prompt_token_ids'] or ans['requested_action']!=a or
-                                        ans['action_token']!=acted or ans['output_ids']!=p['prefix_ids']+[acted]+follow or
-                                        replay['token_ids']!=[p['candidate']] or len(replay['events'])!=1 or
-                                        replay['events'][0]['step']!=p['step'] or replay['events'][0]['candidate_token_id']!=p['candidate']
-                                        or replay['events'][0]['observation']['logit_features']['suppression_alternative_id']!=p['alternative']
-                                        or grade['reference']!=frozen_qs[p['question_id']]['reference']):
-                                    raise ValueError('E5 replay, paired action or reference mismatch')
-                                if (_filehash(g)!=pair['files'][a+'/grade.json'] or _filehash(f)!=grade['answer_sha256']
-                                        or _filehash(f)!=pair['files'][a+'/answer.json'] or ans['repeat']!=r
-                                        or ans['checkpoint_key']!=ck or ans['arm']!=a or ans['p_S']!=p['p_S']
-                                        or ans['identity']!=identity or ans['question_id']!=p['question_id'] or ans['seed']!=seed_for_repeat(r)
-                                        or grade['grader_release']!=lock or grade['correct'] not in (0,1)
-                                        or ans['output_ids'][:p['step']+1]!=p['prefix_ids']+[p['candidate'] if a=='A' else p['alternative']]
-                                        or len(ans['output_ids'])!=ans['G_main'] or grade['correct']!=pair[a+'_correct'] or ans['G_main']!=pair[a+'_tokens']):
-                                    raise ValueError('E5 graded arm hash or content changed')
-                            pairs.append(pair)
-                    if len(pairs)==N_REPEATS*len(points):
-                        summary=summarize_e5(points,pairs)
-                        complete.append(dict(model=model,**summary))
-                        fig=output/(model+'.svg')
-                        fig.write_text(_score_svg(model,summary),encoding='utf-8')
-                except (ValueError,TypeError,KeyError,OSError,RuntimeError,IndexError) as exc:
-                    missing.append(dict(model=model,reason=str(exc)))
-        else:
-            for model in models:
-                for method in METHODS:
-                    for c in (1,8):
-                        for r in REPEATS:
-                            where=dict(model=model,method=method,concurrency=c,repeat=r)
-                            f=root/'E6_runtime'/model/method/f'c{c:02d}'/f'r{r:02d}'/'COMPLETE.json'
-                            if not f.exists():
-                                missing.append(where);continue
-                            try:
-                                base=root/'E6_runtime'/model
-                                if has_conflict(root,[f.parent,base/'hardware.json',root/'release/lock.json'],conflicts):raise ValueError('unresolved delivery conflict')
-                                panel=load_e6_panel(PAPER_DIR,evaluation_rows)
-                                ids=[q['question_id'] for q in panel]
-                                d=ref(f);task=d['task']
-                                if any(task[k]!=v for k,v in where.items()) or task['seed']!=seed_for_repeat(r):
-                                    raise ValueError('wrong timing block')
-                                if method=='ETCRC' and model not in checkpoints:raise ValueError('missing verified main controller')
-                                ident=dict(campaign=campaign,release_digest=lock,checkpoint_sha256=checkpoints[model][1] if method=='ETCRC' else None)
-                                verify_host(task['identity']['host_digest'],model,task['hardware'])
-                                if any(task['identity'][k]!=v for k,v in ident.items()) or task['panel_digest']!=_hash(panel):raise ValueError('wrong E6 panel or checkpoint identity')
-                                if task['hardware']!=ref(base/'hardware.json'):
-                                    raise ValueError('incompatible timing hardware')
-                                for rel,h in d['files'].items():
-                                    member=f.parent/rel
-                                    if member.resolve().is_relative_to(f.parent.resolve()) is False or _filehash(member)!=h:
-                                        raise ValueError('timing payload has changed')
-                                    refs.append(dict(path=str(member.relative_to(root)),sha256=h))
-                                if has_conflict(root,[root/rel for rel in d.get('fidelity_file_sha256',{})],conflicts):
-                                    raise ValueError('unresolved fidelity dependency conflict')
-                                verify_timing_payload(f,d,ids)
-                                refs.extend(dict(path=rel,sha256=h) for rel,h in d.get('fidelity_file_sha256',{}).items())
-                                verify_engine(d,model,'online')
-                                complete.append(dict(where,**d['summary'],hardware=task['hardware']))
-                            except (ValueError,KeyError,TypeError,OSError,StopIteration,IndexError) as exc:
-                                missing.append(dict(where,reason=str(exc)))
-            _save(output/'three_round_means.json',_timing_means(complete))
-        _save(output/'summary.json',dict(complete=complete,missing=missing,unestimable=unestimable,command='runner.paper_audits.build_audit_reports(campaign_root)'))
-        (output/'refs.jsonl').write_text(''.join(_json(r)+'\n' for r in refs),encoding='utf-8')
-        reports[kind]=dict(complete=len(complete),missing=len(missing),unestimable=len(unestimable))
-    return reports

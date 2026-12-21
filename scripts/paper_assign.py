@@ -8,6 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src'))
 from runner.paper_store import canonical, contract, csv_rows, digest, file_hash, lock, once, safe_id
 from runner.paper_repeats import REPEATS
+from runner.paper_latency import measured
 from runner.profiles import PAPER_MODELS
 
 CLI_METHOD = {'ETCRC':'tree','AlwaysSuppress':'as','RandomSuppress-0.5':'random','Vanilla':'vanilla',
@@ -58,14 +59,17 @@ def assign(campaign, sites, stage, model=None, attempt=1):
     if not sites or len(set(sites))!=len(sites) or attempt<1: raise ValueError('Expected unique sites and positive attempt')
     if stage not in ('test','validation','collect') or (model is not None and model not in PAPER_MODELS):raise ValueError('Invalid task scope')
     panel=frozen['panels']['evaluation_sha256' if stage=='test' else 'collection_sha256']
+    configs={r['config_id']:r for r in csv_rows('RUN_MATRIX.csv')}
     for i,(key,count,cmd) in enumerate(jobs(stage,model)):
-        site=sites[i%len(sites)]
+        # Keep all serial E1 timing cells on the same site, including retries.
+        serial=stage=='test' and measured(configs[key['config_id']],key['dataset'])
+        site=sites[0] if serial else sites[i%len(sites)]
         key.update(campaign=campaign,panel_sha256=panel,protocol=frozen['schema_version'])
         science_id=digest(key)
         assignment_id=digest([science_id,site])
         lease=digest([assignment_id,'lease',attempt])
         yield dict(science_key=key,science_id=science_id,site=site,assignment_id=assignment_id,lease_id=lease,
-                   attempt=attempt,attempt_id=digest([lease,'attempt',attempt]),expected_questions=count,
+                   attempt=attempt,attempt_id=digest([lease,'attempt',attempt]),expected_questions=count,serial_latency=serial,
                    argv=['python3.11','paper.py',*cmd,'--campaign',campaign])
 
 

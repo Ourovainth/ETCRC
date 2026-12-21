@@ -204,12 +204,6 @@ def _dependencies(root,objects,*,campaign_id,release_digest,collection_cache=Non
         for h in hosts:
             if not isinstance(h,str) or not re.fullmatch('[a-f0-9]{64}',h):raise ValueError('Invalid host digest')
             require(name,PurePosixPath('release/hosts')/h,'environment.json')
-        aux_execution=(parts[0]=='E5_score' and (p.name.startswith('candidate-') or p.name=='answer.json') or
-                       parts[0]=='E6_runtime' and p.name=='COMPLETE.json')
-        if aux_execution:
-            execution=data['execution'];host=execution['host_digest']
-            instance=data['summary']['engine_instance'] if parts[0]=='E6_runtime' else execution['engine_instance']
-            if data.get('engines')!=[[host,instance]]:raise ValueError('auxiliary engine dependency missing')
         for h,instance in data.get('engines',[]):
             if h not in hosts or not re.fullmatch('[a-f0-9]{32}',instance):raise ValueError('Invalid engine dependency')
             base=PurePosixPath('release/hosts')/h/'prefill'
@@ -217,20 +211,10 @@ def _dependencies(root,objects,*,campaign_id,release_digest,collection_cache=Non
             if not isinstance(checksum,str) or not re.fullmatch('[0-9a-f]{64}',checksum):
                 raise ValueError('missing engine prefill file checksum')
             require(name,base,instance+'.json',checksum)
-            if aux_execution:
-                from .paper_prefill_receipt import verify_receipt
-                host_record=_read(_path(root,str(base.parent/'environment.json')))
-                verify_receipt(_read(_path(root,str(base/(instance+'.json')))),model=parts[1],host=h,instance=instance,
-                    kind='natural' if parts[0]=='E5_score' else 'online',concurrency=execution['concurrency'],
-                    host_revision=host_record['revision'])
-        if p.name=='COMPLETE.json' and ('shards' in parts or parts[0]=='E6_runtime'):
+        if p.name=='COMPLETE.json' and 'shards' in parts:
             from .paper_fidelity_receipt import shard_method,verify_fidelity
-            if parts[0]=='E6_runtime':
-                task=data['task']
-                model,method,release=task['model'],task['method'],task['identity']['release_digest']
-            else:
-                ident=data['identity']
-                model,method,release=ident['model_key'],shard_method(ident),ident['release_digest']
+            ident=data['identity']
+            model,method,release=ident['model_key'],shard_method(ident),ident['release_digest']
             for rel,h in verify_fidelity(root,model,method,release,[h for h,_ in data.get('engines',[])],data).items():
                 require(name,PurePosixPath(),rel,h)
         if p.name=='COMPLETE.json':
@@ -283,17 +267,21 @@ def _dependencies(root,objects,*,campaign_id,release_digest,collection_cache=Non
                 require(name,p.parent,'outcome.json',data['sha256'])
                 for member in ('tokens.jsonl','completion.txt'):
                     require(name,p.parent,member,data['sidecars'][member])
-        elif parts[0]=='E6_runtime' and p.name=='COMPLETE.json':
-            base=p.parent
-            require(name,PurePosixPath(*parts[:2]),'hardware.json')
         elif parts[0]=='E5_score':
             base=PurePosixPath(*parts[:2])
-            if p.name=='selected.json' and 'candidate_sha256' in data:
-                for rel,h in data['candidate_sha256'].items():require(name,p.parent,rel,h)
-                require(name,p.parent,'identity.json')
-                require(name,p.parent,'pool.json')
-            if p.name=='COMPLETE.json' and 'paired' in parts:
+            if p==base/'panel/selected.json':
+                if (data['model_key']!=parts[1] or data['release_digest']!=release_digest or
+                        data['campaign']!=campaign_id or not data['source_sha256']):
+                    raise ValueError('Wrong E5 source identity')
+                for rel,h in data['source_sha256'].items():
+                    require(name,PurePosixPath(),rel,h)
+            if p.name=='COMPLETE.json' and 'shards' in parts:
+                from .paper_store import digest
                 require(name,base,'panel/selected.json')
+                panel=_read(_path(root,str(base/'panel/selected.json')))
+                if (data['identity']['selection_digest']!=digest(panel) or
+                        data['identity']['checkpoint_sha256']!=panel['checkpoint_sha256']):
+                    raise ValueError('Wrong E5 manifest or controller for this S shard')
         else:
             base=p.parent
         if p.name=='selected.json' and 'validation_seals' in data:
@@ -351,36 +339,9 @@ def _units(root, objects):
             if any(g.get('repeat')!=ident['repeat'] for g in grades):
                 raise ValueError(f'grade repeat mismatch: {base}')
             unit.update(expected_keys=expected,actual_answers=len(grades),identity=ident)
-        elif parts[0]=='E6_runtime':
-            data=_read(root/name); task=data['task']
-            if list(parts[1:-1])!=[task['model'],task['method'],f"c{task['concurrency']:02d}",f"r{task['repeat']:02d}"]:
-                raise ValueError('E6 block placement mismatch')
-            unit.update(identity=task['identity'],repeat=task['repeat'],requested_load=task['concurrency'],actual_answers=50)
-            files=data['files']
-            answers=[k for k in files if k.endswith('/answers.json')]
-            timing=[k for k in files if k.endswith('/timing.json')]
-            if len(answers)!=1 or len(timing)!=1 or not any(k.endswith('/warmup.json') for k in files):
-                raise ValueError('E6 incomplete block')
-            ident=task['identity']
-            ck=ident['checkpoint_sha256']
-            if (task['model'] not in ('qwen3-8b','qwen3-32b') or not ident.get('campaign') or not ident.get('release_digest')
-                    or (not isinstance(ck,str) or len(ck)!=64 if task['method']=='ETCRC' else ck is not None)
-                    or _read(root/parts[0]/parts[1]/'hardware.json')!=task['hardware']):
-                raise ValueError('wrong E6 identity or hardware')
-            from .paper_audits import verify_timing_payload
-            verify_timing_payload(root/name,data)
-        elif parts[0]=='E5_score' and 'paired' in parts:
-            d=_read(root/name)
-            expected_seed=seed_for_repeat(d['repeat'])
-            if parts[-2]!=d['checkpoint_key'] or parts[-3]!=f"r{d['repeat']:02d}" or set(d['files'])!={'A/answer.json','S/answer.json','A/grade.json','S/grade.json'}:
-                raise ValueError('invalid paired arm assignment')
-            for arm in ('A','S'):
-                ans=_read(root/(base+arm+'/answer.json'));grade=_read(root/(base+arm+'/grade.json'))
-                unit.update(identity=ans['identity'],repeat=d['repeat'],checkpoint_key=d['checkpoint_key'],actual_answers=2)
-                if (ans['seed']!=expected_seed or ans['arm']!=arm or ans['checkpoint_key']!=d['checkpoint_key'] or ans['repeat']!=d['repeat']
-                     or grade['answer_sha256']!=d['files'][arm+'/answer.json'] or grade['correct']!=d[arm+'_correct']
-                     or ans['G_main']!=d[arm+'_tokens']):
-                    raise ValueError('inconsistent E5 arm records')
+            if parts[0]=='E5_score' and (ident['stage']!='E5' or ident['dataset']!='MATH500'
+                    or ident['config_id']!='single_S' or i!=4 or not ident['checkpoint_sha256']):
+                raise ValueError('Incorrect E5 intervention directory or identity')
         units.append(unit)
     seen=set()
     for u in units:
@@ -468,7 +429,7 @@ def import_bundle(bundle, root, *, release_digest, campaign_id):
                 ident=u.get('identity',{})
                 ck=ident.get('checkpoint_sha256')
                 parts=PurePosixPath(u['path']).parts
-                if ck and parts[0] in ('E5_score','E6_runtime'):
+                if ck and parts[0]=='E5_score':
                     from .paper_store import resolve_config,matrix_path
                     row=resolve_config(parts[1],'tree')
                     fit=matrix_path(Path('.'),row['controller_dir'])/'fit'

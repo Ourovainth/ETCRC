@@ -2,7 +2,7 @@
   "schema_version": "0.2",
   "status": "pre_experiment_spec",
   "campaign_path": "results/paper-v0.2/{campaign_id}",
-  "base_git_commit": "643f477e78b146b9379f5a1ea7ce282e0664517a",
+  "base_git_commit": "2f163594420849993924868cbe0687a305793129",
   "dataset_aliases": {
     "math": "MATH500",
     "amc": "AMC23",
@@ -16,7 +16,7 @@
     "E3": "E3_features",
     "E4": "E4_depth",
     "E5": "E5_score",
-    "E6": "E6_runtime"
+    "E6": "reports/E6"
   },
   "profiles": {
     "collect_natural_b16384": {
@@ -33,10 +33,7 @@
         "training_trunk",
         "training_children",
         "training_tail",
-        "E4_training_views",
-        "E5_trunk",
-        "E5_A",
-        "E5_S"
+        "E4_training_views"
       ]
     },
     "eval_ratio06_b16384": {
@@ -55,7 +52,8 @@
         "E2",
         "E3",
         "E4_online",
-        "E6"
+        "E5_S",
+        "E6_from_E1"
       ]
     }
   },
@@ -104,7 +102,7 @@
     "evaluation_sha256": "72ad715bc06c25e65eb98b3e8608ea0cd19324bd901ef49d47f9d3d788d72b33",
     "e5_candidate_pool": {
       "file": "panels/e5_pool.csv",
-      "sha256": "863906c28fb08dfb212b22e3758aa3ba446e87f0d6a8b2bea74d944bd6447a41",
+      "sha256": "1bc674e3f8b1dd1cfa993da1bb26af4f7b7c7c662e18ad21df3f7aac777202f9",
       "size": 500,
       "selection_seed": 2026121105,
       "checkpoint_seed": 2026121115,
@@ -116,28 +114,35 @@
         0.75,
         1
       ],
-      "source_sha256": {
-        "algebra.train.parquet": "73347f5b55869f21ff094361025dbd12d291e971aa4d72142eacee10438e449f",
-        "counting_and_probability.train.parquet": "d37ae017930df41678edee50dcde18c17fb06afaff9eb505c1b95f1002bfcb31",
-        "geometry.train.parquet": "9dbf5e5b55499e696e0ba72da9d85d4f0be3acbf7eaa6cb014b0fc78bb63784f",
-        "intermediate_algebra.train.parquet": "0c87f3798ebdfb915b1f9b6fc13c1a8d064c3cb91631ccbe85b83ed5d71150f6",
-        "number_theory.train.parquet": "81c08649149b39811f2d1d7ddf5dfccf6c4c8044a2e169cfb24db09160c941f4",
-        "prealgebra.train.parquet": "765b526fb5c0b8385cb7be2c16bf4f6f28cf71f2bc15c826abfbb5fa7f8616cc",
-        "precalculus.train.parquet": "28bb1ff95525c8d32521509bef91de76339659f5467a381e6e8deea204538f0e"
-      },
-      "source_revision": "21a5633873b6a120296cce3e2df9d5550074f4a3"
+      "dataset": "MATH500",
+      "models": [
+        "qwen3-8b",
+        "deepseek-r1-distill-llama-8b"
+      ],
+      "source": "E1 Vanilla",
+      "shared_prefix_across_rounds": true,
+      "only_new_generation": "single S then allow"
     },
     "e6_timing": {
       "file": "panels/e6_timing.csv",
-      "sha256": "4375cb4069e39db92ea0b66a113993163f61716b0d806b59805b979b560caf99",
-      "questions": 50,
-      "panel_seed": 2026121106,
-      "concurrency": [
-        1,
-        8
+      "sha256": "a5fd9e82c32f67c72245056df7df397f6c2b55a6d9a863b258ce47f9a174e896",
+      "source": "E1",
+      "model": "qwen3-8b",
+      "datasets": [
+        "MATH500",
+        "AMC23"
       ],
+      "questions": 540,
+      "methods": [
+        "Vanilla",
+        "CGRS",
+        "ETCRC"
+      ],
+      "concurrency": 1,
       "repeats": 3,
-      "panel_digest": "40417f4f29d5e3c0de80da73fce7f660b33176cc3bb27135fcc6e43ebdcfeaa5"
+      "metric": "mean_request_seconds",
+      "scatter": "MATH500; Vanilla / method per question after averaging rounds",
+      "include": "G_main + G_estimate + G_probe"
     },
     "gpqa_options_revision": {
       "id": "gpqa-d-options-v2",
@@ -145,7 +150,8 @@
       "legacy_evaluation_sha256": "8dd01d76c4fb9d9c553b4d310ed35bc3b5df22308d2de12f715fe6084de9d4b9",
       "evaluation_file": "evaluation.gpqa-options-v2.jsonl",
       "manifest": "panels/gpqa_d_options_v2.json",
-      "manifest_sha256": "1a909c21fbefad1825e2192d3115174ab3c832558dd5c302a30f91aaab8d9bcd"
+      "manifest_sha256": "1a909c21fbefad1825e2192d3115174ab3c832558dd5c302a30f91aaab8d9bcd",
+      "strata_file": "panels/gpqa_option_strata.csv"
     }
   },
   "execution": {
@@ -168,13 +174,16 @@
     "controllers": 21,
     "validation_answers": 18900,
     "e5_target_pairs": 600,
-    "e6_timed_blocks": 72
+    "e5_max_new_continuations": 600,
+    "e6_reused_answers": 4860,
+    "e6_extra_test_answers": 0
   },
   "artifacts": {
     "RUN_MATRIX.csv": "b349eecdc0b979a3dccea596b21ca4fee32ec444b9047b0df6b9da9177e75222",
-    "AUXILIARY_MATRIX.csv": "055e5ae1457ce41c5d22f04edbbf4722e2d41c145edc5dd4313b1b9f0ccf1c25",
+    "AUXILIARY_MATRIX.csv": "1b865e7bf96fa1bbe00ed0c4352b31c00ad33b44d4cd58fdd0c97983705b40ab",
     "references/sr18_trigger_map_2026-12-11.csv": "aefee65fdab127556d83ef1427c4324b0d1cd005b1d4595bb0a6cd712ee2635f",
-    "references/tokenizer_audit_2026-12-11.json": "52e22c0342d97271a7998fdd02e51d40b96236eb85f91b5d092c4dc30a0b5612"
+    "references/tokenizer_audit_2026-12-11.json": "52e22c0342d97271a7998fdd02e51d40b96236eb85f91b5d092c4dc30a0b5612",
+    "panels/gpqa_option_strata.csv": "f200c23f6a1f8da8fa95930f9f4c19298b66ead0b7abf5d31bee5a8c80c9ff77"
   },
   "baselines": {
     "Vanilla": {
@@ -217,5 +226,6 @@
       "mask_count": 14,
       "profile_mask_source": "references/tokenizer_audit_2026-12-11.json#cgrs_public_id_decodes"
     }
-  }
+  },
+  "audit_revision": "e1-paired-v1"
 }

@@ -13,7 +13,7 @@ from .paper_repeats import SEEDS, seed_for_repeat
 from .paper_rng import ScientificStream
 from .cli import ROOT, encode
 
-METHODS = {"Vanilla","NoThinking","TALE-EP","DEER","CGRS","ETCRC","AlwaysSuppress","RandomSuppress-0.5"}
+METHODS = {"Vanilla","NoThinking","TALE-EP","DEER","CGRS","ETCRC","AlwaysSuppress","RandomSuppress-0.5","E5Suppress"}
 
 
 @lru_cache(maxsize=1)
@@ -43,7 +43,10 @@ class Session:
             "cgrs_gate" if mode=="gate" else "random_action" if mode=="RandomSuppress-0.5" else None)
         spec = dict(mode="RandomSuppress" if mode=="RandomSuppress-0.5" else mode,probe=probe,gate=gate,
                     cgrs_ids=self.cgrs_ids,checkpoint=self.checkpoint,ledger_role=role,
-                    timing_vanilla=self.stage=="E6" and self.method=="Vanilla")
+                    timing_vanilla=self.method=="Vanilla" and self.q.get("measure_latency",False))
+        if mode=="E5Suppress":
+            point=self.q["intervention"]
+            spec.update(prefix_length=len(point["prefix_ids"]),expected_candidate=point["candidate"])
         if stream:
             identity=["etcrc-paper-v0.2",self.seed,self.model_key,self.method,self.stage,self.q.get("paper_dataset") or {"gpqa":"GPQA_D","amc":"AMC23","aime":"AIME24","aime25":"AIME25","math":"MATH500"}.get(self.q["dataset"],self.q["dataset"]),self.q["question_id"],stream]
             cursor=self.cursors.get(stream,0)
@@ -146,7 +149,29 @@ class Online:
         from .prompt_baselines import generate_prompt_baseline
         session=Session(self,q,method,stage,repeat,checkpoint,submit)
         q=dict(q,prompt=list(encode(self.tok,self.cfg,q["question"])))
-        if method in ("TALE-EP","NoThinking"):
+        if method=="E5Suppress":
+            point=q["intervention"]
+            prefix=point["prefix_ids"]
+            budget=self.cfg["formal_main_budget"]
+            if (stage!="E5" or q["prompt"]!=point["prompt_ids"] or len(prefix)!=point["step"]
+                    or not 0<=len(prefix)<int(budget*self.cfg["think_ratio"])):
+                raise ValueError("E5 requires the exact Vanilla prompt and a pre-boundary prefix")
+            # A single prefill recovers the precommit hidden state and logits. The
+            # first sampled token is S itself. No A/trunk or score-only decode.
+            _,ids,info=session.generate(q["prompt"]+prefix,budget-len(prefix))
+            first=info["events"][0] if info["events"] else {}
+            if (first.get("step")!=0 or first.get("candidate")!=point["candidate"] or
+                    first.get("actual_action")!="S" or first.get("alternative_id")!=ids[0]):
+                raise ValueError("E5 candidate or suppression mismatch")
+            eos=ids[-1] in self.cfg["source"]["eos_ids"]
+            if not eos and len(ids)+len(prefix)!=budget:
+                raise RuntimeError("Unexplained E5 termination")
+            # Decode the full answer for grading. Charge only newly generated tokens.
+            r=dict(text=self.tok.decode(prefix+ids,skip_special_tokens=False,clean_up_tokenization_spaces=False),
+                   G_main=len(ids),termination="EOS" if eos else "MAX_NEW_TOKENS",
+                   checkpoint_key=point["checkpoint_key"],prefix_length=len(prefix),
+                   p_S=first["p_S"],candidate=first["candidate"],alternative_id=ids[0])
+        elif method in ("TALE-EP","NoThinking"):
             code="TALE" if method=="TALE-EP" else method
             settings=prompt_settings()[code]
             r=generate_prompt_baseline(session,self.tok,self.cfg,code,q,settings)
@@ -183,7 +208,9 @@ class Online:
         size=concurrency if concurrency is not None else self.concurrency
         if not 1<=size<=self.concurrency or method not in METHODS:
             raise ValueError("Invalid execution profile")
-        if method=="ETCRC":
+        if (stage=="E5")!=(method=="E5Suppress"):
+            raise ValueError("Single interventions are restricted to E5")
+        if method in ("ETCRC","E5Suppress"):
             if checkpoint is None or not Path(checkpoint).is_file():
                 raise ValueError("ETCRC requires an explicitly frozen checkpoint")
             checkpoint=str(Path(checkpoint).resolve())

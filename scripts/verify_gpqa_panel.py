@@ -11,7 +11,7 @@ if __name__=='__main__':
     p.add_argument('--official-csv',type=Path,required=True)
     p.add_argument('--data-dir',type=Path,default=ROOT/'data')
     a=p.parse_args();panels=contract()['panels'];rev=panels['gpqa_options_revision']
-    regenerated=freeze_manifest(a.data_dir/'evaluation.jsonl',a.official_csv,PAPER_DIR/panels['e6_timing']['file'])
+    regenerated=freeze_manifest(a.data_dir/'evaluation.jsonl',a.official_csv,PAPER_DIR/rev['strata_file'])
     if regenerated!=json.loads((PAPER_DIR/rev['manifest']).read_bytes()):raise ValueError('Official-source mapping differs')
     materialize(a.data_dir,PAPER_DIR,panels,check=True)
     print('198/198 source records, correct option texts and permutations verified.')
