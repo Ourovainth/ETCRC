@@ -9,7 +9,7 @@ from runner.paper_campaign import options
 class StaticAssignments(unittest.TestCase):
     def test_disjoint_complete_matrix_and_retry(self):
         parser=options()
-        for stage,n,total in [('test',8568,201096),('validation',756,18900),('collect',180,4500)]:
+        for stage,n,total in [('test',6324,148428),('validation',684,17100),('collect',140,3500)]:
             first=list(assign('example',['b','a'],stage))
             retry=list(assign('example',['a','b'],stage,attempt=2))
             self.assertEqual((len(first),sum(r['expected_questions'] for r in first)),(n,total))

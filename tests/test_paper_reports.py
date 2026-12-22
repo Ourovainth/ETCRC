@@ -14,8 +14,8 @@ class ReportTests(unittest.TestCase):
         sizes={'MATH500':2,'AMC23':1,'AIME24':1,'AIME25':1,'GPQA_D':1}
         alias=dict(zip(('math','amc','aime','aime25','gpqa'),sizes))
         panel=[dict(dataset=d,question_id=f'{d}/{i}') for d,k in alias.items() for i in range(sizes[k])]
-        vanilla=next(r for r in csv_rows('RUN_MATRIX.csv') if r['model_key']=='qwen3-8b' and r['method']=='Vanilla')
-        suppress=next(r for r in csv_rows('RUN_MATRIX.csv') if r['model_key']=='qwen3-8b' and r['method']=='AlwaysSuppress')
+        vanilla=next(r for r in csv_rows('RUN_MATRIX.csv') if r['model_key']=='qwen3-4b' and r['method']=='Vanilla')
+        suppress=next(r for r in csv_rows('RUN_MATRIX.csv') if r['model_key']=='qwen3-4b' and r['method']=='AlwaysSuppress')
         with tempfile.TemporaryDirectory() as t, patch.object(reports,'SIZES',sizes),patch.object(reports,'csv_rows',return_value=[vanilla,suppress]):
             root=Path(t)
             for row in (vanilla,suppress):
@@ -149,13 +149,17 @@ class PreviousReportTests(unittest.TestCase):
                   truncation_rate=0,legal_events=0,requested_S=0,actual_S=0,no_event_questions=n,
                   main_budget_truncations=0,main_calls=n,probe_calls=0,estimate_calls=0)
              for d,n in old.SIZES.items() for r in (1,2,3,4)]
+        raw.append(dict(raw[0],model_key='deepseek-r1-distill-qwen-14b',
+                        config_id='DeepSeek-R1-Distill-Qwen-14B__Vanilla'))
         with tempfile.TemporaryDirectory() as t,patch.object(old,'digest',return_value=old.PREVIOUS):
             root=Path(t)
             put(root/'release/lock.json',dict(source_digest=old.PREVIOUS,inputs={}))
             def compute():
                 put(root/'reports/E1/summary.json',dict(campaign='trial',complete_rounds=len(raw),release_digest=old.PREVIOUS))
                 put_rows(root/'reports/E1/rounds.jsonl',raw)
-                return old.summarize(root)['results'][cfg]
+                results=old.summarize(root)['results']
+                self.assertEqual(set(results),{cfg})
+                return results[cfg]
             result=compute()
             self.assertAlmostEqual(result['macro']['accuracy_pct'],100/3)
             self.assertEqual(result['macro']['total_tokens_per_question'],2)

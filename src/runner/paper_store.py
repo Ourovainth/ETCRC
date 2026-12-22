@@ -133,7 +133,18 @@ def release(root):
         if p.is_file(): files.append(p)
     sources={str(p.relative_to(ROOT)):file_hash(p) for p in files}
     obj=dict(schema='etcrc-paper-release-v2',source_digest=digest(sources),inputs=sources,protocol_version=spec['schema_version'])
-    once(Path(root)/'release'/'lock.json',obj)
+    path=Path(root)/'release'/'lock.json'
+    if path.is_file() and (prior:=read(path)) != obj:
+        # Only the pinned DEER inventory reduction may reuse existing receipts.
+        # Keep the original lock intact and record the exact reduced sources separately.
+        scope=read(ROOT/'release'/'paper-scope.json')
+        base=scope['base_source_digest']
+        if (isinstance(prior,dict) and obj['source_digest']==scope['reduced_source_digest']
+                and digest(prior.get('inputs'))==base
+                and prior==dict(obj,source_digest=base,inputs=prior['inputs'])):
+            once(path.with_name('scope.json'),obj)
+            return base
+    once(path,obj)
     return obj['source_digest']
 
 

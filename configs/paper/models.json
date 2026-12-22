@@ -120,60 +120,6 @@
       "model-00017-of-00017.safetensors": "1f47c318fcd7797c0f85b4233cb754438b10e795b8bc874889090c416a94bd38"
     }
   },
-  "deepseek-r1-distill-qwen-14b": {
-    "repo": "deepseek-ai/DeepSeek-R1-Distill-Qwen-14B",
-    "revision": "1df8507178afcc1bef68cd8c393f61a886323761",
-    "model_type": "qwen2",
-    "hidden_size": 5120,
-    "layers": 48,
-    "bos_token_id": 151643,
-    "eos_ids": [
-      151643
-    ],
-    "close_think_id": 151649,
-    "template_sha256": "56a1447ad31926fdc21fb07e56e5642bd9c850c4f52d8c8af7bbe5f079a84f5f",
-    "tokenizer_sha256": "88145e3c3249adc2546ede277e9819d6e405e19072456e4b521cbc724bd60773",
-    "metadata_sha256": {
-      "config.json": "fdb89460be9a6383451437cdf632a3e087522efa682265461f33507e7069f026",
-      "generation_config.json": "72cbec1015da9ed03ad025483005cbf6481403abf947adfd54e504d1a66a2126",
-      "tokenizer_config.json": "8ac8c85fb242563c2260baec0909debd69d718af6a0b3d90e6cab62b4d341cd5"
-    },
-    "weight_sha256": {
-      "model-00001-of-000004.safetensors": "9a080ebff55b277c0e106f19e4496a88b9f5db4059ea0a6b8ea7d9bb3ad4d0ca",
-      "model-00002-of-000004.safetensors": "b8bc983706e8db5b270c319be58762f53c6222e0c6cd785c6fd8fd33c2e783e8",
-      "model-00003-of-000004.safetensors": "557341a00d5c2a75c24e03961d0e716571517d39c70a040633180d9edcbfe285",
-      "model-00004-of-000004.safetensors": "6ba8a9c8251b8f6c6beef7325102665f22b17c1f52ef76eaaa938bfeab1bd18c"
-    }
-  },
-  "deepseek-r1-distill-qwen-32b": {
-    "repo": "deepseek-ai/DeepSeek-R1-Distill-Qwen-32B",
-    "revision": "711ad2ea6aa40cfca18895e8aca02ab92df1a746",
-    "model_type": "qwen2",
-    "hidden_size": 5120,
-    "layers": 64,
-    "bos_token_id": 151643,
-    "eos_ids": [
-      151643
-    ],
-    "close_think_id": 151649,
-    "template_sha256": "56a1447ad31926fdc21fb07e56e5642bd9c850c4f52d8c8af7bbe5f079a84f5f",
-    "tokenizer_sha256": "88145e3c3249adc2546ede277e9819d6e405e19072456e4b521cbc724bd60773",
-    "metadata_sha256": {
-      "config.json": "2c003fe40b13d2d1f372254d77177ed753176150f3d424d1b5ad22ff1d78a987",
-      "generation_config.json": "72cbec1015da9ed03ad025483005cbf6481403abf947adfd54e504d1a66a2126",
-      "tokenizer_config.json": "8ac8c85fb242563c2260baec0909debd69d718af6a0b3d90e6cab62b4d341cd5"
-    },
-    "weight_sha256": {
-      "model-00001-of-000008.safetensors": "52addd84f7e83b6f5b54edfbcd11a9dc71ced13e63967e0e551fcdd071a09cac",
-      "model-00002-of-000008.safetensors": "7401ea9ee01963efcae3bc43c34b17546236e30abfb356541e56df7ab2872d9a",
-      "model-00003-of-000008.safetensors": "38b7e1968565c4334bae24082c262a337838d6520b590d4d0c3806df060d7a26",
-      "model-00004-of-000008.safetensors": "88f4a70419dc6c41779a88416baa0f4bad155e30c23dd8e90502bd98a32c9a49",
-      "model-00005-of-000008.safetensors": "45aee647ad5c930eb73896d507f0694b14218616cbe14b3f499eaab0eb5f1558",
-      "model-00006-of-000008.safetensors": "bc3c1a143d5b7144a6cf58a1de95981562fe27354edb7bda87433b8da869740e",
-      "model-00007-of-000008.safetensors": "bb06d0ea82ab4a42820683158375e979a72bf3e88ebf0eb52080f4dabd9e54b6",
-      "model-00008-of-000008.safetensors": "1a6b6f41ddd7d1c07d4fdb9a626f66cb9a0fb3138c7d1116fc528255c6bb2b2b"
-    }
-  },
   "deepseek-r1-distill-llama-8b": {
     "repo": "deepseek-ai/DeepSeek-R1-Distill-Llama-8B",
     "revision": "6a6f4aa4197940add57724a7707d069478df56b1",

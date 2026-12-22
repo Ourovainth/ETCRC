@@ -25,9 +25,12 @@ def summarize(root):
             or info['release_digest'] != PREVIOUS or info['complete_rounds'] != len(rows)):
         raise ValueError('Expected an E1 report from the verified four-round release 4d59102')
     configs = {c['config_id']: c for c in csv_rows('RUN_MATRIX.csv') if c['experiment_owner'] == 'E1'}
+    retired = {'deepseek-r1-distill-qwen-14b', 'deepseek-r1-distill-qwen-32b'}
     groups = defaultdict(dict)
     for row in rows:
         cfg, ds, r = row['config_id'], row['dataset'], row['repeat']
+        if cfg not in configs and row['model_key'] in retired:
+            continue  # Historical reports may include models outside the current E1 panel.
         c = configs[cfg]
         if row['method'] != c['method'] or row['model_key'] != c['model_key']:
             raise ValueError('Inconsistent baseline identity')

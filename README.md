@@ -6,11 +6,11 @@
 
 **三轮平均**　验证选轮、五集测试、E5 配对和 E6 计时共用第 1、2、3 轮，引擎种子依次为 `2026103005`、`2026103006`、`2026103007`。默认命令自动跑齐三轮，单独指定 `--repeat` 时只可选 1、2、3（E5 自动执行全部三轮）。逐集平均要求三轮齐全，五集平均给每个数据集相同权重。采树和拟合次数不变。
 
-**[86 条生成命令](#paper-commands)** · [E5 只补跑抑制分支](#paper-e5) · [E6 在主实验中计时](#paper-e6)
+**[64 条生成命令](#paper-commands)** · [E5 只补跑抑制分支](#paper-e5) · [E6 在主实验中计时](#paper-e6)
 
 **先安排计时用的 GPU。** 在同一台主机的同一张独占卡上，依次运行 Qwen3-8B 的 `vanilla`、`cgrs` 和 `tree` 主配置。程序在 MATH500、AMC23 上自动切换到单请求，保存三轮作答和耗时。其他模型、方法和数据集可以照常分卡并行。E5 复用其中的 Vanilla 轨迹，另一个骨干使用自己的 Vanilla 轨迹。
 
-**论文题单修订。** 本版保留旧的 `data/evaluation.jsonl`，论文入口使用 `data/evaluation.gpqa-options-v2.jsonl`。安装命令自动重建两版。GPQA-D 的 198 个正确选项已逐题核对官方文本，重新排列后 A/B/C/D 分别是 50/50/49/49。其余 600 道测试题逐字节保持不变。升级已有主机请拉取本版，重新执行下方 setup（已有权重可复用）并使用新的 campaign 名称；不要向旧 campaign 续写。[修订依据、验证办法和复用范围](docs/PAPER_V02_AUDIT_FIXES.md)
+**论文题单修订。** 本版保留旧的 `data/evaluation.jsonl`，论文入口使用 `data/evaluation.gpqa-options-v2.jsonl`。安装命令自动重建两版。GPQA-D 的 198 个正确选项已逐题核对官方文本，重新排列后 A/B/C/D 分别是 50/50/49/49。其余 600 道测试题逐字节保持不变。从旧 GPQA-D 题单升级时，请重新执行下方 setup（已有权重可复用）并使用新的 campaign 名称。[修订依据、验证办法和复用范围](docs/PAPER_V02_AUDIT_FIXES.md)
 
 ## 在新主机上开始
 
@@ -29,7 +29,7 @@ python3.11 paper.py doctor --model qwen3-8b --gpu 0
 安装时用 `--gpu` 指定物理卡号或 UUID。安装检查及 `doctor --gpu` 会核对该卡的原生 BF16 能力，要求 SM80 或更新架构。若将题单放在独立磁盘，安装时传一次 `--data-dir /path/to/panels` 即可；同一检出的采树、拟合、选轮和汇总都会读取该位置。纯 CPU 协调机可执行 `bash setup_paper.sh --data-only --data-dir /path/to/panels` 记录本机路径，汇总控制器还需要已安装的评测依赖。单次覆盖依次优先采用命令行 `--data-dir`、环境变量 `ETCRC_DATA_DIR`、指定模型的本机配置和安装时登记的目录。
 
 <details>
-<summary>其他骨干如何安装？展开查看九个模型的完整准备命令</summary>
+<summary>其他骨干如何安装？展开查看七个模型的完整准备命令</summary>
 
 每台实验机只执行分配到的模型行。已在上一步安装 Qwen3-8B 的主机可跳过对应行。
 
@@ -39,8 +39,6 @@ bash setup_paper.sh --model qwen3-8b
 bash setup_paper.sh --model qwen3-14b
 bash setup_paper.sh --model qwen3-32b
 bash setup_paper.sh --model deepseek-r1-distill-qwen-7b
-bash setup_paper.sh --model deepseek-r1-distill-qwen-14b
-bash setup_paper.sh --model deepseek-r1-distill-qwen-32b
 bash setup_paper.sh --model deepseek-r1-distill-llama-8b
 bash setup_paper.sh --model qwq-32b
 ```
@@ -77,20 +75,20 @@ python3.11 paper.py fidelity --model qwen3-8b --method deer --gpu 0
 
 ## 实验与公共配置
 
-每个模型均使用自己的固定权重、原生模板、Tokenizer、EOS 和 Trigger ID 映射，见[九个模型配置](configs/paper/models.json)和[逐词形审计](configs/paper/references/sr18_trigger_map_2026-12-11.csv)。支持的参数如下。
+每个模型均使用自己的固定权重、原生模板、Tokenizer、EOS 和 Trigger ID 映射，见[七个模型配置](configs/paper/models.json)和[逐词形审计](configs/paper/references/sr18_trigger_map_2026-12-11.csv)。支持的参数如下。
 
 | 系列 | `--model` |
 |---|---|
 | Qwen3 | `qwen3-4b`、`qwen3-8b`、`qwen3-14b`、`qwen3-32b` |
-| DeepSeek-R1-Distill-Qwen | `deepseek-r1-distill-qwen-7b`、`deepseek-r1-distill-qwen-14b`、`deepseek-r1-distill-qwen-32b` |
+| DeepSeek-R1-Distill-Qwen | `deepseek-r1-distill-qwen-7b` |
 | DeepSeek-R1-Distill-Llama、QwQ | `deepseek-r1-distill-llama-8b`、`qwq-32b` |
 
-所有主序列使用 vLLM、BF16、贪心、B16384。**训练采树**允许在总预算内自然结束思考。**验证、五集评测、E5 和 E6** 共享在线配置 `think_ratio=0.6`，E5 的已有前缀计入原预算。ETCRC、AS 和 Random 在思考段内按各模型映射得到的 SR18 判定；Suppress 在提交前屏蔽完整集合再取剩余最高 logit。Random 在每个合法事件独立抛公平硬币。DEER、CGRS 保留各自的触发、门控、试答、转段和提前结束机制。TALE-EP 的 `[[0]]` 与解析失败得到的 `-1` 均继续进入解答。NoThinking 使用 Ma 的预填充前缀，一次解答。主表计费包括主回答、全部试答和预算估算。[基线适配说明](configs/paper/BASELINE_FIDELITY.md)列出每项保留机制和覆盖参数。45 份随包的[参考验收记录](release/fidelity)可用于检查。每个模型与基线的现场 CPU 样例记录保存到 campaign 的 `release/fidelity/`。
+所有主序列使用 vLLM、BF16、贪心、B16384。**训练采树**允许在总预算内自然结束思考。**验证、五集评测、E5 和 E6** 共享在线配置 `think_ratio=0.6`，E5 的已有前缀计入原预算。ETCRC、AS 和 Random 在思考段内按各模型映射得到的 SR18 判定；Suppress 在提交前屏蔽完整集合再取剩余最高 logit。Random 在每个合法事件独立抛公平硬币。DEER、CGRS 保留各自的触发、门控、试答、转段和提前结束机制。TALE-EP 的 `[[0]]` 与解析失败得到的 `-1` 均继续进入解答。NoThinking 使用 Ma 的预填充前缀，一次解答。主表计费包括主回答、全部试答和预算估算。[基线适配说明](configs/paper/BASELINE_FIDELITY.md)列出每项保留机制和覆盖参数。七个模型对应的 35 份[参考验收记录](release/fidelity)用于检查。每个模型与基线的现场 CPU 样例记录保存到 campaign 的 `release/fidelity/`。
 
 | 实验 | 范围和启动方式 | 主要产物（相对 campaign 根） |
 |---|---|---|
-| E1 主实验 | 9 模型；`tree`、`vanilla`、`nothinking`、`tale`、`deer`、`cgrs` | `E1_main/` |
-| E2 动作消融 | 9 模型；`as`、`random`。Vanilla 与主方法引用 E1 | `E2_actions/` |
+| E1 主实验 | 7 个模型各运行 `tree`、`vanilla`、`nothinking`、`tale`、`deer`、`cgrs` | `E1_main/` |
+| E2 动作消融 | Qwen3-4B、Qwen3-14B、Qwen3-32B、QwQ-32B 各运行 `as` 和 `random`。Vanilla 与主方法引用 E1 | `E2_actions/` |
 | E3 输入消融 | Qwen3-8B、Distill-Qwen-7B、Distill-Llama-8B。分别运行 `tree --feature cheap`、`pca32_hidden`、`pca32_hidden_plus_cheap`；全维 Hidden 引用 E1 | `E3_features/` |
 | E4 训练深度 | Qwen3-8B；`tree --depth 1`、`2`、`4`，K3 引用 E1。均无 h 且在线决策次数不限 | `E4_depth/` |
 | E5 单步干预 | Qwen3-8B 和 Distill-Llama-8B 各取至多 100 个 MATH500 前缀。A 直接沿用 E1 Vanilla，S 只干预一次，随后恢复 Vanilla | `E5_score/`、`reports/E5/` |
@@ -102,13 +100,13 @@ python3.11 paper.py fidelity --model qwen3-8b --method deer --gpu 0
 
 ## 全部正式实验命令
 
-下列 **86 条**覆盖 84 个五集配置和两个 E5 模型。E1–E4 每条命令完成五集三轮。E5 每条命令最多新增 300 条 S 续写。E6 直接从 E1 汇总，无需启动新的推理任务。各站点设置相同的 `ETCRC_CAMPAIGN`，按分工复制对应行。示例中的 `--gpu 0` 可替换成实际卡号。同一卡上逐条执行。
+下列 **64 条**覆盖 62 个五集配置和两个 E5 模型。E1–E4 每条命令完成五集三轮。E5 每条命令最多新增 300 条 S 续写。E6 直接从 E1 汇总，无需启动新的推理任务。各站点设置相同的 `ETCRC_CAMPAIGN`，按分工复制对应行。示例中的 `--gpu 0` 可替换成实际卡号。同一卡上逐条执行。
 
-[E1 主实验（54）](#paper-e1) · [E2 动作消融（18）](#paper-e2) · [E3 决策前输入消融（9）](#paper-e3) · [E4 训练树深度消融（3）](#paper-e4) · [E5 抑制分数与单步反事实（2）](#paper-e5) · [E6 推理效率（复用 E1）](#paper-e6)
+[E1 主实验（42）](#paper-e1) · [E2 动作消融（8）](#paper-e2) · [E3 决策前输入消融（9）](#paper-e3) · [E4 训练树深度消融（3）](#paper-e4) · [E5 抑制分数与单步反事实（2）](#paper-e5) · [E6 推理效率（复用 E1）](#paper-e6)
 
 <a name="paper-e1"></a>
 
-### E1　主实验（54 条）
+### E1　主实验（42 条）
 
 每个模型有六条独立命令。
 `tree` 负责该模型的全维 Hidden K3 主策略，包含采集、训练、候选验证、冻结和五集评测。其余五种方法直接评测。请把 Qwen3-8B 的 Vanilla、CGRS 和 ETCRC 在 MATH500、AMC23 上的三轮测试留在指定的同一张卡上。
@@ -154,22 +152,6 @@ python3.11 paper.py deer --model deepseek-r1-distill-qwen-7b --gpu 0
 python3.11 paper.py cgrs --model deepseek-r1-distill-qwen-7b --gpu 0
 python3.11 paper.py tree --model deepseek-r1-distill-qwen-7b --gpu 0
 
-# DeepSeek-R1-Distill-Qwen-14B
-python3.11 paper.py vanilla --model deepseek-r1-distill-qwen-14b --gpu 0
-python3.11 paper.py nothinking --model deepseek-r1-distill-qwen-14b --gpu 0
-python3.11 paper.py tale --model deepseek-r1-distill-qwen-14b --gpu 0
-python3.11 paper.py deer --model deepseek-r1-distill-qwen-14b --gpu 0
-python3.11 paper.py cgrs --model deepseek-r1-distill-qwen-14b --gpu 0
-python3.11 paper.py tree --model deepseek-r1-distill-qwen-14b --gpu 0
-
-# DeepSeek-R1-Distill-Qwen-32B
-python3.11 paper.py vanilla --model deepseek-r1-distill-qwen-32b --gpu 0
-python3.11 paper.py nothinking --model deepseek-r1-distill-qwen-32b --gpu 0
-python3.11 paper.py tale --model deepseek-r1-distill-qwen-32b --gpu 0
-python3.11 paper.py deer --model deepseek-r1-distill-qwen-32b --gpu 0
-python3.11 paper.py cgrs --model deepseek-r1-distill-qwen-32b --gpu 0
-python3.11 paper.py tree --model deepseek-r1-distill-qwen-32b --gpu 0
-
 # DeepSeek-R1-Distill-Llama-8B
 python3.11 paper.py vanilla --model deepseek-r1-distill-llama-8b --gpu 0
 python3.11 paper.py nothinking --model deepseek-r1-distill-llama-8b --gpu 0
@@ -189,18 +171,14 @@ python3.11 paper.py tree --model qwq-32b --gpu 0
 
 <a name="paper-e2"></a>
 
-### E2　动作消融（18 条）
+### E2　动作消融（8 条）
 
-每个模型运行 Always Suppress（`as`）和 50% 随机抑制（`random`）。对照所用的 Vanilla 和学习策略直接引用 E1 的同一批作答。
+仅以下四个模型运行 Always Suppress（`as`）和 50% 随机抑制（`random`）。对照所用的 Vanilla 和学习策略直接引用 E1 的同一批作答。
 
 ```bash
 # Qwen3-4B
 python3.11 paper.py as --model qwen3-4b --gpu 0
 python3.11 paper.py random --model qwen3-4b --gpu 0
-
-# Qwen3-8B
-python3.11 paper.py as --model qwen3-8b --gpu 0
-python3.11 paper.py random --model qwen3-8b --gpu 0
 
 # Qwen3-14B
 python3.11 paper.py as --model qwen3-14b --gpu 0
@@ -209,22 +187,6 @@ python3.11 paper.py random --model qwen3-14b --gpu 0
 # Qwen3-32B
 python3.11 paper.py as --model qwen3-32b --gpu 0
 python3.11 paper.py random --model qwen3-32b --gpu 0
-
-# DeepSeek-R1-Distill-Qwen-7B
-python3.11 paper.py as --model deepseek-r1-distill-qwen-7b --gpu 0
-python3.11 paper.py random --model deepseek-r1-distill-qwen-7b --gpu 0
-
-# DeepSeek-R1-Distill-Qwen-14B
-python3.11 paper.py as --model deepseek-r1-distill-qwen-14b --gpu 0
-python3.11 paper.py random --model deepseek-r1-distill-qwen-14b --gpu 0
-
-# DeepSeek-R1-Distill-Qwen-32B
-python3.11 paper.py as --model deepseek-r1-distill-qwen-32b --gpu 0
-python3.11 paper.py random --model deepseek-r1-distill-qwen-32b --gpu 0
-
-# DeepSeek-R1-Distill-Llama-8B
-python3.11 paper.py as --model deepseek-r1-distill-llama-8b --gpu 0
-python3.11 paper.py random --model deepseek-r1-distill-llama-8b --gpu 0
 
 # QwQ-32B
 python3.11 paper.py as --model qwq-32b --gpu 0
@@ -312,7 +274,11 @@ E1–E4 的 `datasets.jsonl` 和 `macro.jsonl` 直接提供论文的 `compressio
 
 ### 已经在旧版运行的任务
 
-本版默认 campaign 为 `paper02_deer`。升级前请检查各机器上的 `ETCRC_CAMPAIGN`，改用同一个新名称。原始权重和冻结题单可继续使用。旧版 `0762376` 的训练标签使用严格判分，须在新 campaign 重新采集、拟合、选轮和评测。保留旧归档与版本锁，旧任务可在原提交继续运行。历史批量作答缺少同卡单请求的计时凭据，不能用于新版 E6。旧版 E5 题池和生成预算不同，也不能并入本版。请使用新目录并保留原始产物。
+本版默认 campaign 为 `paper02_deer`。从统一 DEER 判分版 `b7cb815` 升级时，可沿用原 campaign。程序核对[新旧版本指纹](release/paper-scope.json)，保留原 `release/lock.json` 并另存 `release/scope.json`。已完成的保留项可以续用，退出清单的结果留在原处，不计入进度和报告。请按新清单重新生成作业。Qwen3-8B 的五集配置从 14 个减至 12 个，旧脚本请移除 `as` 和 `random`，并同步更新完成数检查。
+
+多机续跑同一旧 campaign 时，新主机需在首次执行 `doctor` 或导入前，把原 campaign 的 `release/lock.json` 复制到对应的空目录。请勿覆盖已有版本锁。全新 campaign 在各机使用相同的新提交即可。
+
+旧版 `0762376` 的训练标签使用严格判分，须在新 campaign 重新采集、拟合、选轮和评测。各机的 `ETCRC_CAMPAIGN` 请设置为同一个新名称，原始权重和冻结题单可继续使用。保留旧归档与版本锁，旧任务可在原提交继续运行。历史批量作答缺少同卡单请求的计时凭据，不能用于新版 E6。旧版 E5 题池和生成预算不同，也不能并入本版。请使用新目录并保留原始产物。
 
 旧版 `4d59102` 的基线可以在原检出、原 campaign 中用 `--repeat 1`、`--repeat 2`、`--repeat 3` 分别补齐缺轮。旧版执行 `python3.11 paper.py report` 后，在新版检出中运行下方命令，无需第四轮。
 
@@ -342,7 +308,7 @@ python3.11 paper.py tree --test-only --model qwen3-8b --gpu 0 --dataset MATH500 
 python3.11 scripts/paper_assign.py --campaign "$ETCRC_CAMPAIGN" --sites site_a,site_b --stage test --output /tmp/etcrc-assign
 ```
 
-五集规模依次为 MATH500 500、AMC23 40、AIME24 30、AIME25 30、GPQA_D 198。验收目标是 84 个唯一配置，正式五集共 201,096 个作答，另有 18,900 个验证作答。E2–E4 的引用和 E6 汇总不增加作答数。E5 最多另生成 600 条续写。
+五集规模依次为 MATH500 500、AMC23 40、AIME24 30、AIME25 30、GPQA_D 198。验收目标是 62 个唯一配置，正式五集共 148,428 个作答，另有 17,100 个验证作答。E2–E4 的引用和 E6 汇总不增加作答数。E5 最多另生成 600 条续写。
 
 外机将已封存分片导出成目录，保留原样传到获授权的存储。下面的例子使用 Vanilla 的 MATH500 第一片。多片可重复传入 `--include`。程序自动携带该分片实际使用的引擎与基线现场验收凭据。来自多台机器的分片可在同一 campaign 内按来源核验。交付一个获选控制器时可单独指定矩阵中的 `<controller_dir>/fit/selected.json`（路径相对 campaign 根目录）。导出会按训练矩阵补齐 500 题的训练视图、采树回执及所引用的原始轨迹与 Hidden，并包含权重、预处理、共享 PCA 变换（如适用）和验证分片。包可能接近整份物理采树归档。建议同一归档的多个控制器在同一包中导出，避免跨包重复复制。不要用 `git add -f results` 公开上传题面、参考答案或模型轨迹。
 

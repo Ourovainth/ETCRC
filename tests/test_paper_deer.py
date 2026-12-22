@@ -150,7 +150,7 @@ class UnifiedGrading(unittest.TestCase):
             CollectionProof(self.root, dict(manifest, grader='old_strict'), 'campaign', 'freeze')
 
     def test_bound_review_is_explicit_and_never_regenerates_online_answer(self):
-        row = resolve_config('qwen3-8b', 'as')
+        row = resolve_config('qwen3-4b', 'as')
         qs = [dict(question_id='q', reference='5', dataset='math')]
         identity = ident('locked', 'campaign', row, 'E2', 'MATH500', 1, qs)
         folder = self.root/'cell/shards/s0000'

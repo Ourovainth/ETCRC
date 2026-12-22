@@ -295,12 +295,16 @@ def generate_cells(a,root,row,lock,rt,valid,tests,validation=False,all_options=F
 def run(a):
     spec=contract();root=campaign_root(a.workspace,a.campaign)
     if a.command in ('plan','status'):
-        completed=sum(1 for r in REPEATS for _ in root.glob(f'E*/*/*/test/*/r{r:02d}/shards/*/COMPLETE.json'))
+        # Historical campaigns may still contain results for retired configurations.
+        rows=csv_rows('RUN_MATRIX.csv')
+        completed=sum(1 for row in rows for r in REPEATS
+                      for _ in matrix_path(root,row['output_dir']).glob(f'*/r{r:02d}/shards/*/COMPLETE.json'))
         info=dict(campaign=str(root),expected=spec['expected'],repeat_ids=list(REPEATS),
                   engine_seeds=list(SEEDS),complete_test_shards=completed)
         if a.command=='status':
-            return dict(info,selected=len(list(root.glob('controllers/*/*/fit/selected.json'))))
-        rows=csv_rows('RUN_MATRIX.csv')
+            selected_count=sum((controller(root,row)/'fit/selected.json').is_file()
+                               for row in rows if row['controller_dir'])
+            return dict(info,selected=selected_count)
         if a.model:rows=[r for r in rows if r['model_key']==a.model]
         if a.method and a.model:rows=[resolve_config(a.model,a.method,a.feature,a.depth)]
         return dict(info,models=list(PAPER_MODELS),
@@ -398,6 +402,13 @@ def main(argv=None):
     if a.method and a.command not in ('plan','fidelity'):p.error('--method is only used by plan or fidelity')
     if a.method and a.command=='plan' and not a.model:p.error('Choose a model for a method-specific plan')
     if a.command=='fidelity' and a.method not in ('vanilla','nothinking','tale','deer','cgrs'):p.error('Choose one of five baselines with --method')
+    # Reject obsolete action jobs before starting a background worker or touching a campaign.
+    method = a.method if a.command == 'plan' else a.command
+    if method in ('as', 'random'):
+        try:
+            resolve_config(a.model, method)
+        except ValueError as exc:
+            p.error(str(exc))
     if a.command=='e5' and a.model not in ('qwen3-8b','deepseek-r1-distill-llama-8b'):
         p.error('E5 needs Qwen3-8B or R1-Distill-Llama-8B')
     if a.command=='e6' and (a.model not in (None,'qwen3-8b') or a.gpu or a.batch_size):
