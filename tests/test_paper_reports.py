@@ -10,6 +10,14 @@ from runner.paper_cells import run_shard
 from runner.paper_store import csv_rows,json_rows
 
 class ReportTests(unittest.TestCase):
+    def test_validation_time_counts_one_stream_once(self):
+        def op(stream, start, seconds):
+            return dict(start_ns=start*10**9, elapsed_seconds=seconds,
+                        execution=dict(tp=1, stream_id=stream, host_digest='a'))
+        rows = [op('s', 5, 10), op('s', 1, 11), op('s', 4, 2), op('s', 20, 4),
+                op('other', 5, 3), dict(elapsed_seconds=7, execution=dict(tp=1))]
+        self.assertAlmostEqual(reports._attempt_gpu_hours(rows)*3600, 14+4+3+7)
+
     def test_three_rounds_five_datasets_shared_refs(self):
         sizes={'MATH500':2,'AMC23':1,'AIME24':1,'AIME25':1,'GPQA_D':1}
         alias=dict(zip(('math','amc','aime','aime25','gpqa'),sizes))

@@ -66,7 +66,7 @@ def data_assets(data,sources,offline,check):
     from runner.paper_audits import verify_indices
     from runner.paper_store import json_rows
     verify_indices(json_rows(paper_panel),cfg)
-    print(f'Verified original panels, revised paper panel {paper_panel.name} and E5/E6 E1 indices. {data}')
+    print(f'Verified original panels, revised paper panel {paper_panel.name} and the E5 and independent E6 indices. {data}')
 
 
 def check_snapshot(path,profile):

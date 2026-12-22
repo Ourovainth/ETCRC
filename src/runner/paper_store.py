@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 import tempfile
 
-from .paper_repeats import REPEATS, SEEDS, N_REPEATS
+from .paper_repeats import REPEATS, SEEDS
 from .profiles import PAPER_DIR, PAPER_MODELS, ROOT
 
 
@@ -65,11 +65,11 @@ def put_rows(path,rows):
 
 
 @contextmanager
-def lock(path):
+def lock(path, *, blocking=True):
     p=Path(path)
     p.parent.mkdir(parents=True,exist_ok=True)
     with p.open('a') as f:
-        fcntl.flock(f,fcntl.LOCK_EX)
+        fcntl.flock(f,fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
         yield
 
 
@@ -93,7 +93,7 @@ def contract():
             or spec['grading']['training_dataset'] != 'math'):
         raise ValueError('Inconsistent paper grading policy')
     if (tuple(spec['repeats']['ids']) != REPEATS or tuple(spec['repeats']['engine_seeds']) != SEEDS
-            or spec['panels']['e6_timing']['repeats'] != N_REPEATS):
+            or spec['panels']['e6_timing']['repeats'] != 1):
         raise ValueError('Inconsistent paper repeat schedule')
     for path,expected in spec['artifacts'].items():
         if file_hash(PAPER_DIR/path)!=expected: raise ValueError(f'Protocol input changed: {path}')
@@ -135,15 +135,23 @@ def release(root):
     obj=dict(schema='etcrc-paper-release-v2',source_digest=digest(sources),inputs=sources,protocol_version=spec['schema_version'])
     path=Path(root)/'release'/'lock.json'
     if path.is_file() and (prior:=read(path)) != obj:
-        # Only the pinned DEER inventory reduction may reuse existing receipts.
-        # Keep the original lock intact and record the exact reduced sources separately.
-        scope=read(ROOT/'release'/'paper-scope.json')
-        base=scope['base_source_digest']
-        if (isinstance(prior,dict) and obj['source_digest']==scope['reduced_source_digest']
-                and digest(prior.get('inputs'))==base
-                and prior==dict(obj,source_digest=base,inputs=prior['inputs'])):
-            once(path.with_name('scope.json'),obj)
-            return base
+        # E1--E5 retain the exact scientific keys of both approved DEER releases.
+        # Keep the old lock (and prior scope record) usable by live old workers.
+        scope = read(ROOT/'release'/'paper-scope.json')
+        base, reduced = scope['base_source_digest'], scope['reduced_source_digest']
+
+        def matches(record, allowed):
+            if not isinstance(record, dict) or not isinstance(record.get('inputs'), dict):
+                return False
+            actual = digest(record['inputs'])
+            return actual in allowed and record == dict(obj, source_digest=actual, inputs=record['inputs'])
+
+        if obj['source_digest'] == scope['stream_source_digest'] and matches(prior, (base, reduced)):
+            previous = path.with_name('scope.json')
+            if previous.exists() and not matches(read(previous), (reduced,)):
+                raise ValueError(f'Existing immutable identity differs: {previous}')
+            once(path.with_name('stream.json'), obj)
+            return prior['source_digest']
     once(path,obj)
     return obj['source_digest']
 
