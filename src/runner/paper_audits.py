@@ -1,4 +1,4 @@
-"""E5 generates only S from a sealed E1 prefix. E6 only reads measured E1 rows."""
+"""E5 generates only S from a sealed E1 prefix. Validate both frozen auxiliary panels."""
 from collections import defaultdict
 from contextlib import ExitStack
 import math
@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 
 from . import paper_latency as latency
-from .paper_cells import check_seal, pack_calls, restore_calls, run_shard
+from .paper_cells import check_seal, pack_calls, restore_calls, run_stream
 from .paper_review import PendingGrades
 from .paper_repeats import REPEATS, seed_for_repeat
 from .paper_store import (atomic, contract, csv_rows, digest, file_hash, json_rows,
@@ -34,12 +34,7 @@ def verify_indices(evaluation, spec):
             csv_rows(p5['file']) != [dict(pool_order=str(i), question_id=q)
                                      for i, q in enumerate(ordered, 1)]):
         raise ValueError('E5 must use the prespecified permutation of the E1 MATH500 panel')
-    timed = [dict(dataset=ds, question_id=q) for ds in latency.DATASETS for q in ids[ds]]
-    if (p6['model'] != latency.MODEL or tuple(p6['methods']) != latency.METHODS or
-            tuple(p6['datasets']) != latency.DATASETS or p6['concurrency'] != 1 or
-            p6['timing_protocol'] != latency.PROTOCOL or p6['first_request_cached_tokens'] != 0 or
-            p6['questions'] != len(timed) or csv_rows(p6['file']) != timed):
-        raise ValueError('E6 index differs from the complete E1 MATH500 and AMC23 panels')
+    latency.verify_index(ids, p6)
 
 
 def has_conflict(root, paths, conflicts):
@@ -234,18 +229,17 @@ def run_e5(root, model, campaign, release, tests, runtime, ck, checkpoint_sha, c
                 yield from engine.run('E5Suppress', todo, stage='E5', repeat=repeat,
                                       checkpoint=ck, call_observer=observer)
             key = _e5_key(manifest, repeat, selected)
-            for i, group in blocks(selected):
-                folder = base/S_CONFIG/f'r{repeat:02d}'/'shards'/f's{i:04d}'
-                try:
-                    run_shard(folder, key, i, group, generate, grader, validate_answer=validate,
-                              execution=dict(host_digest=runtime['_host_digest'], command=sys.argv,
-                                             concurrency=concurrency, gpu=runtime['gpu'], tp=1,
-                                             seed=seed_for_repeat(repeat)))
-                except PendingGrades as exc:
-                    deferred.append(str(exc))
-                    print(exc, file=sys.stderr, flush=True)
+            try:
+                run_stream(base/S_CONFIG/f'r{repeat:02d}', key, blocks(selected), generate, grader,
+                           validate_answer=validate,
+                           execution=dict(host_digest=runtime['_host_digest'], command=sys.argv,
+                                          concurrency=concurrency, gpu=runtime['gpu'], tp=1,
+                                          seed=seed_for_repeat(repeat)))
+            except PendingGrades as exc:
+                deferred.append(str(exc))
+                print(exc, file=sys.stderr, flush=True)
     if deferred:
-        raise PendingGrades(f'{len(deferred)} E5 shards pending. {deferred[0]}')
+        raise PendingGrades(f'{len(deferred)} E5 rounds pending. {deferred[0]}')
     return dict(prefixes=len(selected), pairs=len(selected)*len(REPEATS), shortfall=manifest['shortfall'])
 
 
@@ -349,68 +343,33 @@ def audit_e5(root, model, campaign, release, questions, checkpoint, conflicts, r
                 **summarize_e5(points, pairs)), pairs
 
 
-def audit_e6(root, campaign, release, panel, checkpoint, conflicts, refs):
-    from .paper_campaign import blocks, ident, test_folder
-    records = []
-    for method in latency.METHODS:
-        row = resolve_config(latency.MODEL, method)
-        sha = checkpoint[1] if method == 'ETCRC' else None
-        for ds in latency.DATASETS:
-            qs = panel[ds]
-            for rep in REPEATS:
-                key = ident(release, campaign, row, 'E1', ds, rep, qs, sha)
-                folder = test_folder(root, row, ds, rep)
-                for index, group in blocks(qs):
-                    loc, answers, _ = _sealed(root, folder, key, index, group, refs, conflicts)
-                    if any(a['method'] != method for a in answers):
-                        raise ValueError('Wrong timed method')
-                    records.extend(latency.latency_records(root, loc, answers, method, ds, rep, release))
-    ids = {ds: [q['question_id'] for q in panel[ds]] for ds in latency.DATASETS}
-    means, paired = latency.aggregate(records, ids)
-    return means, paired, records
-
-
 def build_audit_reports(root, *, campaign, lock, checkpoints, evaluation_rows, conflicts, valid=None):
-    """Only complete, matched cells can produce publication values. Invalidate stale reports."""
+    """Build E5 independently of the separate, potentially still running E6 job."""
     aliases = contract()['dataset_aliases']
-    panel = defaultdict(list)
-    for q in evaluation_rows:
-        panel[aliases[q['dataset']]].append(q)
-    reports = {}
-    for kind, models in [('E5', E5_MODELS), ('E6', (latency.MODEL,))]:
-        out = root/'reports'/kind
-        out.mkdir(parents=True, exist_ok=True)
-        refs, complete, missing, paired, measurements = {}, [], [], [], []
-        for model in models:
-            try:
-                if model not in checkpoints:
-                    raise ValueError('missing verified main controller')
-                if kind == 'E5':
-                    summary, rows = audit_e5(root, model, campaign, lock, panel['MATH500'],
-                                             checkpoints[model], conflicts, refs)
-                    complete.append(summary)
-                    paired.extend(rows)
-                    if summary['prefixes']:
-                        atomic(out/(model+'.svg'), _score_svg(model, summary).encode())
-                    else:
-                        (out/(model+'.svg')).unlink(missing_ok=True)
-                else:
-                    complete, paired, measurements = audit_e6(root, campaign, lock, panel, checkpoints[model],
-                                                              conflicts, refs)
-            except (ValueError, KeyError, IndexError, TypeError, OSError, RuntimeError) as exc:
-                missing.append(dict(model=model, reason=str(exc)))
-                if kind == 'E5':
-                    (out/(model+'.svg')).unlink(missing_ok=True)
-        put_rows(out/'refs.jsonl', [dict(path=p, sha256=h) for p, h in refs.items()])
-        if kind == 'E6':
-            put_rows(out/'requests.jsonl', measurements)
-            put_rows(out/'paired_speedups.jsonl', paired)
-            put(out/'means.json', complete)
-        else:
-            put_rows(out/'pairs.jsonl', paired)
-        put(out/'summary.json', dict(campaign=campaign, release_digest=lock, complete=complete, missing=missing))
-        reports[kind] = dict(complete=len(complete), missing=len(missing), path=str(out))
-    return reports
+    math_rows = [q for q in evaluation_rows if aliases[q['dataset']] == 'MATH500']
+    out = root/'reports'/'E5'
+    out.mkdir(parents=True, exist_ok=True)
+    refs, complete, missing, paired = {}, [], [], []
+    for model in E5_MODELS:
+        plot = out/(model+'.svg')
+        try:
+            if model not in checkpoints:
+                raise ValueError('missing verified main controller')
+            summary, rows = audit_e5(root, model, campaign, lock, math_rows,
+                                     checkpoints[model], conflicts, refs)
+            complete.append(summary)
+            paired.extend(rows)
+            if summary['prefixes']:
+                atomic(plot, _score_svg(model, summary).encode())
+            else:
+                plot.unlink(missing_ok=True)
+        except (ValueError, KeyError, IndexError, TypeError, OSError, RuntimeError) as exc:
+            missing.append(dict(model=model, reason=str(exc)))
+            plot.unlink(missing_ok=True)
+    put_rows(out/'refs.jsonl', [dict(path=p, sha256=h) for p, h in refs.items()])
+    put_rows(out/'pairs.jsonl', paired)
+    put(out/'summary.json', dict(campaign=campaign, release_digest=lock, complete=complete, missing=missing))
+    return {'E5': dict(complete=len(complete), missing=len(missing), path=str(out))}
 
 
 def summarize_e5(points, pairs):

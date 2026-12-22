@@ -13,7 +13,7 @@ from contextlib import ExitStack
 from .cli import check_model,encode
 from .paper_repeats import REPEATS, SEEDS, seed_for_repeat
 from .paper_environment import data_location,native_bf16_capability
-from .paper_cells import question_digest,run_shard,validated_grades
+from .paper_cells import question_digest,run_stream,validated_grades
 from .paper_review import PendingGrades
 from .paper_store import (campaign_root,contract,csv_rows,digest,file_hash,json_rows,matrix_path,
                          once,put,read,release,resolve_config,select_candidate,verify_weights)
@@ -25,8 +25,20 @@ FAMILIES=('full_hidden','cheap','pca32_hidden','pca32_hidden_plus_cheap')
 SIZES={'MATH500':500,'AMC23':40,'AIME24':30,'AIME25':30,'GPQA_D':198}
 
 
+def _indices(value):
+    try:
+        parts = tuple(int(x) for x in value.split(','))
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError('Expected comma-separated shard indices') from exc
+    if not parts or min(parts) < 0 or len(set(parts)) != len(parts):
+        raise argparse.ArgumentTypeError('Expected distinct nonnegative shard indices')
+    return tuple(sorted(parts))
+
+
 def options():
-    p=argparse.ArgumentParser(description=__doc__,allow_abbrev=False)
+    p=argparse.ArgumentParser(description=__doc__,allow_abbrev=False,
+        epilog='Omit shard options for continuous scheduling. Use e6 --gpu ID to run or '
+               'resume independent timing on an idle GPU, or e6 alone to verify it on CPU.')
     p.add_argument('command',choices=METHODS+TOOLS)
     p.add_argument('--model',choices=tuple(PAPER_MODELS))
     p.add_argument('--workspace',type=Path,default=Path(os.getenv('ETCRC_WORKSPACE',ROOT)))
@@ -39,7 +51,9 @@ def options():
     p.add_argument('--depth',type=int,choices=(1,2,3,4),default=3)
     p.add_argument('--repeat',type=int,choices=REPEATS)
     p.add_argument('--dataset',choices=tuple(SIZES))
-    p.add_argument('--shard',type=int,help='zero-based, 25 questions per shard')
+    scope=p.add_mutually_exclusive_group()
+    scope.add_argument('--shard',type=int,help='one zero-based shard of up to 25 questions')
+    scope.add_argument('--shards',type=_indices,help='stream only these shards, e.g. 0,2,4')
     p.add_argument('--test-only',action='store_true',help='tree: require a previously selected controller')
     p.add_argument('--epoch',type=int,choices=(40,160,600),help='validate one candidate')
     p.add_argument('--method',choices=METHODS,help='plan or fidelity method')
@@ -129,8 +143,10 @@ def preflight(rt,key,root,release_id):
 def blocks(questions,index=None):
     ids=range((len(questions)+24)//25)
     if index is not None:
-        if index not in ids:raise ValueError(f'No shard {index} in {len(questions)} questions')
-        ids=[index]
+        selected = (index,) if isinstance(index, int) else index
+        if any(i not in ids for i in selected):
+            raise ValueError(f'No shard {index} in {len(questions)} questions')
+        ids = selected
     for i in ids:yield i,questions[25*i:25*i+25]
 
 
@@ -238,7 +254,6 @@ def validate_receipts(root,row,valid,lock,campaign,verify_only=False,collection_
 def generate_cells(a,root,row,lock,rt,valid,tests,validation=False,all_options=False):
     from .paper_online import Online
     from .paper_grade import Grader
-    from . import paper_latency
     aliases=contract()['dataset_aliases']
     cd=controller(root,row) if row['method']=='ETCRC' else None
     if validation:
@@ -251,45 +266,37 @@ def generate_cells(a,root,row,lock,rt,valid,tests,validation=False,all_options=F
     deferred=[]
     for repeat in loops:
         with Grader() as grader, ExitStack() as stack:
-            eng=prepared=engine_profile=None
+            eng=None
             for c in cs:
                 cfile=str(cd/'fit'/c['file']) if c else None
                 datasets=['MATH_validation'] if validation else ([a.dataset] if a.dataset else SIZES.keys())
                 for ds in datasets:
-                    timed=not validation and paper_latency.measured(row,ds)
-                    n=1 if timed else normal_size
-                    if engine_profile!=(timed,n):
-                        stack.close()
-                        eng=prepared=None
-                        engine_profile=(timed,n)
                     qs=valid if validation else [q for q in tests if aliases[q['dataset']]==ds]
                     stage='validation' if validation else row['experiment_owner']
                     cell=(cd/'validation'/c['name']/f'r{repeat:02d}') if validation else test_folder(root,row,ds,repeat)
                     key=ident(lock,a.campaign,row,stage,ds,repeat,qs,c['sha256'] if c else None)
-                    def generate(todo,call_observer):
-                        nonlocal eng,prepared
+                    def generate(todo, call_observer):
+                        nonlocal eng
                         if eng is None:
-                            eng=stack.enter_context(Online(rt,a.model,concurrency=n,seed=seed_for_repeat(repeat)))
-                            if timed:
-                                prepared=paper_latency.prepare(eng,row['method'],repeat,cfile,root,rt['_host_digest'],lock)
-                        if timed:
-                            yield from paper_latency.timed_answers(eng,row['method'],todo,repeat,cfile,prepared,call_observer)
-                            return
-                        yield from eng.run(row['method'],todo,stage=stage,repeat=repeat,checkpoint=cfile,call_observer=call_observer)
-                    for i,b in blocks(qs,None if all_options else a.shard):
-                        execution=dict(host_digest=rt['_host_digest'],command=list(sys.argv),concurrency=n,
-                                       gpu=rt['gpu'],seed=seed_for_repeat(repeat),chunked_prefill=True,
-                                       prefix_caching=True,tp=1)
-                        try:
-                            run_shard(cell/'shards'/f's{i:04d}',key,i,b,generate,grader,execution=execution)
-                        except PendingGrades as exc:
-                            deferred.append(str(exc))
-                            print(exc, file=sys.stderr, flush=True)
-                            continue
+                            eng=stack.enter_context(Online(rt,a.model,concurrency=normal_size,seed=seed_for_repeat(repeat)))
+                        yield from eng.run(row['method'],todo,stage=stage,repeat=repeat,
+                                           checkpoint=cfile,call_observer=call_observer)
+
+                    def sealed(i):
                         print(f'{stage} {row["config_id"]} {ds} r{repeat:02d} s{i:04d} sealed',flush=True)
 
+                    groups=blocks(qs, None if all_options else (a.shards or a.shard))
+                    execution=dict(host_digest=rt['_host_digest'],command=list(sys.argv),concurrency=normal_size,
+                                   gpu=rt['gpu'],seed=seed_for_repeat(repeat),chunked_prefill=True,
+                                   prefix_caching=True,tp=1)
+                    try:
+                        run_stream(cell,key,groups,generate,grader,execution=execution,on_seal=sealed)
+                    except PendingGrades as exc:
+                        deferred.append(str(exc))
+                        print(exc, file=sys.stderr, flush=True)
+
     if deferred:
-        raise PendingGrades(f'{len(deferred)} shards pending. {deferred[0]}')
+        raise PendingGrades(f'{len(deferred)} cells pending. {deferred[0]}')
 
 
 def run(a):
@@ -321,18 +328,20 @@ def run(a):
         if a.command=='import':return import_bundle(a.bundle,root,**args)
         if not a.include:raise ValueError('Supply one or more --include campaign-relative paths')
         return export_bundle(root,a.bundle,a.include,**args)
+    if a.command=='e6':a.model='qwen3-8b'
     rtpath=a.runtime or (ROOT/'configs'/f'runtime.paper.{a.model}.local.json' if a.model else None)
     if a.runtime and not a.runtime.is_file():raise FileNotFoundError(a.runtime)
     if a.command in ('report','e6'):
-        from .paper_reports import build
         _,valid,tests=panels(data_location(a.data_dir,runtime_path=rtpath),spec)
-        reports=build(root,a.campaign,lock,tests,valid=valid)
         if a.command=='e6':
-            status=reports['auxiliary']['E6']
-            if status['missing']:
-                raise ValueError('E6 needs matched E1 serial records. See reports/E6/summary.json')
-            return status
-        return reports
+            from . import paper_e6
+            rt=None
+            if a.gpu is not None:
+                rt=runtime(a)
+                preflight(rt,a.model,root,lock)
+            return paper_e6.run(root,a.campaign,lock,valid,tests,rt)
+        from .paper_reports import build
+        return build(root,a.campaign,lock,tests,valid=valid)
     if not a.model:raise ValueError('Supply --model')
     method=a.command if a.command in METHODS else a.method or 'tree'
     row=resolve_config(a.model,method,a.feature,a.depth)
@@ -367,7 +376,9 @@ def run(a):
         if a.command=='collect' or (needs_fit and any(not (col/f'{i:04d}'/'result.json').is_file() for i in range(len(train)))):
             cfg=paper_config(rt,a.model,'collect_natural_b16384')
             profile=dict(cfg['source'],hidden_size=PAPER_MODELS[a.model]['hidden_size'],template_sha256=PAPER_MODELS[a.model]['template_sha256'])
-            indices=None if a.command=='tree' or a.shard is None else list(range(len(train)))[a.shard*25:a.shard*25+25]
+            indices=None
+            if a.command=='collect' and (a.shard is not None or a.shards):
+                indices=[i for _, group in blocks(list(range(len(train))),a.shards or a.shard) for i in group]
             if indices==[]:raise ValueError('Invalid collection shard')
             collect(rt,col,train,model_key=a.model,depth=int(col.name[1:]),profile=profile,
                     campaign_root=root,campaign_id=a.campaign,release_digest=lock,
@@ -379,7 +390,7 @@ def run(a):
         if a.command=='validate' or (a.command=='tree' and not (cd/'fit'/'selected.json').exists()):
             attest()
             generate_cells(a,root,row,lock,rt,valid,tests,validation=True,all_options=a.command=='tree')
-            if a.command=='validate' and any(x is not None for x in (a.shard,a.epoch,a.repeat)):
+            if a.command=='validate' and any(x is not None for x in (a.shard,a.shards,a.epoch,a.repeat)):
                 return dict(validation=str(cd/'validation'),next='select after three repeats of all candidates')
             validate_receipts(root,row,valid,lock,a.campaign)
             if a.command=='validate':return dict(selected=str(cd/'fit'/'selected.json'))
@@ -411,19 +422,24 @@ def main(argv=None):
             p.error(str(exc))
     if a.command=='e5' and a.model not in ('qwen3-8b','deepseek-r1-distill-llama-8b'):
         p.error('E5 needs Qwen3-8B or R1-Distill-Llama-8B')
-    if a.command=='e6' and (a.model not in (None,'qwen3-8b') or a.gpu or a.batch_size):
-        p.error('E6 only reads the existing Qwen3-8B E1 records. Use paper.py e6 without GPU options.')
-    if a.command not in METHODS+('collect','validate') and a.shard is not None:p.error('This stage does not accept --shard')
+    if a.command=='e6':
+        if a.model not in (None,'qwen3-8b') or a.batch_size not in (None,1):
+            p.error('E6 requires Qwen3-8B and concurrency 1')
+        a.model='qwen3-8b'
+        if a.gpu == '' or (a.background and a.gpu is None):
+            p.error('Supply --gpu ID for an E6 run, or omit both --gpu and --background for verification')
+    if a.command not in METHODS+('collect','validate') and (a.shard is not None or a.shards):p.error('This stage does not accept shards')
     if a.command not in METHODS and a.dataset:p.error('Dataset selection applies to online tests')
     if a.command not in METHODS+('validate',) and a.repeat:p.error('Invalid stage for --repeat')
     if a.command not in ('tree','collect','fit','validate','select','plan') and (a.depth!=3 or a.feature!='full_hidden'):
         p.error('Only tree configurations accept training depth or feature changes')
-    if a.command in METHODS and a.shard is not None and a.shard >= 0:
-        targets=[a.dataset] if a.dataset else SIZES
-        if any(a.shard*25 >= SIZES[dataset] for dataset in targets):
+    if a.shard is not None or a.shards:
+        requested = a.shards or (a.shard,)
+        limit = {'collect':500,'validate':100}.get(a.command, SIZES.get(a.dataset, min(SIZES.values())))
+        if min(requested)<0 or max(requested)*25 >= limit:
             p.error('Shard outside selected panel. Set --dataset for dataset-specific shard numbers.')
     if a.background:
-        if a.command not in METHODS+('collect','validate','e5','fit'):p.error('Background is for long-running experiments')
+        if a.command not in METHODS+('collect','validate','e5','e6','fit'):p.error('Background is for long-running experiments')
         import datetime
         logs=a.workspace.resolve()/'logs'/'paper'/campaign_root(a.workspace,a.campaign).name
         logs.mkdir(parents=True,exist_ok=True)

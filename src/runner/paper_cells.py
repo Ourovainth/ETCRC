@@ -1,5 +1,9 @@
 """Recoverable batched validation/test cells; publication requires every expected grade."""
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from itertools import chain
+from uuid import uuid4
 from .paper_attempt import Attempt
 from .paper_fidelity_receipt import BASELINES,live_fidelity,shard_method,verify_fidelity
 import time
@@ -167,120 +171,265 @@ def check_seal(folder,identity=None,*,questions=None):
     return receipt
 
 
-def run_shard(folder,ident,shard_index,questions,generate,grade,*,execution=None,validate_answer=None):
-    folder=Path(folder);folder.mkdir(parents=True,exist_ok=True)
-    ids=[q['question_id'] for q in questions]
-    by_id={q['question_id']:q for q in questions}
-    root=next((x for x in folder.parents if (x/'release').is_dir()),None)
-    if not ids or len(set(ids))!=len(ids): raise ValueError('Expected unique question IDs')
-    with lock(folder/'.work.lock'):
-        expected=[dict(ident,question_id=q) for q in ids]
+class _Shard:
+    """One durable shard. Active requests can belong to several such shards at once."""
+
+    def __init__(self, folder, ident, index, questions, execution, validate):
+        self.folder = Path(folder)
+        self.root = next((x for x in self.folder.parents if (x/'release').is_dir()), None)
+        self.ident, self.index, self.questions = ident, index, questions
+        self.execution, self.validate = execution, validate
+        self.by_id = {q['question_id']: q for q in questions}
+        if not questions or len(self.by_id) != len(questions):
+            raise ValueError('Expected unique question IDs')
+        self.expected = [dict(ident, question_id=q) for q in self.by_id]
+        self.method = shard_method(ident)
+        self.guard = ExitStack()
+        self.attempt = None
+
+    def cached(self, qid, name):
+        return self.folder/'progress'/digest(qid)/(name+'.json')
+
+    def open(self):
+        """Never wait for another producer while holding live GPU requests."""
+        folder, ident = self.folder, self.ident
+        try:
+            self.guard.enter_context(lock(folder/'.work.lock', blocking=False))
+        except BlockingIOError as exc:
+            raise RuntimeError(f'Shard in use, leave its worker running and resume later: {folder}') from exc
         if (folder/'COMPLETE.json').exists():
-            seal=check_seal(folder,ident,questions=questions)
-            if json_rows(folder/'expected_keys.jsonl')!=expected:raise ValueError('Changed assignment')
-            if validate_answer is not None:
+            seal = check_seal(folder, ident, questions=self.questions)
+            if seal['shard_id'] != self.index or json_rows(folder/'expected_keys.jsonl') != self.expected:
+                raise ValueError('Changed assignment')
+            if self.validate is not None:
                 from collections import defaultdict
-                calls,events=defaultdict(list),defaultdict(list)
-                for c in json_rows(folder/'calls.jsonl'):calls[c['question_id']].append(c)
-                for e in json_rows(folder/'events.jsonl'):events[e['question_id']].append(e)
+                calls, events = defaultdict(list), defaultdict(list)
+                for c in json_rows(folder/'calls.jsonl'): calls[c['question_id']].append(c)
+                for e in json_rows(folder/'events.jsonl'): events[e['question_id']].append(e)
                 for a in json_rows(folder/'answers.jsonl'):
-                    qid=a['question_id']
-                    validate_answer(by_id[qid],dict(a,calls=list(restore_calls(a,calls[qid])),events=events[qid]))
+                    qid = a['question_id']
+                    self.validate(self.by_id[qid], dict(a, calls=list(restore_calls(a, calls[qid])), events=events[qid]))
             return seal
-        method=shard_method(ident)
-        fidelity={}
-        if method in BASELINES:
-            if root is None:raise ValueError('Missing campaign fidelity evidence')
-            live_fidelity(root,ident['model_key'],method,ident['release_digest'],[(execution or {}).get('host_digest')])
-        once(folder/'assignment.json',dict(identity=ident,questions=[question_digest(q) for q in questions]))
-        def cached(qid,name):return folder/'progress'/digest(qid)/(name+'.json')
-        todo=[q for q in questions if not cached(q['question_id'],'answer').exists()]
-        generated={q['question_id'] for q in todo}
+        if self.method in BASELINES:
+            if self.root is None: raise ValueError('Missing campaign fidelity evidence')
+            live_fidelity(self.root, ident['model_key'], self.method, ident['release_digest'],
+                          [(self.execution or {}).get('host_digest')])
+        once(folder/'assignment.json', dict(identity=ident, questions=[question_digest(q) for q in self.questions]))
+        self.todo = []
+        for qid, q in self.by_id.items():
+            path = self.cached(qid, 'answer')
+            if not path.exists():
+                self.todo.append(q)
+            elif self.validate is not None:
+                # E5 anchors and its scoring model stay on the dispatch thread.
+                a = read(path)
+                _route(ident, a, q)
+                self.validate(q, a)
+        self.pending = {q['question_id'] for q in self.todo}
         # Recovery after a hard stop between recording timing and publishing the seal.
         for old in (folder/'attempt_runs').glob('*/end.json'):
-            prev=read(old)
-            if prev['status']=='complete':put(old,dict(prev,status='completed_before_seal'))
-        attempt=Attempt(folder,execution)
+            prev = read(old)
+            if prev['status'] == 'complete': put(old, dict(prev, status='completed_before_seal'))
+        self.attempt = Attempt(folder, self.execution)
+        return None
+
+    def save(self, answer):
+        qid = answer['question_id']
+        if qid not in self.pending: raise ValueError('Unexpected or repeated generator output')
+        total(answer)
+        _route(self.ident, answer, self.by_id[qid])
+        if not answer.get('calls') or 'events' not in answer or 'visible' not in answer:
+            raise ValueError('Missing generation ledger')
+        for role, field in (('main','G_main'), ('probe','G_probe'), ('estimate','G_estimate')):
+            if sum(len(c['ids']) for c in answer['calls'] if c['role']==role) != answer[field]:
+                raise ValueError(f'Call ledger differs for {role}')
+        if any(c['role'] not in ('main','probe','estimate') for c in answer['calls']):
+            raise ValueError('Unknown call role')
+        if self.execution is None:
+            for i, c in enumerate(answer['calls']):
+                rid = digest([qid, i])
+                self.attempt.call('start', qid, rid, c['role'])
+                self.attempt.call('end', qid, rid, c['role'], len(c['ids']))
+        if self.validate is not None: self.validate(self.by_id[qid], answer)
+        put(self.cached(qid, 'answer'), dict(answer, execution_attempt_id=self.attempt.where.name))
+        self.attempt.event('answer', qid)
+        self.pending.remove(qid)
+
+    def fail(self, exc):
         try:
-            if todo:
-                pending={q['question_id'] for q in todo}
-                for a in (generate(todo,attempt.call) if execution is not None else generate(todo)):
-                    qid=a['question_id']
-                    if qid not in pending:raise ValueError('Unexpected or repeated generator output')
-                    pending.remove(qid);total(a)
-                    _route(ident,a,by_id[qid])
-                    if not a.get('calls') or 'events' not in a or 'visible' not in a:raise ValueError('Missing generation ledger')
-                    for role,field in (('main','G_main'),('probe','G_probe'),('estimate','G_estimate')):
-                        if sum(len(c['ids']) for c in a['calls'] if c['role']==role)!=a[field]:
-                            raise ValueError(f'Call ledger differs for {role}')
-                    if any(c['role'] not in ('main','probe','estimate') for c in a['calls']):raise ValueError('Unknown call role')
-                    if execution is None:
-                        for i,c in enumerate(a['calls']):
-                            rid=digest([qid,i]);attempt.call('start',qid,rid,c['role']);attempt.call('end',qid,rid,c['role'],len(c['ids']))
-                    if validate_answer is not None:validate_answer(by_id[qid],a)
-                    a=dict(a,execution_attempt_id=attempt.where.name)
-                    put(cached(qid,'answer'),a)
-                    attempt.event('answer',qid)
-                if pending:raise RuntimeError('Backend returned incomplete work')
-            answers=[];calls=[];events=[];grades=[]
-            for q in questions:
-                qid=q['question_id'];raw=cached(qid,'answer').read_bytes()
-                cached_hash=hashlib.sha256(raw).hexdigest()
-                a=json.loads(raw);del raw
-                gp=cached(qid,'grade')
-                g=read(gp) if gp.exists() else None
-                if a.get('question_id')!=qid:raise ValueError('Cached answer question mismatch')
-                _route(ident,a,q)
-                if validate_answer is not None and qid not in generated:validate_answer(q,a)
-                ai={k:v for k,v in a.items() if k not in ('calls','events')}
-                answers.append(dict(ai,total_tokens=total(a)))
-                binding=dict(question_id=qid,cached_answer_sha256=cached_hash,answer_sha256=digest(answers[-1]),grader_release=ident['release_digest'],
-                             grader_question_sha256=question_digest(q),grader_version=GRADER_VERSION)
-                if (not isinstance(g,dict) or g.get('correct') not in (0,1)
-                        or any(g.get(k)!=v for k,v in binding.items())):
-                    g=adjudicate(root,ident['release_digest'],q,a,grade(q,a))
-                    if g.get('question_id')!=qid:raise ValueError('Grader question mismatch')
-                    g=dict(g,**binding)
-                    g.setdefault('status','graded' if g.get('correct') in (0,1) else 'grader_error')
-                    put(gp,g)
-                if g['correct'] in (0,1):verify_review(ident['release_digest'],q,a,g)
-                for i,c in enumerate(pack_calls(a)):
-                    calls.append(dict(c,question_id=qid,ledger_call_index=i))
-                for i,e in enumerate(a['events']):events.append(dict(e,question_id=qid,event_index=i))
-                grades.append(dict(g,total_tokens=total(a),repeat=ident['repeat']))
-            log=folder/'attempts'
-            errors=[read(p) for p in sorted(log.glob('*.json'))]+[g for g in grades if g['correct'] is None]
-            for filename,rows in zip(FILES[:6],(expected,answers,calls,events,grades,errors),strict=True):put_rows(folder/filename,rows)
-            if any(g['correct'] not in (0,1) for g in grades):
-                raise PendingGrades(f'Pending grade in {folder}. Generation preserved. Inspect errors.jsonl and paper.py review.')
-            attempt.finish('complete'); executions=list(Attempt.rows(folder))
-            put_rows(folder/'executions.jsonl',executions)
-            run_by_id={e['attempt_id']:e['execution'] for e in executions}
-            engines=sorted({(run_by_id[a['execution_attempt_id']]['host_digest'],a['engine_instance'])
-                            for a in answers if a.get('engine_instance') and 'host_digest' in run_by_id[a['execution_attempt_id']]})
-            engine_hashes={}
-            if engines:
-                from .paper_store import safe_id
-                root=next(x for x in folder.parents if (x/'release/hosts').is_dir())
-                for h,instance in engines:
-                    rel=f'release/hosts/{safe_id(h)}/prefill/{safe_id(instance)}.json'
-                    engine_hashes[rel]=file_hash(root/rel)
-            if method in BASELINES:
-                fidelity=live_fidelity(root,ident['model_key'],method,ident['release_digest'],[h for h,_ in engines])
-            seal=dict(fidelity_file_sha256=fidelity,engine_file_sha256=engine_hashes,engines=engines,host_digests=sorted({e['execution']['host_digest'] for e in executions if 'host_digest' in e['execution']}),schema='paper-shard-v2',shard_id=shard_index,identity=ident,count=len(expected),
-                      file_sha256={n:file_hash(folder/n) for n in FILES})
-            put(folder/'COMPLETE.json',seal)
-            try:check_seal(folder,ident,questions=questions)
-            except BaseException:
-                (folder/'COMPLETE.json').unlink()
-                raise
-            # Only compact the working copies from this shard, after the permanent ledgers validate.
-            shutil.rmtree(folder/'progress',ignore_errors=True)
-            return seal
-        except BaseException as e:
-            attempt.finish('failed')
-            put(folder/'attempts'/f'{time.time_ns()}.json',dict(error=type(e).__name__,detail=str(e)))
+            if self.attempt is not None:
+                self.attempt.finish('failed')
+                put(self.folder/'attempts'/f'{time.time_ns()}.json', dict(error=type(exc).__name__, detail=str(exc)))
+        finally:
+            self.guard.close()
+
+    def seal(self, grade):
+        if self.pending: raise RuntimeError('Backend returned incomplete work')
+        folder, root, ident, questions = self.folder, self.root, self.ident, self.questions
+        expected, cached, attempt = self.expected, self.cached, self.attempt
+        method, shard_index, fidelity = self.method, self.index, {}
+        answers=[];calls=[];events=[];grades=[]
+        for q in questions:
+            qid=q['question_id'];raw=cached(qid,'answer').read_bytes()
+            cached_hash=hashlib.sha256(raw).hexdigest()
+            a=json.loads(raw);del raw
+            gp=cached(qid,'grade')
+            g=read(gp) if gp.exists() else None
+            if a.get('question_id')!=qid:raise ValueError('Cached answer question mismatch')
+            _route(ident,a,q)
+            ai={k:v for k,v in a.items() if k not in ('calls','events')}
+            answers.append(dict(ai,total_tokens=total(a)))
+            binding=dict(question_id=qid,cached_answer_sha256=cached_hash,answer_sha256=digest(answers[-1]),grader_release=ident['release_digest'],
+                         grader_question_sha256=question_digest(q),grader_version=GRADER_VERSION)
+            if (not isinstance(g,dict) or g.get('correct') not in (0,1)
+                    or any(g.get(k)!=v for k,v in binding.items())):
+                g=adjudicate(root,ident['release_digest'],q,a,grade(q,a))
+                if g.get('question_id')!=qid:raise ValueError('Grader question mismatch')
+                g=dict(g,**binding)
+                g.setdefault('status','graded' if g.get('correct') in (0,1) else 'grader_error')
+                put(gp,g)
+            if g['correct'] in (0,1):verify_review(ident['release_digest'],q,a,g)
+            for i,c in enumerate(pack_calls(a)):
+                calls.append(dict(c,question_id=qid,ledger_call_index=i))
+            for i,e in enumerate(a['events']):events.append(dict(e,question_id=qid,event_index=i))
+            grades.append(dict(g,total_tokens=total(a),repeat=ident['repeat']))
+        log=folder/'attempts'
+        errors=[read(p) for p in sorted(log.glob('*.json'))]+[g for g in grades if g['correct'] is None]
+        for filename,rows in zip(FILES[:6],(expected,answers,calls,events,grades,errors),strict=True):put_rows(folder/filename,rows)
+        if any(g['correct'] not in (0,1) for g in grades):
+            raise PendingGrades(f'Pending grade in {folder}. Generation preserved. Inspect errors.jsonl and paper.py review.')
+        attempt.finish('complete'); executions=list(Attempt.rows(folder))
+        put_rows(folder/'executions.jsonl',executions)
+        run_by_id={e['attempt_id']:e['execution'] for e in executions}
+        engines=sorted({(run_by_id[a['execution_attempt_id']]['host_digest'],a['engine_instance'])
+                        for a in answers if a.get('engine_instance') and 'host_digest' in run_by_id[a['execution_attempt_id']]})
+        engine_hashes={}
+        if engines:
+            from .paper_store import safe_id
+            root=next(x for x in folder.parents if (x/'release/hosts').is_dir())
+            for h,instance in engines:
+                rel=f'release/hosts/{safe_id(h)}/prefill/{safe_id(instance)}.json'
+                engine_hashes[rel]=file_hash(root/rel)
+        if method in BASELINES:
+            fidelity=live_fidelity(root,ident['model_key'],method,ident['release_digest'],[h for h,_ in engines])
+        seal=dict(fidelity_file_sha256=fidelity,engine_file_sha256=engine_hashes,engines=engines,host_digests=sorted({e['execution']['host_digest'] for e in executions if 'host_digest' in e['execution']}),schema='paper-shard-v2',shard_id=shard_index,identity=ident,count=len(expected),
+                  file_sha256={n:file_hash(folder/n) for n in FILES})
+        put(folder/'COMPLETE.json',seal)
+        try:check_seal(folder,ident,questions=questions)
+        except BaseException:
+            (folder/'COMPLETE.json').unlink()
             raise
+        # Only compact the working copies from this shard, after the permanent ledgers validate.
+        shutil.rmtree(folder/'progress',ignore_errors=True)
+        return seal
+
+def run_shard(folder, ident, shard_index, questions, generate, grade, *, execution=None, validate_answer=None):
+    """Single-shard entry point, also used for isolated serial timing."""
+    shard = _Shard(folder, ident, shard_index, questions, execution, validate_answer)
+    try:
+        existing = shard.open()
+        if existing is not None: return existing
+        if shard.todo:
+            rows = generate(shard.todo, shard.attempt.call) if execution is not None else generate(shard.todo)
+            for answer in rows: shard.save(answer)
+        return shard.seal(grade)
+    except BaseException as exc:
+        shard.fail(exc)
+        raise
+    finally:
+        shard.guard.close()
+
+
+def run_stream(cell, ident, groups, generate, grade, *, execution, validate_answer=None, on_seal=None):
+    """Feed one dataset/round/controller to one continuous decode queue.
+
+    A question keeps its original assignment, attempt log and lock. A single CPU
+    worker owns the grader. Once a shard drains it can seal in the background,
+    even when an earlier shard still has a long request in flight.
+    """
+    # This is operational metadata only. The scientific identity and question
+    # digests stay unchanged across old and new runs.
+    if execution is not None:
+        execution = dict(execution, stream_id=uuid4().hex)
+    groups = list(groups)
+    ids = [q['question_id'] for _, qs in groups for q in qs]
+    if len(set(ids)) != len(ids) or len({i for i, _ in groups}) != len(groups):
+        raise ValueError('Duplicate question or shard in stream')
+    # Detect an older worker even if it is already several shards ahead.
+    # Reacquire the real per-shard lease on admission to close the race.
+    for index, _ in groups:
+        path = cell/'shards'/f's{index:04d}'/'.work.lock'
+        if path.exists():
+            try:
+                with lock(path, blocking=False):
+                    pass
+            except BlockingIOError as exc:
+                raise RuntimeError(f'Shard in use, leave its worker running and resume later: {path.parent}') from exc
+    active, owners, futures, deferred = set(), {}, [], []
+
+    def finished(shard):
+        if on_seal is not None: on_seal(shard.index)
+
+    def finalize(shard):
+        try:
+            shard.seal(grade)
+        except BaseException as exc:
+            shard.fail(exc)
+            raise
+        finally:
+            shard.guard.close()
+        finished(shard)
+
+    def enqueue(shard):
+        futures.append(worker.submit(finalize, shard))
+        active.remove(shard)
+
+    def questions():
+        for index, group in groups:
+            shard = _Shard(cell/'shards'/f's{index:04d}', ident, index, group, execution, validate_answer)
+            active.add(shard)
+            if shard.open() is not None:
+                active.remove(shard)
+                shard.guard.close()
+                finished(shard)
+            elif not shard.todo:
+                enqueue(shard)
+            else:
+                for q in shard.todo:
+                    owners[q['question_id']] = shard
+                    yield q
+
+    def observe(kind, qid, *args):
+        if qid not in owners: raise ValueError('Call outside the active shard stream')
+        owners[qid].attempt.call(kind, qid, *args)
+
+    def collect_ready(wait=False):
+        # One worker processes submissions in order. Never wait during decoding.
+        while futures and (wait or futures[0].done()):
+            try:
+                futures.pop(0).result()
+            except PendingGrades as exc:
+                deferred.append(str(exc))
+
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix='paper-seal') as worker:
+        try:
+            todo = questions()
+            first = next(todo, None)
+            if first is not None:
+                for answer in generate(chain((first,), todo), observe):
+                    shard = owners.pop(answer['question_id'], None)
+                    if shard is None: raise ValueError('Unexpected or repeated generator output')
+                    shard.save(answer)
+                    if not shard.pending: enqueue(shard)
+                    collect_ready()
+                if owners or active or next(todo, None) is not None:
+                    raise RuntimeError('Backend returned incomplete work')
+            collect_ready(wait=True)
+        except BaseException as exc:
+            for shard in active: shard.fail(exc)
+            raise
+    if deferred:
+        raise PendingGrades(f'{len(deferred)} shards pending. {deferred[0]}')
 
 
 def validated_grades(cell,expected_questions,identity):

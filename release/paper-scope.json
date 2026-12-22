@@ -1,5 +1,7 @@
 {
   "base_commit": "b7cb815bd98c0757bd7f59c41c6f241783114b5c",
   "base_source_digest": "657312f45e027fcd99646a3bd2c592e3eb3cfce67a7bca9efd67dd5d799ed11c",
-  "reduced_source_digest": "f832f72009bcb68949602e7e60a9f8fd8bd86a8918cb38cddfae54d01450e563"
+  "reduced_source_digest": "f832f72009bcb68949602e7e60a9f8fd8bd86a8918cb38cddfae54d01450e563",
+  "reduced_commit": "5842937594b9141d19ff962ffd1825a3140fcc5c",
+  "stream_source_digest": "b1763aee133b8aea2da217c55f6bcaf7e1fdbac84b86ac3ffe1723558519b7ae"
 }

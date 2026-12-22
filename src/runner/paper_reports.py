@@ -161,6 +161,27 @@ def _depth_cost(root,refs,campaign,lock,collection_cache,conflicts):
                 worker_invocations=len(gpu),views=costs,online_decisions='all eligible events')
 
 
+def _attempt_gpu_hours(attempts):
+    """Count overlapping shard intervals of one decoder once, keeping legacy totals."""
+    streams = defaultdict(list)
+    hours = 0.
+    for a in attempts:
+        execution = a['execution']
+        tp, stream = execution['tp'], execution.get('stream_id')
+        if stream is None:
+            hours += a['elapsed_seconds'] * tp / 3600
+            continue
+        start = a['start_ns']
+        end = start + round(a['elapsed_seconds'] * 1e9)
+        streams[execution['host_digest'], stream, tp].append((start, end))
+    for (_, _, tp), windows in streams.items():
+        cursor = 0
+        for start, end in sorted(windows):
+            hours += max(0, end - max(start, cursor)) * tp / 3.6e12
+            cursor = max(cursor, end)
+    return hours
+
+
 def _offline_cost(root,row,cd,selection,proof,conflicts):
     archive=matrix_path(root,row['train_archive'])
     physical=[read(p) for p in archive.glob('[0-9][0-9][0-9][0-9]/result.json')]
@@ -182,11 +203,27 @@ def _offline_cost(root,row,cd,selection,proof,conflicts):
                 validation_unresolved_calls=sum(a['unresolved_calls'] for a in attempts),
                 validation_token_counts_complete=all(a['exact_finished_call_tokens'] for a in attempts),
                 validation_shard_attempt_wall_seconds=sum(a['elapsed_seconds'] for a in attempts),
-                validation_observed_attempt_gpu_hours=sum(a['elapsed_seconds']*a['execution']['tp']/3600 for a in attempts),
+                validation_observed_attempt_gpu_hours=_attempt_gpu_hours(attempts),
                 validation_successful_tokens=sum(s['total_tokens'] for s in selection['candidate_scores']),
                 validation_successful_questions=sum(s['count'] for s in selection['candidate_scores']),
                 validation_observed_attempt_tokens={k:sum(a['generated_token_counts'][k] for a in attempts) for k in ('main','probe','estimate')},
-                timing_note='Validation sums shard attempt time including initialization and grading on the assigned TP=1 GPU. Parallel attempts overlap. Worker totals reflect received collection receipts.')
+                timing_note='Shard seconds include initialization and grading. GPU hours count overlapping attempts in each continuous stream once. Legacy shard times and independent streams are additive.')
+
+
+def verified_controller(root, row, release, campaign, valid, collection_cache, conflicts):
+    """Use identical selection and provenance checks in the main and latency reports."""
+    cd = controller(root, row)
+    archive = matrix_path(root, row['train_archive'])
+    if has_conflict(root, [cd, archive, root/'release/lock.json'], conflicts):
+        raise ValueError('unresolved controller dependency conflict')
+    winner = selected(root, row, release, campaign, valid, collection_cache=collection_cache)
+    proof = collection_cache[archive]
+    if has_conflict(root, proof.dependencies(), conflicts):
+        raise ValueError('unresolved collection host conflict')
+    selection = read(cd/'fit/selected.json')
+    for rel in selection['validation_seals']:
+        _verify_shard_hosts(root, read(root/rel), conflicts)
+    return winner, selection, proof
 
 
 def _build(root,campaign,lock,evaluation_rows,valid=None):
@@ -217,13 +254,9 @@ def _build(root,campaign,lock,evaluation_rows,valid=None):
                 record['missing'].append(dict(reason='missing selected controller'))
                 continue
             try:
-                dependencies=[cd,matrix_path(root,row['train_archive']),root/'release/lock.json']
-                if has_conflict(root,dependencies,conf):raise ValueError('unresolved controller dependency conflict')
-                winner=selected(root,row,lock,campaign,valid,collection_cache=collection_cache);ck=winner['sha256']
-                archive_proof=collection_cache[matrix_path(root,row['train_archive'])]
-                if has_conflict(root,archive_proof.dependencies(),conf):raise ValueError('unresolved collection host conflict')
-                selection=read(cd/'fit/selected.json')
-                for rel in selection['validation_seals']:_verify_shard_hosts(root,read(root/rel),conf)
+                winner,selection,archive_proof = verified_controller(
+                    root, row, lock, campaign, valid, collection_cache, conf)
+                ck=winner['sha256']
                 for p in (cd/'fit/selected.json',cd/'fit/models.json',cd/'fit'/winner['file']):
                     record['refs'].append(dict(path=str(p.relative_to(root)),sha256=file_hash(p)))
                 record['selection']={k:selection[k] for k in ('selected_epoch','candidate_scores','checkpoint')}

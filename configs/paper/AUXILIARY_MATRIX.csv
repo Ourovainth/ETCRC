@@ -84,9 +84,9 @@ validate,qwq-32b,QwQ-32B__ETCRC__full_hidden__k3__e160,3,300,answers,eval_ratio0
 validate,qwq-32b,QwQ-32B__ETCRC__full_hidden__k3__e600,3,300,answers,eval_ratio06_b16384,results/paper-v0.2/{campaign_id}/controllers/qwq-32b/QwQ-32B__ETCRC__full_hidden__k3/validation/e600
 E5,qwen3-8b,E1_Vanilla_A__one_S,3,300,max_new_S_suffixes,eval_ratio06_b16384,results/paper-v0.2/{campaign_id}/E5_score/qwen3-8b/single_S
 E5,deepseek-r1-distill-llama-8b,E1_Vanilla_A__one_S,3,300,max_new_S_suffixes,eval_ratio06_b16384,results/paper-v0.2/{campaign_id}/E5_score/deepseek-r1-distill-llama-8b/single_S
-E6,qwen3-8b,Vanilla__MATH500,3,1500,reused_E1_answers,eval_ratio06_b16384,results/paper-v0.2/{campaign_id}/E1_main/qwen3-8b/Qwen3-8B__Vanilla/test/MATH500
-E6,qwen3-8b,Vanilla__AMC23,3,120,reused_E1_answers,eval_ratio06_b16384,results/paper-v0.2/{campaign_id}/E1_main/qwen3-8b/Qwen3-8B__Vanilla/test/AMC23
-E6,qwen3-8b,CGRS__MATH500,3,1500,reused_E1_answers,eval_ratio06_b16384,results/paper-v0.2/{campaign_id}/E1_main/qwen3-8b/Qwen3-8B__CGRS/test/MATH500
-E6,qwen3-8b,CGRS__AMC23,3,120,reused_E1_answers,eval_ratio06_b16384,results/paper-v0.2/{campaign_id}/E1_main/qwen3-8b/Qwen3-8B__CGRS/test/AMC23
-E6,qwen3-8b,ETCRC__MATH500,3,1500,reused_E1_answers,eval_ratio06_b16384,results/paper-v0.2/{campaign_id}/E1_main/qwen3-8b/Qwen3-8B__ETCRC__full_hidden__k3/test/MATH500
-E6,qwen3-8b,ETCRC__AMC23,3,120,reused_E1_answers,eval_ratio06_b16384,results/paper-v0.2/{campaign_id}/E1_main/qwen3-8b/Qwen3-8B__ETCRC__full_hidden__k3/test/AMC23
+E6,qwen3-8b,Vanilla__MATH500,1,100,serial_requests,eval_ratio06_b16384,results/paper-v0.2/{campaign_id}/E6_timing/qwen3-8b/Qwen3-8B__Vanilla/MATH500/r01
+E6,qwen3-8b,Vanilla__AMC23,1,40,serial_requests,eval_ratio06_b16384,results/paper-v0.2/{campaign_id}/E6_timing/qwen3-8b/Qwen3-8B__Vanilla/AMC23/r01
+E6,qwen3-8b,CGRS__MATH500,1,100,serial_requests,eval_ratio06_b16384,results/paper-v0.2/{campaign_id}/E6_timing/qwen3-8b/Qwen3-8B__CGRS/MATH500/r01
+E6,qwen3-8b,CGRS__AMC23,1,40,serial_requests,eval_ratio06_b16384,results/paper-v0.2/{campaign_id}/E6_timing/qwen3-8b/Qwen3-8B__CGRS/AMC23/r01
+E6,qwen3-8b,ETCRC__MATH500,1,100,serial_requests,eval_ratio06_b16384,results/paper-v0.2/{campaign_id}/E6_timing/qwen3-8b/Qwen3-8B__ETCRC__full_hidden__k3/MATH500/r01
+E6,qwen3-8b,ETCRC__AMC23,1,40,serial_requests,eval_ratio06_b16384,results/paper-v0.2/{campaign_id}/E6_timing/qwen3-8b/Qwen3-8B__ETCRC__full_hidden__k3/AMC23/r01

@@ -16,7 +16,7 @@
     "E3": "E3_features",
     "E4": "E4_depth",
     "E5": "E5_score",
-    "E6": "reports/E6"
+    "E6": "E6_timing"
   },
   "profiles": {
     "collect_natural_b16384": {
@@ -53,7 +53,7 @@
         "E3",
         "E4_online",
         "E5_S",
-        "E6_from_E1"
+        "E6"
       ]
     }
   },
@@ -135,26 +135,30 @@
     },
     "e6_timing": {
       "file": "panels/e6_timing.csv",
-      "sha256": "a5fd9e82c32f67c72245056df7df397f6c2b55a6d9a863b258ce47f9a174e896",
-      "source": "E1",
+      "sha256": "60d3f6144e07cb25dc6296bfca7e96302eeb663be4d2d9cb94c2f773f0347602",
+      "source": "standalone",
       "model": "qwen3-8b",
       "datasets": [
         "MATH500",
         "AMC23"
       ],
-      "questions": 540,
+      "questions": 140,
       "methods": [
         "Vanilla",
         "CGRS",
         "ETCRC"
       ],
       "concurrency": 1,
-      "repeats": 3,
+      "repeats": 1,
       "metric": "mean_request_seconds",
-      "timing_protocol": "E1-serial-v2",
+      "timing_protocol": "E6-serial-v1",
       "first_request_cached_tokens": 0,
-      "scatter": "MATH500; Vanilla / method per question after averaging rounds",
-      "include": "G_main + G_estimate + G_probe"
+      "scatter": "MATH500, paired Vanilla / method per question",
+      "include": "G_main + G_estimate + G_probe",
+      "selection_seed": 2026103005,
+      "repeat_id": 1,
+      "math_sample_size": 100,
+      "amc_sample_size": 40
     },
     "gpqa_options_revision": {
       "id": "gpqa-d-options-v2",
@@ -187,12 +191,12 @@
     "validation_answers": 17100,
     "e5_target_pairs": 600,
     "e5_max_new_continuations": 600,
-    "e6_reused_answers": 4860,
-    "e6_extra_test_answers": 0
+    "e6_reused_answers": 0,
+    "e6_extra_test_answers": 420
   },
   "artifacts": {
     "RUN_MATRIX.csv": "59215785daae23c8be11fd823fa3462c4228bb5ea66a1cb0e69c752fdd6f19f0",
-    "AUXILIARY_MATRIX.csv": "fd74e449f88740b54768e3bb032e3b6335776d48fb47a001d8aeb0f1a9c133e4",
+    "AUXILIARY_MATRIX.csv": "e1b4103dee8c571bb4bed44778c9a41c89577cdc460b9f166547906697968a3b",
     "references/sr18_trigger_map_2026-12-11.csv": "aefee65fdab127556d83ef1427c4324b0d1cd005b1d4595bb0a6cd712ee2635f",
     "references/tokenizer_audit_2026-12-11.json": "52e22c0342d97271a7998fdd02e51d40b96236eb85f91b5d092c4dc30a0b5612",
     "panels/gpqa_option_strata.csv": "f200c23f6a1f8da8fa95930f9f4c19298b66ead0b7abf5d31bee5a8c80c9ff77"

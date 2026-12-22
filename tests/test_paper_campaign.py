@@ -66,25 +66,25 @@ class Paper(unittest.TestCase):
                 self.assertEqual(info['repeat_ids'],[1,2,3])
                 self.assertEqual(info['engine_seeds'],[2026103005,2026103006,2026103007])
 
-    def test_default_scheduler_passes_matching_seeds(self):
+    def test_default_scheduler_passes_matching_seeds_without_serial_e1(self):
         a=options().parse_args(['vanilla','--model','qwen3-8b','--dataset','MATH500'])
         row=resolve_config(a.model,'vanilla')
         receipts=[]
-        def shard(path,key,i,qs,generate,grader,execution):
-            list(generate(qs,None))
+        def stream(path,key,groups,generate,grader,execution,on_seal):
+            list(generate([q for _,qs in groups for q in qs],None))
             receipts.append((key['repeat'],key['engine_seed'],execution['seed']))
         with tempfile.TemporaryDirectory() as tmp,patch('runner.paper_online.Online') as online, \
              patch('runner.paper_latency.prepare') as prepare, \
              patch('runner.paper_latency.timed_answers',return_value=[]) as timed, \
-             patch('runner.paper_grade.Grader'),patch('runner.paper_campaign.run_shard',shard),redirect_stdout(io.StringIO()):
+             patch('runner.paper_grade.Grader'),patch('runner.paper_campaign.run_stream',stream),redirect_stdout(io.StringIO()):
             generate_cells(a,Path(tmp),row,'lock',dict(gpu='0',_host_digest='h'),[],
                            [dict(question_id='test',dataset='math')])
         seeds=[2026103005,2026103006,2026103007]
         self.assertEqual(receipts,[(r,v,v) for r,v in enumerate(seeds,1)])
         self.assertEqual([c.kwargs['seed'] for c in online.call_args_list],seeds)
-        self.assertEqual([c.kwargs['concurrency'] for c in online.call_args_list],[1,1,1])
-        self.assertEqual(prepare.call_count,3)
-        self.assertEqual(timed.call_count,3)
+        self.assertEqual([c.kwargs['concurrency'] for c in online.call_args_list],[8,8,8])
+        prepare.assert_not_called()
+        timed.assert_not_called()
 
     def test_frozen_references_match_three_round_adapter(self):
         from runner.paper_fidelity_receipt import BASELINES,_reference
@@ -114,27 +114,37 @@ class Paper(unittest.TestCase):
             self.assertTrue(any(k.endswith('/eval.lock') for k in lock['inputs']))
             self.assertEqual(len([k for k in lock['inputs'] if k.startswith('release/fidelity/')]),70)
 
-    def test_scope_reduction_accepts_only_exact_release_pair(self):
+    def test_stream_upgrade_only_accepts_exact_deer_releases(self):
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/'release/lock.json'
             current=release(tmp)
-            reduced=read(path)
-            old_inputs={'paper.py':'old'}
-            base=digest(old_inputs)
-            original=dict(reduced,inputs=old_inputs,source_digest=base)
-            put(path,original)
-            scope=dict(base_source_digest=base,reduced_source_digest=current)
+            stream=read(path)
+            def prior(version):
+                inputs={'paper.py':version}
+                return dict(stream,inputs=inputs,source_digest=digest(inputs))
+            base,reduced=prior('base'),prior('reduced')
+            scope=dict(base_source_digest=base['source_digest'],
+                       reduced_source_digest=reduced['source_digest'],stream_source_digest=current)
             def lookup(p):
                 return scope if p==ROOT/'release/paper-scope.json' else read(p)
             with patch('runner.paper_store.read',side_effect=lookup):
-                self.assertEqual(release(tmp),base)
-                self.assertEqual(read(path),original)
+                for original in (reduced,base):
+                    put(path,original)
+                    self.assertEqual(release(tmp),original['source_digest'])
+                    self.assertEqual(read(path),original)
+                    self.assertEqual(read(path.with_name('stream.json')),stream)
+                put(path.with_name('scope.json'),reduced)
+                self.assertEqual(release(tmp),base['source_digest'])
                 self.assertEqual(read(path.with_name('scope.json')),reduced)
-                scope['reduced_source_digest']='other'
+                put(path.with_name('scope.json'),prior('unknown'))
                 with self.assertRaises(ValueError):release(tmp)
-                scope['reduced_source_digest']=current
-                put(path,dict(original,inputs={'paper.py':'changed'}))
+                put(path.with_name('scope.json'),reduced)
+                scope['stream_source_digest']='other'
                 with self.assertRaises(ValueError):release(tmp)
+                scope['stream_source_digest']=current
+                for invalid in (prior('unknown'),dict(base,inputs={'paper.py':'changed'})):
+                    put(path,invalid)
+                    with self.assertRaises(ValueError):release(tmp)
 
     def test_no_accuracy_gate_tie_break(self):
         cs=[dict(epoch=e) for e in (600,160,40)]
@@ -187,11 +197,13 @@ class Paper(unittest.TestCase):
         qs=[dict(question_id=str(i),dataset='math') for i in range(26)]
         rt={'gpu':'0','_host_digest':'test'}
         row=resolve_config(args.model,'as')
-        with tempfile.TemporaryDirectory() as tmp, patch('runner.paper_campaign.run_shard',
-                side_effect=[PendingGrades('q1'),None,None,None,None,None]) as visit, \
+        with tempfile.TemporaryDirectory() as tmp, patch('runner.paper_campaign.run_stream',
+                side_effect=[PendingGrades('q1'),None,None]) as visit, \
                 redirect_stderr(io.StringIO()),redirect_stdout(io.StringIO()),self.assertRaises(PendingGrades):
             generate_cells(args,Path(tmp),row,'release',rt,[],qs)
-        self.assertEqual(visit.call_count,6)
+        self.assertEqual(visit.call_count,3)
+        for call in visit.call_args_list:
+            self.assertEqual([len(g) for _,g in call.args[2]],[25,1])
 
     def test_misrouted_answer_is_rejected_before_caching(self):
         row=resolve_config('qwen3-4b','as')

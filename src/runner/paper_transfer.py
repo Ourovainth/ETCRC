@@ -267,6 +267,10 @@ def _dependencies(root,objects,*,campaign_id,release_digest,collection_cache=Non
                 require(name,p.parent,'outcome.json',data['sha256'])
                 for member in ('tokens.jsonl','completion.txt'):
                     require(name,p.parent,member,data['sidecars'][member])
+        elif parts[0]=='E6_timing':
+            base=PurePosixPath(*parts[:2])
+            if p.name=='COMPLETE.json' and 'shards' in parts:
+                require(name,base,'device.json')
         elif parts[0]=='E5_score':
             base=PurePosixPath(*parts[:2])
             if p==base/'panel/selected.json':
@@ -301,6 +305,32 @@ def _dependencies(root,objects,*,campaign_id,release_digest,collection_cache=Non
                     if isinstance(child,(dict,list)):walk(child)
         walk(data)
     return deps
+
+
+def _verify_e6_unit(root, parts, seal, expected):
+    """A timed answer cannot be delivered under a main-test path or vice versa."""
+    from . import paper_latency as latency
+    from .paper_fidelity_receipt import shard_method
+    from .paper_store import resolve_config
+    ident = seal['identity']
+    method, ds = shard_method(ident), ident['dataset']
+    if (parts[0] != 'E6_timing' or ident['stage'] != 'E6' or ident['model_key'] != latency.MODEL
+            or ident.get('timing_protocol') != latency.PROTOCOL or ident['repeat'] != latency.REPEAT
+            or method not in latency.METHODS or ds not in latency.DATASETS
+            or bool(ident['checkpoint_sha256']) != (method == 'ETCRC')):
+        raise ValueError('Incorrect independent E6 identity')
+    row = resolve_config(latency.MODEL, method)
+    folder = latency.cell(root, row, ds)/'shards'/f"s{seal['shard_id']:04d}"
+    start = 25*seal['shard_id']
+    ids = latency.panel_ids()[ds][start:start+25]
+    if (root.joinpath(*parts[:-1]) != folder or not ids
+            or [k['question_id'] for k in expected] != ids):
+        raise ValueError('Wrong E6 placement or question slice')
+    device = _read(latency.base(root)/'device.json')
+    answers = _items(folder/'answers.jsonl')
+    for r in latency.latency_records(root, folder, answers, method, ds, latency.REPEAT, ident['release_digest']):
+        if device != dict(protocol=latency.PROTOCOL, host_digest=r['host'], gpu_uuid=r['gpu_uuid']):
+            raise ValueError('Incompatible E6 timing device')
 
 
 def _units(root, objects):
@@ -342,6 +372,8 @@ def _units(root, objects):
             if parts[0]=='E5_score' and (ident['stage']!='E5' or ident['dataset']!='MATH500'
                     or ident['config_id']!='single_S' or i!=4 or not ident['checkpoint_sha256']):
                 raise ValueError('Incorrect E5 intervention directory or identity')
+            if parts[0]=='E6_timing' or ident.get('stage')=='E6':
+                _verify_e6_unit(root, parts, seal, expected)
         units.append(unit)
     seen=set()
     for u in units:
@@ -422,14 +454,20 @@ def import_bundle(bundle, root, *, release_digest, campaign_id):
         shutil.copytree(bundle, staged, symlinks=True)
         if _inspect(staged, release_digest, campaign_id)[1] != h:
             raise ValueError('bundle changed during transfer')
-        with _path(root, '.import.lock').open('a+b') as lock:
+        # Refuse an incoming timing payload while that campaign is measuring.
+        # Unrelated E1--E5 deliveries need only the usual import lock.
+        from contextlib import nullcontext
+        from .paper_store import lock as campaign_lock
+        guard = (campaign_lock(_path(root, 'E6_timing/.run.lock'), blocking=False)
+                 if any(n.startswith('E6_timing/') for n in manifest['objects']) else nullcontext())
+        with guard, _path(root, '.import.lock').open('a+b') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             _recover(root)
             for u in manifest['units']:
                 ident=u.get('identity',{})
                 ck=ident.get('checkpoint_sha256')
                 parts=PurePosixPath(u['path']).parts
-                if ck and parts[0]=='E5_score':
+                if ck and parts[0] in ('E5_score','E6_timing'):
                     from .paper_store import resolve_config,matrix_path
                     row=resolve_config(parts[1],'tree')
                     fit=matrix_path(Path('.'),row['controller_dir'])/'fit'

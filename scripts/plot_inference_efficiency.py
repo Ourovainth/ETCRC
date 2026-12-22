@@ -1,26 +1,28 @@
-"""Draw the two-panel E6 figure from verified E1 requests, or an explicit empty draft."""
+"""Draw the two-panel E6 figure from verified standalone E6 requests, or an explicit empty draft."""
 import argparse
 from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'src'))
-from runner.paper_latency import DATASETS, METHODS, aggregate
-from runner.paper_store import contract, csv_rows, json_rows, read
+from runner.paper_latency import (DATASETS, METHODS, PROTOCOL, COUNTS, REPEAT, SELECTION_SEED,
+                                  aggregate, panel_ids)
+from runner.paper_store import json_rows, read
 
 COLORS = dict(Vanilla='#647489', CGRS='#BD632D', ETCRC='#007D76')
-NAMES = ('MATH-500', 'AMC 2023')
+NAMES = ('MATH-500 (n=100)', 'AMC 2023 (n=40)')
 
 
 def load_report(folder):
     """Reject partial tables, stale scatter points and accidental mixing of campaigns."""
     status = read(folder/'summary.json')
-    if status['missing'] or not status['release_digest'] or not status['campaign']:
-        raise ValueError('E6 is incomplete. Run paper.py e6 on the matched E1 campaign.')
-    rows = csv_rows(contract()['panels']['e6_timing']['file'])
-    panel = {d: [q['question_id'] for q in rows if q['dataset'] == d] for d in DATASETS}
-    if [len(panel[d]) for d in DATASETS] != [500, 40]:
-        raise ValueError('Expected MATH-500 and AMC 2023 in full')
+    if (status.get('protocol') != PROTOCOL or status['missing']
+            or status.get('repeat') != REPEAT or status.get('selection_seed') != SELECTION_SEED
+            or not status['release_digest'] or not status['campaign']):
+        raise ValueError('Expected a complete standalone E6 report. Run paper.py e6 to verify it.')
+    panel = panel_ids()
+    if {d: len(panel[d]) for d in DATASETS} != COUNTS:
+        raise ValueError('Expected the fixed 100 MATH500 and 40 AMC23 questions')
     means, paired = aggregate(json_rows(folder/'requests.jsonl'), panel)
     if (means != status['complete'] or means != read(folder/'means.json') or
             paired != json_rows(folder/'paired_speedups.jsonl')):
@@ -107,7 +109,7 @@ def plot(output, means, paired):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument('--report', type=Path, help='Campaign reports/E6 directory')
+    mode.add_argument('--report', type=Path, help='Campaign reports/E6/standalone directory')
     mode.add_argument('--placeholder', action='store_true', help='Empty axes and dashes for a draft')
     parser.add_argument('--output', type=Path, default=Path('etcrc-efficiency.pdf'))
     args = parser.parse_args(argv)

@@ -1,0 +1,160 @@
+"""End-to-end CPU test of the independent timing protocol. No model scores."""
+from contextlib import nullcontext, redirect_stdout, redirect_stderr
+import io
+import os
+from pathlib import Path
+from types import SimpleNamespace
+import shutil
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from paper_test_host import fixture_online_host
+from runner import paper_campaign as cli, paper_e6 as e6, paper_latency as timing
+from runner.paper_store import csv_rows, file_hash, json_rows, lock, matrix_path, put, read, resolve_config
+from runner.paper_transfer import export_bundle, import_bundle
+
+
+class TimingTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name)
+        self.root = self.work/'source'
+        self.fit = cli.controller(self.root, resolve_config(timing.MODEL, 'tree'))/'fit'
+        self.fit.mkdir(parents=True)
+        ck = self.fit/'e40.pt'
+        ck.write_bytes(b'CPU test')
+        winner = dict(file=ck.name, sha256=file_hash(ck))
+        put(self.fit/'selected.json', dict(selected_epoch=40, release_digest='freeze', checkpoint=winner))
+        self.questions = [dict(question_id=q, dataset={'MATH500':'math','AMC23':'amc'}[ds],
+                               question='What is two plus two?', reference='4')
+                          for ds, ids in timing.panel_ids().items() for q in ids]
+        for m in timing.METHODS:
+            key = dict(model_key=timing.MODEL, config_id=resolve_config(timing.MODEL, m)['config_id'],
+                       release_digest='freeze', stage='E6')
+            host, self.instance = fixture_online_host(self.root, key, gpu='GPU-unit, Test')
+        self.rt = dict(_host_digest=host, gpu='4')
+        self.seen, self.warm, self.resets = [], [], 0
+        self.fail_after = None
+        self.enterContext(patch.object(e6, 'verified_controller', return_value=(winner, {}, None)))
+        self.enterContext(patch.object(e6, 'ensure_fidelity'))
+        self.enterContext(patch.object(e6, 'Grader', return_value=nullcontext(
+            lambda q, a: dict(question_id=q['question_id'], correct=1))))
+        engine = SimpleNamespace(run=self.run_engine, prepare_timing=self.prepare_timing,
+                                 reset_prefix_cache=self.reset_prefix_cache)
+        self.online = self.enterContext(patch.object(e6, 'Online', return_value=nullcontext(engine)))
+        self.pids = self.enterContext(patch.object(timing, '_compute_pids', return_value=[os.getpid()]))
+        self.enterContext(redirect_stdout(io.StringIO()))
+
+    def prepare_timing(self, method, checkpoint):
+        self.assertEqual(checkpoint is not None, method == 'ETCRC')
+        return dict(method=method, actor_preloaded=method=='ETCRC', author_precompiled=method=='CGRS')
+
+    def reset_prefix_cache(self):
+        self.resets += 1
+        return True
+
+    def run_engine(self, method, questions, *, stage, repeat, checkpoint, concurrency, call_observer=None):
+        q, = questions
+        qid = q['question_id']
+        self.assertEqual((concurrency, repeat), (1, 1))
+        if stage == 'warmup':
+            self.warm.append(method)
+            yield dict(question_id=qid, engine_instance=self.instance)
+            return
+        self.assertEqual(stage, 'E6')
+        self.assertTrue(q['measure_latency'])
+        if self.fail_after == len(self.seen):
+            raise RuntimeError('simulated interruption')
+        self.seen.append((method, qid))
+        rid = f'{method}-{qid}'
+        call_observer('start', qid, rid, 'main')
+        call_observer('end', qid, rid, 'main', 1)
+        calls = [dict(role='main', ids=[4], num_cached_tokens=0, started_ns=1, finished_ns=3)]
+        yield dict(question_id=qid, dataset=q['dataset'], method=method, stage=stage, repeat=repeat,
+                   visible='4', termination='EOS', G_main=1, G_probe=0, G_estimate=0, events=[],
+                   calls=calls, engine_instance=self.instance, max_active=1, prefill_requests=1,
+                   started_ns=0, finished_ns=1000, seconds=1e-6)
+
+    def execute(self, rt=None, root=None):
+        return e6.run(root or self.root, 'cpu-test', 'freeze', [], list(reversed(self.questions)), rt)
+
+    def test_exclusive_before_loading_engine_and_no_implicit_generation(self):
+        with self.assertRaisesRegex(ValueError, 'Incomplete standalone'):
+            self.execute()
+        with lock(self.root/'E6_timing/.run.lock'), self.assertRaises(BlockingIOError):
+            self.execute(self.rt)
+        self.pids.return_value = [1]
+        with self.assertRaisesRegex(RuntimeError, 'GPU is busy'):
+            self.execute(self.rt)
+        self.online.assert_not_called()
+        self.assertFalse((timing.base(self.root)/'device.json').exists())
+
+    def test_restart_complete_panel_transfer_and_rebuild(self):
+        self.fail_after = 28
+        with self.assertRaisesRegex(RuntimeError, 'simulated interruption'):
+            self.execute(self.rt)
+        self.assertEqual(len(list(timing.base(self.root).rglob('COMPLETE.json'))), 1)
+        self.assertEqual(len(list(timing.base(self.root).rglob('answer.json'))), 3)
+        self.fail_after = None
+        status = self.execute(self.rt)
+        self.assertEqual((status['complete'], status['requests'], status['missing']), (6, 420, []))
+        self.assertEqual(self.seen, [(m,q['question_id']) for m in timing.METHODS for q in self.questions])
+        self.assertEqual(self.warm, ['Vanilla', *timing.METHODS])
+        self.assertEqual(self.resets, 421)  # includes one interrupted question
+        out = Path(status['path'])
+        self.assertEqual(len(json_rows(out/'paired_speedups.jsonl')), 200)
+        self.assertEqual(len(list(timing.base(self.root).rglob('COMPLETE.json'))), 18)
+        self.assertEqual(self.execute(self.rt), status)
+        self.assertEqual(self.execute(), status)
+        self.assertEqual(self.online.call_count, 2)
+        self.assertEqual(len(self.seen), 420)
+        self.assertFalse((self.root/'E1_main').exists())
+        target, bundle = self.work/'target', self.work/'bundle'
+        args = dict(campaign_id='cpu-test', release_digest='freeze')
+        export_bundle(self.root, bundle, [str(timing.base(self.root).relative_to(self.root))], **args)
+        shutil.copytree(self.fit, target/self.fit.relative_to(self.root))
+        with lock(target/'E6_timing/.run.lock'), self.assertRaises(BlockingIOError):
+            import_bundle(bundle, target, **args)
+        import_bundle(bundle, target, **args)
+        copy = Path(self.execute(root=target)['path'])
+        self.assertEqual(read(copy/'means.json'), read(out/'means.json'))
+        self.assertEqual(json_rows(copy/'requests.jsonl'), json_rows(out/'requests.jsonl'))
+        put(timing.base(target)/'extra/r02/shards/s0000/COMPLETE.json', {})
+        with self.assertRaisesRegex(ValueError, 'Unexpected E6 shard'):
+            self.execute(root=target)
+        self.assertEqual(json_rows(copy/'requests.jsonl'), [])
+
+
+    def test_job_matrix_and_cli_split_run_from_cpu_check(self):
+        jobs = [r for r in csv_rows('AUXILIARY_MATRIX.csv') if r['task_kind']=='E6']
+        self.assertEqual(len(jobs), 6)
+        self.assertEqual(sum(int(r['planned_units']) for r in jobs), 420)
+        self.assertEqual({r['variant'] for r in jobs},
+                         {m+'__'+d for m in timing.METHODS for d in timing.DATASETS})
+        for r in jobs:
+            m, ds = r['variant'].split('__')
+            self.assertEqual((r['model_key'], r['repeat_count'], int(r['planned_units'])),
+                             (timing.MODEL, '1', timing.COUNTS[ds]))
+            row = resolve_config(timing.MODEL, m)
+            self.assertEqual(matrix_path(self.root, r['output_dir']), timing.cell(self.root, row, ds))
+        with (patch.object(cli, 'panels', return_value=([], [], self.questions)),
+              patch.object(cli, 'runtime', return_value=self.rt) as runtime,
+              patch.object(cli, 'preflight') as preflight,
+              patch.object(e6, 'run', return_value={}) as dispatch):
+            args = ['e6', '--workspace', str(self.work)]
+            cli.main(args)
+            self.assertIsNone(dispatch.call_args.args[-1])
+            runtime.assert_not_called()
+            preflight.assert_not_called()
+            cli.main([*args, '--gpu', '4'])
+            self.assertEqual(runtime.call_args.args[0].model, timing.MODEL)
+            self.assertEqual(preflight.call_args.args[1], timing.MODEL)
+            self.assertIs(dispatch.call_args.args[-1], self.rt)
+
+    def test_cli_rejects_modified_timing_protocol(self):
+        for opts in (['--model','qwen3-4b'], ['--batch-size','2'], ['--repeat','1'],
+                     ['--dataset','AMC23'], ['--shards','0,1'], ['--background']):
+            with self.subTest(opts=opts), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                cli.main(['e6', *opts])

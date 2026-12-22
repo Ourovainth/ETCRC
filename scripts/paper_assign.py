@@ -8,7 +8,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src'))
 from runner.paper_store import canonical, contract, csv_rows, digest, file_hash, lock, once, safe_id
 from runner.paper_repeats import REPEATS
-from runner.paper_latency import measured
 from runner.profiles import PAPER_MODELS
 
 CLI_METHOD = {'ETCRC':'tree','AlwaysSuppress':'as','RandomSuppress-0.5':'random','Vanilla':'vanilla',
@@ -59,18 +58,30 @@ def assign(campaign, sites, stage, model=None, attempt=1):
     if not sites or len(set(sites))!=len(sites) or attempt<1: raise ValueError('Expected unique sites and positive attempt')
     if stage not in ('test','validation','collect') or (model is not None and model not in PAPER_MODELS):raise ValueError('Invalid task scope')
     panel=frozen['panels']['evaluation_sha256' if stage=='test' else 'collection_sha256']
-    configs={r['config_id']:r for r in csv_rows('RUN_MATRIX.csv')}
     for i,(key,count,cmd) in enumerate(jobs(stage,model)):
-        # Keep all serial E1 timing cells on the same site, including retries.
-        serial=stage=='test' and measured(configs[key['config_id']],key['dataset'])
-        site=sites[0] if serial else sites[i%len(sites)]
+        site=sites[i%len(sites)]
         key.update(campaign=campaign,panel_sha256=panel,protocol=frozen['schema_version'])
         science_id=digest(key)
         assignment_id=digest([science_id,site])
         lease=digest([assignment_id,'lease',attempt])
         yield dict(science_key=key,science_id=science_id,site=site,assignment_id=assignment_id,lease_id=lease,
-                   attempt=attempt,attempt_id=digest([lease,'attempt',attempt]),expected_questions=count,serial_latency=serial,
+                   attempt=attempt,attempt_id=digest([lease,'attempt',attempt]),expected_questions=count,serial_latency=False,
                    argv=['python3.11','paper.py',*cmd,'--campaign',campaign])
+
+
+def stream_commands(rows):
+    """Coalesce only a site's own leases with identical non-shard arguments."""
+    grouped = {}
+    for r in rows:
+        argv = r['argv']
+        i = argv.index('--shard')
+        key = (r['site'], tuple(argv[:i]+argv[i+2:]))
+        grouped.setdefault(key, []).append(r)
+    for (site, args), group in grouped.items():
+        indices = [str(r['science_key']['shard']) for r in group]
+        yield dict(site=site, lease_ids=[r['lease_id'] for r in group],
+                   expected_questions=sum(r['expected_questions'] for r in group),
+                   argv=[*args, '--shards', ','.join(indices)])
 
 
 def main(argv=None):
@@ -96,12 +107,19 @@ def main(argv=None):
         from runner.paper_store import atomic
         encoded={s:b''.join(canonical(r)+b'\n' for r in group) for s,group in by_site.items()}
         manifest['site_sha256']={s:hashlib.sha256(data).hexdigest() for s,data in encoded.items()}
+        streams={s:b''.join(canonical(r)+b'\n' for r in stream_commands(group)) for s,group in by_site.items()}
+        manifest['stream_sha256']={s:hashlib.sha256(data).hexdigest() for s,data in streams.items()}
         sealed=folder/'manifest.json'
         if sealed.exists() and json.loads(sealed.read_bytes())!=manifest:
             raise ValueError('Different manifests already sealed for this attempt; issue a new attempt')
         for site,data in encoded.items():
             dest=folder/(site+'.jsonl')
             if dest.exists() and file_hash(dest)!=manifest['site_sha256'][site]:raise ValueError(f'Existing site manifest differs: {dest}')
+            if not dest.exists():atomic(dest,data)
+        for site,data in streams.items():
+            dest=folder/'streams'/(site+'.jsonl')
+            if dest.exists() and file_hash(dest)!=manifest['stream_sha256'][site]:
+                raise ValueError(f'Existing stream manifest differs: {dest}')
             if not dest.exists():atomic(dest,data)
         once(sealed,manifest)
     print(json.dumps(dict(manifest=str(sealed),shards=manifest['shards'],expected_questions=manifest['expected_questions']),ensure_ascii=False))

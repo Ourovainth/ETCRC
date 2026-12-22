@@ -15,7 +15,7 @@ def fixture_fidelity(root,model,method,host,release='lock'):
         (f.parent/'SHA256SUMS').write_text(file_hash(f)+'  record.json\n')
 
 
-def fixture_shard(root,folder,ident,idx,questions,generate,grade,*,host_name=None,gpu=None):
+def fixture_online_host(root,ident,*,host_name=None,gpu=None,concurrency=1):
     from pathlib import Path
     from runner.profiles import PAPER_MODELS
     from runner.paper_fidelity_receipt import shard_method
@@ -25,12 +25,21 @@ def fixture_shard(root,folder,ident,idx,questions,generate,grade,*,host_name=Non
     if host_name:host['environment']['host']=host_name
     h=digest(host);p=Path(root)/'release/hosts'/h;put(p/'environment.json',host)
     fixture_fidelity(root,ident['model_key'],shard_method(ident),h,ident['release_digest'])
-    instance='0'*32
+    instance=('1' if concurrency>1 else '0')*32
     checks=[dict(tag=t,prompt=[i],returned_prompt=[i],batch=[t],raw=i,projected=i,tokens=[i],
                  max_logit_error=0,hidden_sha256=digest([i])) for i,t in enumerate(('0-0','1-1'))]
+    if concurrency>1:
+        for i in range(2):
+            checks.append(dict(checks[i],tag=f'2-{i}',batch=['2-0','2-1'],relative_hidden_l2=0,other_prompt_l2=1))
     put(p/'prefill'/(instance+'.json'),dict(host_digest=h,engine_instance=instance,model_key=ident['model_key'],
-        revision=revision,engine='online',batch_checked=False,checks=checks,schema='paper-engine-prefill-v1'))
+        revision=revision,engine='online',batch_checked=concurrency>1,checks=checks,schema='paper-engine-prefill-v1'))
+    return h,instance
+
+
+def fixture_shard(root,folder,ident,idx,questions,generate,grade,*,host_name=None,gpu=None):
+    from runner.paper_fidelity_receipt import shard_method
     from runner.paper_store import contract
+    h,instance=fixture_online_host(root,ident,host_name=host_name,gpu=gpu)
     dataset={v:k for k,v in contract()['dataset_aliases'].items()}
     dataset['MATH_validation']='math'
     def wrapped(qs,observer):
