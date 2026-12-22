@@ -12,9 +12,9 @@ Usage
   bash setup_paper.sh --data-only
   bash setup_paper.sh --check-assets --offline --data-only --source-dir DIR
 Options
-  --model KEY             Install one of the nine frozen model snapshots.
+  --model KEY             Install one of the seven frozen model snapshots.
   --snapshot KEY=DIR      Verify an already provisioned snapshot by content.
-  --all-models            Download and verify all nine snapshots.
+  --all-models            Download and verify all seven snapshots.
   --data-only             Prepare the training, evaluation and E5 source data.
   --check-assets          Check existing assets without installing, writing or using CUDA.
   --offline               Disable network for both data/model lookup and pip.

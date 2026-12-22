@@ -14,21 +14,39 @@ from runner.profiles import PAPER_MODELS,paper_config
 class Paper(unittest.TestCase):
     def test_contract_coverage(self):
         spec=contract();rows=csv_rows('RUN_MATRIX.csv')
-        self.assertEqual(len(rows),84);self.assertEqual(sum(int(r['expected_test_answers']) for r in rows),201096)
-        self.assertEqual(len({r['config_id'] for r in rows}),84)
-        self.assertEqual(sum(r['train_or_direct']=='train_select_freeze' for r in rows),21)
+        self.assertEqual(len(rows),62);self.assertEqual(sum(int(r['expected_test_answers']) for r in rows),148428)
+        self.assertEqual(len({r['config_id'] for r in rows}),62)
+        self.assertEqual(sum(r['train_or_direct']=='train_select_freeze' for r in rows),19)
         for key,model in PAPER_MODELS.items():
             rt=dict(revision=model['revision'])
             online=paper_config(rt,key);natural=paper_config(rt,key,'collect_natural_b16384')
             self.assertIsNone(natural['think_ratio']);self.assertFalse(natural['force_think_close'])
             self.assertEqual(online['think_ratio'],.6);self.assertEqual(len(online['sr18']),18)
-        self.assertEqual(len(PAPER_MODELS),9)
         row=resolve_config('qwen3-8b','tree')
         self.assertTrue(row['train_archive'].endswith('/k4'))
         self.assertEqual(cell_folder(Path('/campaign'),row,'AMC23',3),
             Path('/campaign/E1_main/qwen3-8b/Qwen3-8B__ETCRC__full_hidden__k3/test/AMC23/r03'))
         with self.assertRaises(ValueError):resolve_config('qwen3-4b','tree',depth=2)
         self.assertEqual(spec['profiles']['eval_ratio06_b16384']['common_event_close_step_zero_based'],9830)
+
+    def test_model_and_action_scope(self):
+        from runner.paper_campaign import main
+        actions={'qwen3-4b','qwen3-14b','qwen3-32b','qwq-32b'}
+        models=actions|{'qwen3-8b','deepseek-r1-distill-qwen-7b','deepseek-r1-distill-llama-8b'}
+        self.assertEqual(set(PAPER_MODELS),models)
+        self.assertEqual({r['model_key'] for r in csv_rows('AUXILIARY_MATRIX.csv')},models)
+        rows=csv_rows('RUN_MATRIX.csv')
+        for stage,panel,methods in [
+                ('E1',models,{'Vanilla','NoThinking','TALE-EP','DEER','CGRS','ETCRC'}),
+                ('E2',actions,{'Vanilla','AlwaysSuppress','RandomSuppress-0.5','ETCRC'})]:
+            self.assertCountEqual([(r['model_key'],r['method']) for r in rows if stage in r['used_in'].split('|')],
+                                  [(model,method) for model in panel for method in methods])
+        with patch('runner.paper_campaign.subprocess.Popen') as spawn,redirect_stderr(io.StringIO()):
+            for model in models-actions:
+                for method in ('as','random'):
+                    with self.assertRaises(SystemExit):main([method,'--model',model,'--background'])
+            spawn.assert_not_called()
+
     def test_repeat_schedule_cli_and_receipt_count(self):
         parser=options()
         with redirect_stderr(io.StringIO()),self.assertRaises(SystemExit):
@@ -36,11 +54,15 @@ class Paper(unittest.TestCase):
         self.assertEqual(parser.parse_args(['tree','--depth','4']).depth,4)
         with tempfile.TemporaryDirectory() as tmp:
             root=campaign_root(tmp,'example')
+            active=resolve_config('qwen3-8b','vanilla')
             for r in (1,2,3,4):
-                put(root/f'E1_main/model/config/test/AMC23/r{r:02d}/shards/s0000/COMPLETE.json',{})
+                put(cell_folder(root,active,'AMC23',r)/'shards/s0000/COMPLETE.json',{})
+            put(root/'E2_actions/qwen3-8b/Qwen3-8B__AlwaysSuppress/test/AMC23/r01/shards/s0000/COMPLETE.json',{})
+            put(root/'controllers/deepseek-r1-distill-qwen-14b/retired/fit/selected.json',{})
             for cmd in ('plan','status'):
                 info=run(parser.parse_args([cmd,'--workspace',tmp,'--campaign','example']))
                 self.assertEqual(info['complete_test_shards'],3)
+                if cmd=='status':self.assertEqual(info['selected'],0)
                 self.assertEqual(info['repeat_ids'],[1,2,3])
                 self.assertEqual(info['engine_seeds'],[2026103005,2026103006,2026103007])
 
@@ -90,7 +112,30 @@ class Paper(unittest.TestCase):
             a=release(tmp);self.assertEqual(a,release(tmp))
             lock=read(Path(tmp)/'release/lock.json');self.assertIn('paper.py',lock['inputs'])
             self.assertTrue(any(k.endswith('/eval.lock') for k in lock['inputs']))
-            self.assertEqual(len([k for k in lock['inputs'] if k.startswith('release/fidelity/')]),90)
+            self.assertEqual(len([k for k in lock['inputs'] if k.startswith('release/fidelity/')]),70)
+
+    def test_scope_reduction_accepts_only_exact_release_pair(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'release/lock.json'
+            current=release(tmp)
+            reduced=read(path)
+            old_inputs={'paper.py':'old'}
+            base=digest(old_inputs)
+            original=dict(reduced,inputs=old_inputs,source_digest=base)
+            put(path,original)
+            scope=dict(base_source_digest=base,reduced_source_digest=current)
+            def lookup(p):
+                return scope if p==ROOT/'release/paper-scope.json' else read(p)
+            with patch('runner.paper_store.read',side_effect=lookup):
+                self.assertEqual(release(tmp),base)
+                self.assertEqual(read(path),original)
+                self.assertEqual(read(path.with_name('scope.json')),reduced)
+                scope['reduced_source_digest']='other'
+                with self.assertRaises(ValueError):release(tmp)
+                scope['reduced_source_digest']=current
+                put(path,dict(original,inputs={'paper.py':'changed'}))
+                with self.assertRaises(ValueError):release(tmp)
+
     def test_no_accuracy_gate_tie_break(self):
         cs=[dict(epoch=e) for e in (600,160,40)]
         scores={c['epoch']:[dict(question_id='q',repeat=r,correct=0,total_tokens=500+(c['epoch']==600))
@@ -138,7 +183,7 @@ class Paper(unittest.TestCase):
 
     def test_deferred_grade_allows_other_shards_to_finish_but_never_publishes_success(self):
         from runner.paper_review import PendingGrades
-        args=options().parse_args(['as','--model','qwen3-8b','--dataset','MATH500'])
+        args=options().parse_args(['as','--model','qwen3-4b','--dataset','MATH500'])
         qs=[dict(question_id=str(i),dataset='math') for i in range(26)]
         rt={'gpu':'0','_host_digest':'test'}
         row=resolve_config(args.model,'as')
@@ -149,7 +194,7 @@ class Paper(unittest.TestCase):
         self.assertEqual(visit.call_count,6)
 
     def test_misrouted_answer_is_rejected_before_caching(self):
-        row=resolve_config('qwen3-8b','as')
+        row=resolve_config('qwen3-4b','as')
         qs=[dict(question_id='q',dataset='amc',reference='17')]
         identity=ident('lock','trial',row,'E2','AMC23',1,qs)
         for mismatch in (dict(method='Vanilla'),dict(dataset='math'),dict(stage='E1'),dict(repeat=2)):
@@ -169,7 +214,7 @@ class Paper(unittest.TestCase):
         for stage,ds,method in [('validation','MATH_validation','tree'),('E2','MATH500','as')]:
             with self.subTest(stage=stage),tempfile.TemporaryDirectory() as tmp:
                 root=Path(tmp)
-                row=resolve_config('qwen3-8b',method)
+                row=resolve_config('qwen3-4b',method)
                 key=ident('lock','test',row,stage,ds,1,qs,'frozen' if stage=='validation' else None)
                 cell=root/'cell'
                 def generate(qs):

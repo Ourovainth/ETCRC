@@ -62,4 +62,4 @@ python paper.py report --campaign trial01
 `reports/E1/` 至 `E4/` 各有 `rounds.jsonl`、`datasets.jsonl`、`macro.jsonl`、`controllers.jsonl`、`missing.jsonl` 和 `refs.jsonl`。逐集准确率以百分数表示，宏平均对五个数据集等权。E4 的 `collection_cost.json` 记录物理采树与各深度视图的开销。
 
 - `reports/E5/` 包括 `pairs.jsonl`、`summary.json`、`refs.jsonl` 和每个有完整配对的模型的 SVG。分箱左端仅在首箱闭合，右端均闭合。A only 和 S only 的分母为箱内全部配对，Both 为双正确配对数，Saved 仅在双正确配对上取平均。分箱无观测时比例或均值为 `null`。
-- `reports/E6/` 中，`requests.jsonl` 含单题时间，`means.json` 含六组均值，`paired_speedups.jsonl` 含 MATH500 上的 1,000 个配对点。`summary.json` 和 `refs.jsonl` 记录完整性与来源。`offline_cost.json` 另列九个骨干的一次性训练与选轮成本，不计入在线延迟。
+- `reports/E6/` 中，`requests.jsonl` 含单题时间，`means.json` 含六组均值，`paired_speedups.jsonl` 含 MATH500 上的 1,000 个配对点。`summary.json` 和 `refs.jsonl` 记录完整性与来源。`offline_cost.json` 另列七个骨干的一次性训练与选轮成本，不计入在线延迟。

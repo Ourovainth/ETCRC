@@ -49,8 +49,8 @@ class GradeRecovery(unittest.TestCase):
 class BaselineDelivery(unittest.TestCase):
     def test_live_evidence_copied_verified_and_used_by_reports(self):
         from runner import paper_reports as reports
-        row=resolve_config('qwen3-8b','vanilla')
-        nonbaseline=resolve_config('qwen3-8b','as')
+        row=resolve_config('qwen3-4b','vanilla')
+        nonbaseline=resolve_config('qwen3-4b','as')
         qs=[dict(question_id='q',dataset='math')]
         args=dict(release_digest='lock',campaign_id='demo')
         with tempfile.TemporaryDirectory() as t:
