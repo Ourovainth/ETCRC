@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 
 from . import paper_latency as latency
+from .paper_transition import boundary, termination
 from .paper_cells import check_seal, pack_calls, restore_calls, run_stream
 from .paper_review import PendingGrades
 from .paper_repeats import REPEATS, seed_for_repeat
@@ -62,6 +63,44 @@ def _sealed(root, folder, key, index, questions, refs, conflicts):
     return loc, answers, grades
 
 
+def _group_calls(loc, answers):
+    calls = {a['question_id']: [] for a in answers}
+    for c in json_rows(loc/'calls.jsonl'):
+        if c['question_id'] not in calls:
+            raise ValueError('Unknown question in two-phase call ledger')
+        calls[c['question_id']].append(c)
+    return calls
+
+
+def _check_phases(a, calls, source, prefix):
+    """Replay the charged thought and answer. A thinking EOS is legal only on the boundary."""
+    restored = list(restore_calls(a, calls))
+    if (len(restored) != 2 or [c['phase'] for c in restored] != ['thinking','answer'] or
+            any(c['question_id'] != a['question_id'] or c['role'] != 'main' for c in restored)):
+        raise ValueError('Expected a thinking call and one answer call')
+    thought, answer = restored
+    ids, final = thought['output_ids'], answer['output_ids']
+    prompt, tail = a['prompt_ids'], answer['prompt_ids']
+    n = len(prefix) + len(ids)
+    eos, close = source['eos_ids'], source['close_think_id']
+    ends = {*eos, close}
+    if (not ids or any(t in ends for t in prefix+ids[:-1]) or any(t in eos for t in final[:-1]) or
+            thought['prompt_ids'] != prompt+prefix or thought['limit'] != 9830-len(prefix) or
+            tail[:len(prompt)] != prompt or tail[len(prompt):].count(close) != 1 or
+            any(t in eos for t in tail[len(prompt):]) or answer['limit'] != 16384-n or
+            ids+final != a['output_ids'] or a['G_main'] != len(ids)+len(final) or
+            a['G_estimate'] or a['G_probe']):
+        raise ValueError('Invalid main calls, original budget or shared answer prefix')
+    cfg = dict(source=source, formal_main_budget=16384, think_ratio=.6)
+    reason = boundary(cfg, ids[-1], n)
+    if (a['termination'] != termination(cfg, final, 16384-n) or a['transition_reason'] != reason or
+            a['forced_close'] != (reason == 'budget') or a['thinking_tokens'] != n or
+            a['answer_limit'] != 16384-n or a['answer_tokens'] != len(final) or
+            a['thinking_content_tokens'] != n-int(ids[-1] in ends)):
+        raise ValueError('Inconsistent transition or answer termination')
+    return ids
+
+
 def _vanilla_records(loc, answers, grades, source, model):
     by_id = {a['question_id']: {} for a in answers}
     alternatives = {qid: {} for qid in by_id}
@@ -78,24 +117,16 @@ def _vanilla_records(loc, answers, grades, source, model):
             elif measured is not False or alt is not None or model != latency.MODEL:
                 raise ValueError('Missing or inconsistent Vanilla alternative evidence')
             positions[e['main_step']] = e['candidate']
-    calls = json_rows(loc/'calls.jsonl')
+    calls = _group_calls(loc, answers)
     out = []
     triggers = set(source['trigger_ids'])
-    for a, g, c in zip(answers, grades, calls, strict=True):
+    for a, g in zip(answers, grades, strict=True):
         qid, tokens = a['question_id'], a['output_ids']
-        c, = restore_calls(a, [c])
-        if (a['method'] != 'Vanilla' or c['question_id'] != qid or c['role'] != 'main' or
-                c['prompt_ids'] != a['prompt_ids'] or c['limit'] != 16384 or
-                tokens != c['output_ids'] or len(tokens) != a['G_main'] or
-                a['G_probe'] or a['G_estimate'] or not tokens or len(tokens) > 16384):
-            raise ValueError('Expected an uninterrupted E1 Vanilla generation')
-        eos, close = source['eos_ids'], source['close_think_id']
-        if (any(t in eos for t in tokens[:-1]) or
-                (tokens[-1] not in eos and len(tokens) != 16384) or
-                (len(tokens) > 9830 and close not in tokens[:9831] and tokens[9830] not in eos)):
-            raise ValueError('Bad Vanilla termination or thinking boundary')
+        if a['method'] != 'Vanilla':
+            raise ValueError('Expected E1 Vanilla')
+        thought = _check_phases(a, calls[qid], source, [])
         legal = {}
-        for i, token in enumerate(tokens[:9830]):
+        for i, token in enumerate(thought):
             if token == source['close_think_id'] or token in source['eos_ids']:
                 break
             if token in triggers:
@@ -212,9 +243,8 @@ def run_e5(root, model, campaign, release, tests, runtime, ck, checkpoint_sha, c
 
     def validate(q, answer):
         point = q['intervention']
-        call, = pack_calls(answer)
-        call['question_id'] = q['question_id']
-        prob = verify_s(answer, point, call, answer['events'], source, score)
+        calls = [dict(c, question_id=q['question_id']) for c in pack_calls(answer)]
+        prob = verify_s(answer, point, calls, answer['events'], source, score)
         _check_replay(anchors, point, answer, prob)
 
     for repeat in REPEATS:
@@ -243,19 +273,15 @@ def run_e5(root, model, campaign, release, tests, runtime, ck, checkpoint_sha, c
     return dict(prefixes=len(selected), pairs=len(selected)*len(REPEATS), shortfall=manifest['shortfall'])
 
 
-def verify_s(a, point, call, events, source, score):
+def verify_s(a, point, calls, events, source, score):
     """Tie the new suffix to the original prefix, token, score, budget and policy."""
     at = point['step']
     ids = a['output_ids']
     first = events[0] if events else {}
-    decoded, = restore_calls(a, [call])
+    thought = _check_phases(a, calls, source, point['prefix_ids'])
     if (a['method'] != 'E5Suppress' or a['checkpoint_key'] != point['checkpoint_key'] or
-            a['question_id'] != point['question_id'] or call['question_id'] != a['question_id'] or
-            a['prefix_length'] != at or a['prompt_ids'] != point['prompt_ids'] or
-            decoded['prompt_ids'] != point['prompt_ids'] + point['prefix_ids'] or
-            decoded['limit'] != 16384-at or decoded['role'] != 'main' or decoded['output_ids'] != ids or
-            not ids or len(ids) != a['G_main'] or a['G_probe'] or a['G_estimate'] or
-            at+len(ids) > 16384 or not 0 <= at < 9830):
+            a['question_id'] != point['question_id'] or len(point['prefix_ids']) != at or
+            a['prefix_length'] != at or a['prompt_ids'] != point['prompt_ids'] or not 0 <= at < 9830):
         raise ValueError('S branch violates the source prefix or original budget')
     if (first.get('kind') != 'sr18' or first['step'] != 0 or first['actual_action'] != 'S' or
             first['requested_action'] != 'S' or first['committed_id'] != ids[0] or
@@ -271,15 +297,8 @@ def verify_s(a, point, call, events, source, score):
         raise ValueError('Suppression score does not match the frozen controller')
     close = source['close_think_id']
     eos = source['eos_ids']
-    if (ids[-1] not in eos and at+len(ids) != 16384 or
-            a['termination'] != ('EOS' if ids[-1] in eos else 'MAX_NEW_TOKENS') or
-            any(t in eos for t in ids[:-1])):
-        raise ValueError('S branch terminated incorrectly')
-    boundary = 9830-at
-    if len(ids)>boundary and close not in ids[:boundary+1] and ids[boundary] not in eos:
-        raise ValueError('S branch exceeded the shared thinking budget')
     continuation = []
-    for pos, tok in enumerate(ids):
+    for pos, tok in enumerate(thought):
         if tok == close or tok in eos:
             break
         if pos and tok in source['trigger_ids']:
@@ -288,12 +307,9 @@ def verify_s(a, point, call, events, source, score):
         raise ValueError('Incomplete event ledger after the S action')
     for e in events[1:]:
         step = e['step']
-        if not 0 < step < len(ids) or e['committed_id'] != ids[step]:
+        if not 0 < step < len(thought) or e['committed_id'] != ids[step]:
             raise ValueError('Unaligned S continuation event')
-        if e['kind'] == 'forced_close':
-            if step != boundary or ids[step] != close:
-                raise ValueError('Incorrect S thinking boundary')
-        elif (e['kind'] != 'sr18' or e['actual_action'] != 'A' or
+        if (e['kind'] != 'sr18' or e['actual_action'] != 'A' or
               e['requested_action'] != 'A' or e['candidate'] != ids[step]):
             raise ValueError('S branch did not return to Vanilla')
     return prob
@@ -327,9 +343,9 @@ def audit_e5(root, model, campaign, release, questions, checkpoint, conflicts, r
             events = defaultdict(list)
             for e in json_rows(loc/'events.jsonl'):
                 events[e['question_id']].append(e)
-            calls = json_rows(loc/'calls.jsonl')
-            for p, a, grade, call in zip(group, answers, grades, calls, strict=True):
-                prob = verify_s(a, p, call, events[p['question_id']], source, score)
+            calls = _group_calls(loc, answers)
+            for p, a, grade in zip(group, answers, grades, strict=True):
+                prob = verify_s(a, p, calls[p['question_id']], events[p['question_id']], source, score)
                 p['p_S'] = _check_replay(anchors, p, a, prob)
                 allow = p['allow'][REPEATS.index(repeat)]
                 pairs.append(dict(model=model, question_id=p['question_id'], step=p['step'],

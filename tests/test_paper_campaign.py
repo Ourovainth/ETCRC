@@ -19,8 +19,8 @@ class Paper(unittest.TestCase):
         self.assertEqual(sum(r['train_or_direct']=='train_select_freeze' for r in rows),19)
         for key,model in PAPER_MODELS.items():
             rt=dict(revision=model['revision'])
-            online=paper_config(rt,key);natural=paper_config(rt,key,'collect_natural_b16384')
-            self.assertIsNone(natural['think_ratio']);self.assertFalse(natural['force_think_close'])
+            online=paper_config(rt,key);natural=paper_config(rt,key,'collect_ratio06_b16384')
+            self.assertEqual(natural['think_ratio'],.6);self.assertTrue(natural['force_think_close'])
             self.assertEqual(online['think_ratio'],.6);self.assertEqual(len(online['sr18']),18)
         row=resolve_config('qwen3-8b','tree')
         self.assertTrue(row['train_archive'].endswith('/k4'))

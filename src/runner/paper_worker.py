@@ -75,9 +75,6 @@ class PaperWorker:
                     self.paper_trigger_lut[triggers]=True
                     self.paper_trigger_lut[close]=True
                 watched = self.paper_trigger_lut[candidates]
-                boundary = int(cfg["formal_main_budget"]*cfg["think_ratio"])
-                forced = [i for i,rid in enumerate(ids) if runner.requests[rid].num_tokens-len(runner.requests[rid].prompt_token_ids)==boundary]
-                if forced: watched[forced]=True
                 which = watched.nonzero().flatten()
                 tops=[None]*len(ids)
                 for i,top in torch.stack((which,candidates[which]),dim=1).tolist(): tops[i]=top
@@ -129,10 +126,11 @@ class PaperWorker:
                     event = dict(kind="cgrs_gate", step=step, probability=spec["gate"], u=u,
                                  draw_index=s["stream"].draws-1, applied=masked, hit=masked and top in spec["cgrs_ids"])
                 elif mode in ("Vanilla","TALE-EP","ETCRC","RandomSuppress","AlwaysSuppress","E5Suppress") and not s["closed"]:
-                    if absolute_step == int(cfg["formal_main_budget"] * cfg["think_ratio"]) and top not in ends:
-                        token = close
-                        event = dict(kind="forced_close",step=step,forced_close=True)
-                    elif mode != "TALE-EP" and top in triggers and top not in ends:
+                    # The request itself ends at the shared quota. An injected
+                    # close is input to a separate answer, never a sampled ID.
+                    if absolute_step >= int(cfg["formal_main_budget"] * cfg["think_ratio"]):
+                        raise RuntimeError("Thinking request crossed its quota")
+                    if mode != "TALE-EP" and top in triggers and top not in ends:
                         groups[(mode,spec.get("checkpoint"),mode=="Vanilla" and spec.get("timing_vanilla",False))].append((i,s,step,top))
                         continue
                 if (token != top and mode != "gate") or mode == "probe":

@@ -31,6 +31,14 @@ PANEL = {'MATH500': [dict(question_id=q, question=q, dataset='math', reference='
          'AMC23': [dict(question_id='c', question='c', dataset='amc', reference='x')]}
 
 
+def phases(ids, prefix=()):
+    n = len(ids)-1+len(prefix)
+    calls = [dict(role='main', phase='thinking', ids=ids[:-1], prompt_ids=[10]+list(prefix), limit=9830-len(prefix)),
+             dict(role='main', phase='answer', ids=ids[-1:], prompt_ids=[10]+list(prefix)+ids[:-2]+[198,CLOSE,271], limit=16384-n)]
+    return dict(calls=calls, transition_reason='natural', forced_close=False, thinking_tokens=n,
+                thinking_content_tokens=n-1, answer_limit=16384-n, answer_tokens=1, termination='EOS')
+
+
 def grade(q, a):
     return dict(question_id=q['question_id'], correct=int(a['visible'] == 'x'))
 
@@ -94,13 +102,15 @@ class ReuseTests(unittest.TestCase):
                               first_cached_tokens=0,
                               engine_instance='0'*32, before_pids=[2], after_pids=[2], prepared=prepared,
                               warmup='synthetic-warmup', utc_start_ns=clock, utc_end_ns=clock+duration+40)
-                calls = [dict(role='main', ids=ids, prompt_ids=[10], limit=16384, num_cached_tokens=0,
-                              started_ns=clock+1, finished_ns=clock+100)]
+                meta = phases(ids)
+                calls = meta['calls']
+                calls[0].update(num_cached_tokens=0, started_ns=clock+1, finished_ns=clock+100)
+                calls[1].update(num_cached_tokens=1, started_ns=clock+200, finished_ns=clock+275)
                 if method == 'CGRS':
-                    calls.append(dict(role='probe', ids=[100, 101], prompt_ids=[10, 6], num_cached_tokens=1,
+                    calls.insert(1,dict(role='probe', ids=[100, 101], prompt_ids=[10, 6], num_cached_tokens=1,
                                       started_ns=clock+120, finished_ns=clock+175))
                 yield dict(question_id=qid, method=method, stage=stage, repeat=rep, prompt_ids=[10],
-                           output_ids=ids, calls=calls, events=trace, visible='x', G_main=len(ids),
+                           output_ids=ids, **meta, events=trace, visible='x', G_main=len(ids),
                            G_probe=2 if method == 'CGRS' else 0, G_estimate=0, max_active=1,
                            prefill_requests=len(calls), seconds=duration/1e9,
                            started_ns=clock, finished_ns=clock+duration, timing=timing)
@@ -126,12 +136,14 @@ class ReuseTests(unittest.TestCase):
                 prob, alt = scores[repeat-1], alternatives[repeat-1]
                 ids = [alt, CLOSE, END]
                 e = dict(event(0, CUE, alt, 'S'), alternative_id=alt, p_S=prob, precommit_hidden=[prob])
-                call_observer('start', qid, 'test', 'main')
-                call_observer('end', qid, 'test', 'main', len(ids))
+                meta = phases(ids, [6])
+                for c in meta['calls']:
+                    call_observer('start', qid, c['phase'], 'main')
+                    call_observer('end', qid, c['phase'], 'main', len(c['ids']))
                 yield dict(question_id=qid, stage=stage, method=method, dataset='math', repeat=repeat, prompt_ids=[10],
                            prefix_length=1, checkpoint_key=p['checkpoint_key'], output_ids=ids,
-                           calls=[dict(role='main', ids=ids, prompt_ids=[10, 6], limit=16383)],
-                           events=[e], alternative_id=alt, p_S=prob, candidate=CUE, termination='EOS',
+                           **meta,
+                           events=[e], alternative_id=alt, p_S=prob, candidate=CUE,
                            G_main=len(ids), G_estimate=0, G_probe=0, visible='x', engine_instance='0'*32)
         with patch('runner.paper_online.Online', side_effect=lambda *a, **kw: nullcontext(N(run=run))), \
              patch('runner.policy.Actor', return_value=N(predict=lambda h: h[0])), \
@@ -286,15 +298,15 @@ class InterventionTests(unittest.TestCase):
         req = N(num_tokens=9829, prompt_token_ids=[8]*9829, sampling_params=N(extra_args=dict(paper=spec)))
         worker.model_runner = N(input_batch=N(req_ids=['r']), requests={'r': req}, seq_lens=N(np=[9829]))
         logits = torch.tensor([[6., 5., 4., 1., 0., 0.]])
-        for expected in (2, 0, 4, 0):
+        for expected in (2, 0):
             self.assertEqual(head.compute_logits(logits).argmax().item(), expected)
             req.num_tokens += 1
             worker.model_runner.seq_lens.np[0] += 1
         events = worker.take_paper_trace('test')['events']
-        self.assertEqual([e.get('actual_action') for e in events], ['S', 'A', None])
+        self.assertEqual([e.get('actual_action') for e in events], ['S', 'A'])
         self.assertEqual(events[0]['p_S'], .125)
         self.assertEqual(events[0]['precommit_hidden'], logits[0].tolist())
-        self.assertTrue(events[2]['forced_close'])
+        self.assertFalse(any(e.get('forced_close') for e in events))
         spec['expected_candidate'] = 1
         req.num_tokens = worker.model_runner.seq_lens.np[0] = 9829
         with self.assertRaisesRegex(ValueError, 'candidate drift'):
@@ -305,27 +317,26 @@ class InterventionTests(unittest.TestCase):
         online.cfg = paper_config(dict(revision=REV), MODEL)
         online.seed, online.cgrs_ids, online.model_key = 2026103005, [], MODEL
         online.tok = N(decode=lambda ids, **kwargs: ' '.join(map(str, ids)),
-                       encode=lambda text, **kwargs: list(map(int, text.split())))
+                       encode=lambda text, **kwargs: list(map(int, text.replace('</think>',str(CLOSE)).split())))
         point = dict(prompt_ids=[10], candidate=CUE, prefix_ids=[7, 6], step=2, checkpoint_key='k')
         q = dict(PANEL['MATH500'][0], intervention=point)
         calls = []
 
         def submit(ids, limit, stops, spec):
-            calls.append((ids, limit, spec['prefix_length'], spec['expected_candidate']))
-            tokens = [9, CUE, CLOSE, END]
+            calls.append((ids, limit, spec.get('prefix_length'), spec.get('expected_candidate')))
+            tokens = [9, CUE, CLOSE] if spec['phase']=='thinking' else [END]
             answer = N(prompt_token_ids=ids, outputs=[N(token_ids=tokens, stop_reason=None, finish_reason='stop')])
             events = [dict(event(0, CUE, 9, 'S'), alternative_id=9, p_S=.2, precommit_hidden=[.2]),
                       event(1, CUE, CUE, 'A')]
-            return answer, dict(tokens=tokens, events=events, rows=[])
+            return answer, dict(tokens=tokens, events=events if len(tokens)>1 else [], rows=[])
 
         with patch('runner.paper_online.encode', return_value=[10]):
             a = online._question(q, 'E5Suppress', 'E5', 1, 'ck', submit, 1)
-        self.assertEqual(calls, [([10, 7, 6], 16382, 2, CUE)])
-        self.assertEqual((a['G_main'], a['prefill_requests']), (4, 1))
+        self.assertEqual(calls, [([10, 7, 6], 9828, 2, CUE),([10,7,6,9,CUE,CLOSE],16379,None,None)])
+        self.assertEqual((a['G_main'], a['prefill_requests']), (4, 2))
         self.assertTrue(a['visible'].startswith('7 6 9 '))
         from runner.paper_cells import pack_calls
-        call, = pack_calls(a)
-        call['question_id'] = q['question_id']
+        call = [dict(c,question_id=q['question_id']) for c in pack_calls(a)]
         point['question_id'] = q['question_id']
         args = (a, point, call, a['events'], SOURCE)
         self.assertEqual(audit.verify_s(*args, lambda h: h[0]), .2)
@@ -334,7 +345,7 @@ class InterventionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Incomplete event'):
             audit.verify_s(a, point, call, a['events'][:1], SOURCE, lambda h: h[0])
         with self.assertRaisesRegex(ValueError, 'original budget'):
-            audit.verify_s(a, point, dict(call, limit=16384), a['events'], SOURCE, lambda h: h[0])
+            audit.verify_s(a, point, [dict(call[0], limit=16384),call[1]], a['events'], SOURCE, lambda h: h[0])
 
     def test_selection_uses_only_shared_events(self):
         row = dict(question_id='q', prompt=[4], tokens=[2, CUE, 8, CUE, END],

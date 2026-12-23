@@ -1,4 +1,4 @@
-"""Paper v0.2 natural-thinking archive, exact finite-depth views and fitting."""
+"""Paper v0.2 budget-matched archive, exact finite-depth views and fitting."""
 import hashlib
 import fcntl
 from collections import deque
@@ -25,7 +25,9 @@ from .paper_grade import Grader, GRADER_VERSION, visible_text
 from .paper_review import PendingGrades, adjudicate
 from treecore.value_dataset import atomic_json, encoded, file_sha
 
-PROFILE = 'collect_natural_b16384'
+from .paper_transition import decode, handoff, stops, termination, thinking_limit
+
+PROFILE = 'collect_ratio06_b16384'
 ALIASES = {'cheap':'Cheap','pca32_hidden':'PCA32','pca32_hidden_plus_cheap':'PCA32+Cheap',
            'full_hidden':'FullHidden'}
 BUDGET = 16384
@@ -46,8 +48,9 @@ class NaturalEngine:
     def __init__(self, runtime, profile, archive_dir, *, batch_size=8, seed=2026103005):
         from transformers import AutoTokenizer
         from vllm import LLM
-        if profile.get('think_ratio') is not None or profile.get('force_think_close',False):
-            raise ValueError('Natural collection cannot force a thinking close')
+        self.cfg = dict(formal_main_budget=BUDGET, think_ratio=.6, context=32768, source=profile)
+        if profile.get('think_ratio', .6) != .6 or not profile.get('force_think_close', True):
+            raise ValueError('Collection requires the common thinking budget')
         self.root = Path(archive_dir).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
         self.profile = profile
@@ -61,7 +64,7 @@ class NaturalEngine:
                           kv_cache_memory_bytes=runtime.get('kv_cache_memory_bytes'),
                           worker_extension_cls='runner.carrier_hook.CarrierControls')
         self.engine.collective_rpc('install_carriers',args=(str(self.root),dict(
-            formal_main_budget=BUDGET,think_ratio=None,source=dict(profile,paper_capture=True))))
+            formal_main_budget=BUDGET,think_ratio=.6,source=dict(profile,paper_capture=True))))
         from .paper_prefill import accept
         try:
             self.prefill=accept(self.engine,self.tokenizer,runtime,runtime.get('_model_key',runtime.get('model_profile',str(runtime['model_path']))),
@@ -82,48 +85,81 @@ class NaturalEngine:
                 self.engine=None
 
     def add(self, r):
-        from vllm import SamplingParams
-        from vllm.sampling_params import RequestOutputKind
-        prompt=list(r['prompt_token_ids'])
-        prefix=list(r.get('prefix_ids',[]))
-        folder=Path(r['folder']).resolve()
+        prompt = list(r['prompt_token_ids'])
+        prefix = list(r.get('prefix_ids', ()))
+        folder = Path(r['folder']).resolve()
         folder.relative_to(self.root)
-        if not prompt or len(prompt)+BUDGET>32768 or len(prefix)>BUDGET:
-            raise ValueError('Invalid collection context or budget')
-        key=r['id']
+        key = r['id']
         if key in self.active:
             raise ValueError('Duplicate active request')
-        n=min(BUDGET-len(prefix),r.get('max_new_tokens',BUDGET))
-        if n<0 or any(t in self.eos for t in prefix[:-1]):
-            raise ValueError('Invalid continuation')
-        if n==0 or (prefix and prefix[-1] in self.eos):
-            self.ready.append(dict(id=key,token_ids=[],trace=[],events=[],num_cached_tokens=0,
-                                   prefill_tokens=0,gpu_sampled_tokens=0))
-            return
-        spec=dict(call_key=key,offset=len(prefix),history=r.get('history',[]),prompt_length=len(prompt),
-                  closed=self.profile['close_think_id'] in prefix,folder=str(folder),
-                  capture=r.get('capture',True))
-        params=SamplingParams(temperature=0,top_p=1,max_tokens=n,stop_token_ids=sorted(self.eos),
-                              detokenize=False,output_kind=RequestOutputKind.FINAL_ONLY,extra_args={'carrier':spec})
-        full=prompt+prefix
-        self.engine.llm_engine.add_request(key,dict(prompt_token_ids=full),params)
-        self.active[key]=full
+        # A shorter local budget is used only by the explicit GPU smoke command.
+        cap = min(BUDGET, len(prefix) + r.get('max_new_tokens', BUDGET))
+        cfg = dict(self.cfg, formal_main_budget=cap)
+        limit = thinking_limit(cfg)
+        ends = stops(cfg, 'thinking')
+        if (not prompt or len(prompt)+cap>cfg['context'] or not 0<limit<cap or
+                len(prefix)>limit or any(t in ends for t in prefix[:-1])):
+            raise ValueError('Invalid collection continuation')
+        state = SimpleNamespace(key=key, r=r, folder=folder, prompt=prompt, cfg=cfg,
+                                prefix=prefix, ids=[], trace=[], events=[], cached=0, prefill=0, calls=0)
+        if len(prefix) == limit or (prefix and prefix[-1] in ends):
+            # The S alternative itself can be the last thought token, even EOS.
+            self._answer(state)
+        else:
+            self._submit(state, 'thinking', prompt+prefix, limit-len(prefix))
+
+    def _answer(self, state):
+        ids, _, state.transition = handoff(self.tokenizer, state.cfg, state.prompt, state.prefix+state.ids)
+        self._submit(state, 'answer', ids, state.transition['answer_limit'])
+
+    def _submit(self, state, phase, full, limit):
+        from vllm import SamplingParams
+        from vllm.sampling_params import RequestOutputKind
+        answer = phase == 'answer'
+        rid = state.key + ':' + phase
+        spec = dict(call_key=rid, offset=len(state.prefix)+len(state.ids),
+                    history=[] if answer else state.r.get('history', []),
+                    prompt_length=len(state.prompt), closed=answer, folder=str(state.folder),
+                    capture=not answer and state.r.get('capture', True))
+        params = SamplingParams(temperature=0, top_p=1, max_tokens=limit,
+                                stop_token_ids=stops(state.cfg, phase), detokenize=False,
+                                output_kind=RequestOutputKind.FINAL_ONLY, extra_args={'carrier':spec})
+        self.engine.llm_engine.add_request(rid, dict(prompt_token_ids=full), params)
+        state.full, state.phase, state.limit = full, phase, limit
+        state.calls += 1
+        state.prefill += len(full)
+        self.active[state.key] = state
 
     def step(self):
-        out,self.ready=self.ready,[]
-        if self.active:
-            for ans in self.engine.llm_engine.step():
-                if not ans.finished:
-                    continue
-                key=ans.request_id
-                full=self.active.pop(key)
-                trace,events=self.engine.collective_rpc('pop_carrier',args=(key,))[0]
-                ids=list(ans.outputs[0].token_ids)
-                if full!=list(ans.prompt_token_ids) or ids!=[t[2] for t in trace] or any(t[4] for t in trace):
-                    raise ValueError('Natural generation trace mismatch')
-                out.append(dict(id=key,token_ids=ids,events=events,trace=trace,
-                                num_cached_tokens=ans.num_cached_tokens,prefill_tokens=len(full),
-                                gpu_sampled_tokens=len(trace)))
+        out = []
+        if not self.active:
+            return out
+        for ans in self.engine.llm_engine.step():
+            if not ans.finished:
+                continue
+            rid = ans.request_id
+            key, phase = rid.rsplit(':', 1)
+            state = self.active.pop(key)
+            trace, events = self.engine.collective_rpc('pop_carrier', args=(rid,))[0]
+            ids = list(ans.outputs[0].token_ids)
+            if (phase != state.phase or not 0<len(ids)<=state.limit or state.full!=list(ans.prompt_token_ids)
+                    or ids!=[t[2] for t in trace] or any(t[4] for t in trace)
+                    or (phase=='answer' and (events or any(t[5] for t in trace)))):
+                raise ValueError('Two-phase generation trace mismatch')
+            state.ids.extend(ids)
+            state.trace.extend(trace)
+            state.events.extend(events)
+            cached = getattr(ans,'num_cached_tokens',None)
+            state.cached = state.cached + cached if isinstance(cached,int) and state.cached is not None else None
+            if phase == 'thinking':
+                self._answer(state)
+                continue
+            termination(state.cfg, ids, state.limit)
+            out.append(dict(id=key, token_ids=state.ids, events=state.events, trace=state.trace,
+                            num_cached_tokens=state.cached, prefill_tokens=state.prefill,
+                            prefill_requests=state.calls, gpu_sampled_tokens=len(state.trace),
+                            cache_sequence_length=len(state.full)+len(ids)-1,
+                            transition=dict(state.transition, answer_tokens=len(ids))))
         return out
 
     def run_batch(self, requests):
@@ -150,6 +186,31 @@ def grade_leaf(scorer, tokenizer, root, release, qid, text, reference, terminati
 
 class PaperCarrierDecoder(CarrierDecoder):
     """Retain generated tokens and hidden states while a DEER grade is outstanding."""
+    def render(self, ids, details):
+        cfg = dict(formal_main_budget=self.budget, think_ratio=.6, context=32768, source=self.protocol)
+        n = details['thinking_tokens']
+        _, tail, expected = handoff(self.tok, cfg, [], ids[:n])
+        answer = ids[n:]
+        termination(cfg, answer, expected['answer_limit'])
+        if details != dict(expected, answer_tokens=len(answer)):
+            raise ValueError('Training handoff does not match charged tokens')
+        return tail + decode(self.tok, answer)
+
+    def render_carrier(self, result):
+        details = {k:result[k] for k in ('transition_reason','thinking_tokens','thinking_content_tokens',
+                                         'answer_limit','answer_tokens','forced_close')}
+        return self.render(result['token_ids'], details)
+
+    def finish(self, r):
+        r.completion = self.render(r.ids, r.transition)
+        if any(e['step'] >= r.transition['thinking_content_tokens'] for e in r.events
+               if e['step'] not in r.forced):
+            raise ValueError('Captured event outside the thinking interval')
+        r.accounting.update(r.transition, unclosed_budget_truncation=False,
+                            natural_close_step=(r.transition['thinking_tokens']-1
+                                                if r.transition['transition_reason']=='natural' else None))
+        return super().finish(r)
+
     def _publish(self, folder, result):
         grade = result['grade']
         if grade.get('correct') not in (0, 1):
@@ -177,7 +238,7 @@ class PaperCarrierDecoder(CarrierDecoder):
                 or result['protocol_version'] != self.version or result['directory'] != str(path.parent.relative_to(self.project))
                 or saved['sidecars'] != {n: file_sha(path.parent/n) for n in ('completion.txt', 'tokens.jsonl')}):
             raise ValueError('Changed pending training trajectory')
-        text = self.tok.decode(result['token_ids'], skip_special_tokens=False, clean_up_tokenization_spaces=False)
+        text = self.render_carrier(result)
         if text != (path.parent/'completion.txt').read_text():
             raise ValueError('Pending training text does not match tokens')
         result['grade'] = self.grader(text, question['reference'], result['termination_reason'])
@@ -262,12 +323,14 @@ def _coverage(data, view, elapsed):
                 cache_count_available=all(c['cached_prefix_tokens'] is not None for c in carriers),
                 wall_seconds_current_attempt=elapsed,roots=len(view['roots']),leaves=len(view['paths']),
                 logical_remaining_tokens=sum(p['L_remaining'] for p in view['paths']),
+                carriers_forced_closed=sum(c['forced_close'] for c in carriers),
+                carriers_thinking_eos=sum(c['transition_reason']=='thinking_eos' for c in carriers),
                 carriers_naturally_closed=sum(c['natural_close_step'] is not None for c in carriers),
                 carriers_truncated_unclosed=sum(c['unclosed_budget_truncation'] for c in carriers),
                 leaves_truncated=sum(p['termination_reason']=='MAX_NEW_TOKENS' for p in view['paths']),
                 natural_close_step=trunk['natural_close_step'],unclosed_budget_truncation=trunk['unclosed_budget_truncation'],
-                vanilla_events_after_9830=sum(e['step']>9830 for e in trunk['events']),
-                roots_after_9830=sum(r['step']>9830 for r in view['roots']))
+                vanilla_events_after_9830=sum(e['step']>=9830 for e in trunk['events']),
+                roots_after_9830=sum(r['step']>=9830 for r in view['roots']))
 
 
 def collect(runtime, collection_dir, rows, *, model_key, depth, profile, encode_prompt,
@@ -281,8 +344,8 @@ def collect(runtime, collection_dir, rows, *, model_key, depth, profile, encode_
     ids=[q['question_id'] for q in rows]
     if len(set(ids))!=len(ids) or len({q['group_id'] for q in rows})!=len(ids):
         raise ValueError('Duplicate training question/group')
-    manifest=dict(schema='etcrc-paper-v0.2-tree',campaign_id=campaign_id,release_digest=release_digest,profile_id=PROFILE,think_ratio=None,
-                  force_think_close=False,depth=depth,model_key=model_key,revision=runtime['revision'],
+    manifest=dict(schema='etcrc-paper-v0.2-tree',campaign_id=campaign_id,release_digest=release_digest,profile_id=PROFILE,think_ratio=.6,
+                  force_think_close=True,depth=depth,model_key=model_key,revision=runtime['revision'],
                   profile=profile,budget=BUDGET,ids=ids,panel_sha256=sha(rows),root_seed=ROOT_SEED,
                   generation='vllm_v1_bf16_greedy_tp1',logit_storage=COMPACT_LOGITS,grader=GRADER_VERSION)
     version=sha(manifest)
@@ -404,13 +467,6 @@ def collect(runtime, collection_dir, rows, *, model_key, depth, profile, encode_
                     continue
                 except Missing as missing:
                     row=dec.start(missing.args[0])
-                    if dec.done(row):
-                        row.cached_tokens=0
-                        try: dec.finish(row)
-                        except PendingGrades as exc:
-                            defer(job,exc)
-                            job=None
-                        continue
                     hist=[dict(step=e['step'],candidate_token_id=e['candidate_token_id']) for e in row.events]
                     engine.add(dict(id=row.cid,prompt_token_ids=row.prompt,prefix_ids=row.ids,
                                     folder=str(row.folder),history=hist))
@@ -450,7 +506,9 @@ def collect(runtime, collection_dir, rows, *, model_key, depth, profile, encode_
                 row.cached_tokens=ans['num_cached_tokens']
                 meter['new_carriers']+=1
                 meter['gpu_sampled_tokens']+=len(ans['trace'])
-                meter['prefill_tokens']+=len(row.prompt)+len(row.ids)
+                row.transition=ans['transition']
+                row.accounting={k:ans[k] for k in ('prefill_tokens','prefill_requests','cache_sequence_length')}
+                meter['prefill_tokens']+=ans['prefill_tokens']
                 meter['reported_cached_tokens']+=row.cached_tokens or 0
                 for top,val,token,score,close,legal in ans['trace']:
                     dec.commit(row,dict(candidate_token_id=top,committed_token_id=token,candidate_is_trigger=top in dec.sr,
@@ -459,7 +517,7 @@ def collect(runtime, collection_dir, rows, *, model_key, depth, profile, encode_
                 row.events.extend(dict(**event,trigger_family=token_family(engine.tokenizer,event['candidate_token_id']))
                                   for event in ans['events'])
                 if not dec.done(row):
-                    raise ValueError('Premature natural carrier termination')
+                    raise ValueError('Premature answer termination')
                 start=time.monotonic()
                 dec.grader=partial(grader,job.q['question_id'])
                 try: dec.finish(row)
@@ -528,8 +586,8 @@ def fit(collection_dir, fit_dir, *, depth, family, model_key, revision, expected
     provenance=CollectionProof(campaign_root,manifest,campaign_id,release_digest)
     if (manifest.get('schema'),manifest.get('profile_id'),manifest.get('think_ratio'),manifest.get('force_think_close'),
         manifest.get('model_key'),manifest.get('revision'),manifest.get('budget')) != (
-            'etcrc-paper-v0.2-tree',PROFILE,None,False,model_key,revision,BUDGET):
-        raise ValueError('Expected natural collection for the selected model')
+            'etcrc-paper-v0.2-tree',PROFILE,.6,True,model_key,revision,BUDGET):
+        raise ValueError('Expected budget-matched collection for the selected model')
     if expected_panel is not None and manifest['panel_sha256']!=sha(expected_panel):
         raise ValueError('Training panel content differs from frozen data')
     ids=manifest['ids']

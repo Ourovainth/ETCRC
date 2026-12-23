@@ -16,13 +16,18 @@ sys.path.insert(0,str(ROOT/'src'))
 
 def make_fixture(path):
     import torch
-    from tokenizers import Tokenizer
+    from tokenizers import Tokenizer, AddedToken
     from tokenizers.models import WordLevel
     from transformers import PreTrainedTokenizerFast, Qwen3Config, Qwen3ForCausalLM
     vocab=['unk','pad','spare','eos','</think>','Wait','But','Alternatively','Hmm','answer',
            'has_events','no_events','2 + 3 =','The opposite of cold is']+[f'w{i}' for i in range(14,32)]
     tok=PreTrainedTokenizerFast(tokenizer_object=Tokenizer(WordLevel(dict(zip(vocab,range(32))),unk_token='unk')),
                                 unk_token='unk',pad_token='pad',eos_token='eos')
+    # Make the canonical answer handoff end in token 4 for this whitespace-free
+    # toy tokenizer. The two preflight prompts must still be distinct tokens.
+    tok.add_tokens([AddedToken('</think>', lstrip=True, rstrip=True, normalized=False)])
+    if tok.encode('Wait\n</think>\n\n',add_special_tokens=False)[-1]!=4:
+        raise ValueError('Toy answer prefill lost the close marker')
     cfg=Qwen3Config(vocab_size=32,hidden_size=128,intermediate_size=192,num_hidden_layers=1,
                     num_attention_heads=2,num_key_value_heads=1,head_dim=64,max_position_embeddings=32768,
                     tie_word_embeddings=False,bos_token_id=10,eos_token_id=3,pad_token_id=1)
@@ -80,7 +85,7 @@ def check(base, memory):
     shallow=pt.read(root/'views/k1/0000.json')
     for p in shallow['paths']:
         r=next(r for r in shallow['roots'] if r['root_id']==p['root_id'])
-        expected=trunk['token_ids'] if p['actual_actions']=='A' else trunk['token_ids'][:r['step']]+[3]
+        expected=trunk['token_ids'] if p['actual_actions']=='A' else trunk['token_ids'][:r['step']]+[3,9,3]
         if tree['carriers'][p['carrier_id']]['token_ids']!=expected:
             raise ValueError('Shallow view did not finish the correct greedy tail')
     # Validate the normalized input of the *previous* token at each original trunk decision.

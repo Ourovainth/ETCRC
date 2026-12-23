@@ -65,7 +65,14 @@ class FakeEngine:
                     hist.append(dict(step=step,candidate_token_id=top))
                 trace.append((top,1.,top,1.,False,top==0))
                 ids.append(top)
-            out.append(dict(id=r['id'],trace=trace,events=events,num_cached_tokens=0))
+            if ids[-2:-1]!=[2]:
+                ids.append(3)
+                trace.append((3,1.,3,1.,False,False))
+            cfg = dict(formal_main_budget=16384,think_ratio=.6,context=32768,source=self.dec.protocol)
+            full, _, transition = pt.handoff(self.tokenizer,cfg,r['prompt_token_ids'],ids[:-1])
+            out.append(dict(id=r['id'],trace=trace,events=events,num_cached_tokens=0,
+                            transition=dict(transition,answer_tokens=1),prefill_requests=2,
+                            prefill_tokens=1+len(r['prefix_ids'])+len(full),cache_sequence_length=len(full)))
         return out
 
 
@@ -98,7 +105,7 @@ class PaperTreeTest(unittest.TestCase):
             for leaf in k1['paths']:
                 carrier=archive['carriers'][leaf['carrier_id']]
                 r=next(r for r in k1['roots'] if r['root_id']==leaf['root_id'])
-                expected=[0]*6+[2,3] if leaf['actual_actions']=='A' or r['step']==1 else [0]*r['step']+[1,3]
+                expected=[0]*6+[2,3] if leaf['actual_actions']=='A' or r['step']==1 else [0]*r['step']+[1,3,3]
                 self.assertEqual(carrier['token_ids'],expected)
             self.assertEqual(pt.read(root/'0001/result.json')['cost']['roots'],0)
             for fam in ['full_hidden','cheap']:
@@ -259,26 +266,26 @@ class PaperTreeTest(unittest.TestCase):
                 actor.predict_tensor(torch.full((1,40),torch.inf),torch.zeros((1,19)))
             torch.testing.assert_close(scores,net(torch.from_numpy(both)).flatten().sigmoid())
 
-    def test_worker_keeps_legal_event_at_eval_boundary_then_honors_natural_close(self):
+    def test_worker_ignores_answer_triggers_from_the_boundary(self):
         from runner.carrier_hook import CarrierControls
         from types import SimpleNamespace as NS
         worker=CarrierControls()
         model=NS(compute_logits=lambda h:h.clone(),lm_head=NS(weight=torch.eye(5)))
         worker.get_model=lambda:model
         with tempfile.TemporaryDirectory() as td:
-            spec=dict(offset=9830,closed=False,history=[],folder=td,prompt_length=10,call_key='prefix')
+            spec=dict(offset=9830,closed=True,history=[],folder=td,prompt_length=10,call_key='prefix')
             req=NS(sampling_params=NS(extra_args={'carrier':spec}),num_tokens=4,prompt_token_ids=[4]*4)
             worker.model_runner=NS(input_batch=NS(req_ids=['internal-id']),requests={'internal-id':req},seq_lens=NS(np=[4]))
             worker.install_carriers(td,dict(source=dict(trigger_ids=[0],close_think_id=2,eos_ids=[3]),
-                                            formal_main_budget=16384,think_ratio=None))
+                                            formal_main_budget=16384,think_ratio=.6))
             for i,token in enumerate([0,0,2,0,3]):
                 scores=torch.zeros(1,5);scores[0,token]=3
                 req.num_tokens=4+i;worker.model_runner.seq_lens.np=[4+i]
                 torch.testing.assert_close(model.compute_logits(scores),scores)
             trace,events=worker.pop_carrier('prefix')
-            self.assertEqual([e['step'] for e in events],[9830,9831])
+            self.assertEqual([e['step'] for e in events],[])
             self.assertEqual([s[4] for s in trace],[False]*5)
-            self.assertEqual([s[5] for s in trace],[True,True,False,False,False])
+            self.assertEqual([s[5] for s in trace],[False]*5)
 
     def test_prefill_reprojection_and_batch_matches_solo(self):
         from runner.paper_prefill import capture,verify

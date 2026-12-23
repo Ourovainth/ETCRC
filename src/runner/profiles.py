@@ -55,6 +55,8 @@ PAPER_MODELS = json.loads((PAPER_DIR / 'models.json').read_text())
 def paper_config(runtime, model_key, profile='eval_ratio06_b16384'):
     """Resolve only declared paper profiles. Legacy ratio06 runs keep their namespace."""
     contract = json.loads((PAPER_DIR/'protocol.json').read_text())
+    from .paper_transition import check_contract
+    check_contract(contract)
     limits = contract['profiles'][profile]
     model = PAPER_MODELS[model_key]
     if runtime['revision'] != model['revision'] or runtime.get('model_profile', model_key) != model_key:

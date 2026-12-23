@@ -89,6 +89,8 @@ def safe_id(s):
 def contract():
     from .paper_grade import GRADER_VERSION
     spec=read(PAPER_DIR/'protocol.json')
+    from .paper_transition import check_contract
+    check_contract(spec)
     if (spec['grading']['version'] != GRADER_VERSION or spec['grading']['worker'] != 'runner.paper_grade'
             or spec['grading']['training_dataset'] != 'math'):
         raise ValueError('Inconsistent paper grading policy')

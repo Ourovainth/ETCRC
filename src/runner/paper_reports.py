@@ -12,6 +12,37 @@ from .paper_store import (contract,csv_rows,file_hash,json_rows,matrix_path,put,
 COSTS=('G_main','G_probe','G_estimate')
 
 
+ESTIMATE_COUNTS = ('estimate_parse_successes','estimate_parse_failures','estimate_limit_hits')
+ESTIMATE_RATES = ('estimate_parse_success_rate','estimate_parse_failure_rate','estimate_limit_hit_rate')
+TRANSITIONS = ('natural','budget','thinking_eos','early_exit')
+
+
+def _diagnostics(counts, answer):
+    reason = answer.get('transition_reason')
+    if reason is not None:
+        if reason not in TRANSITIONS:
+            raise ValueError('Unknown transition reason')
+        counts['transition_'+reason] += 1
+    if answer.get('method') == 'TALE-EP':
+        parsed, hit = answer['estimate_parse_success'], answer['estimate_hit_limit']
+        n = answer['G_estimate']
+        if (type(parsed) is not bool or type(hit) is not bool or not 0<n<=1024 or
+                parsed != (answer['estimated_budget'] >= 0) or (hit and n!=1024)):
+            raise ValueError('Inconsistent TALE estimate evidence')
+        counts['estimate_parse_successes'] += int(parsed)
+        counts['estimate_parse_failures'] += int(not parsed)
+        counts['estimate_limit_hits'] += int(hit)
+
+
+def _rates(counts):
+    n = counts['estimate_calls']
+    if n:
+        if n != counts['questions'] or counts['estimate_parse_successes']+counts['estimate_parse_failures'] != n:
+            raise ValueError('Expected one recorded estimate per TALE question')
+        return {rate: counts[name]/n for name,rate in zip(ESTIMATE_COUNTS,ESTIMATE_RATES)}
+    return {}
+
+
 def _verify_shard_hosts(root,seal,conflicts):
     # check_seal validates hashes and engine identity. Suppress contested evidence even
     # when the copy currently present on disk is intact.
@@ -69,6 +100,7 @@ def read_round(folder,identity,questions,root,conflicts=()):
                 any(actual[a['question_id']][k]!=a[k] for k in COSTS)):
                 raise ValueError('wrong round, stage, or inconsistent token costs')
             counts.update({k:a[k] for k in COSTS})
+            _diagnostics(counts,a)
             counts['questions']+=1
             counts['correct']+=g['correct']
             counts['main_budget_truncations']+=a['termination']=='MAX_NEW_TOKENS'
@@ -79,7 +111,7 @@ def read_round(folder,identity,questions,root,conflicts=()):
     if n!=len(questions) or not n:raise ValueError('wrong round denominator')
     counts.update({k:0 for k in ('legal_events','requested_S','actual_S','no_event_questions','main_budget_truncations',
                                   'main_calls','probe_calls','estimate_calls')})
-    result=dict(counts,accuracy_pct=100*counts['correct']/n,total_tokens_per_question=sum(counts[k] for k in COSTS)/n,
+    result=dict(counts,**_rates(counts),accuracy_pct=100*counts['correct']/n,total_tokens_per_question=sum(counts[k] for k in COSTS)/n,
                 suppression_rate=counts['actual_S']/counts['legal_events'] if counts['legal_events'] else None,
                 truncation_rate=counts['main_budget_truncations']/n)
     return result,refs,None
@@ -91,7 +123,10 @@ def summarize_dataset(raw):
     ds={k:sum(r[k] for r in raw)/N_REPEATS for k in ('accuracy_pct','total_tokens_per_question','truncation_rate')}
     counts={k:sum(r[k] for r in raw) for k in (*COSTS,'questions','correct','legal_events','requested_S','actual_S',
                                                   'no_event_questions','main_budget_truncations','main_calls','probe_calls','estimate_calls')}
-    return dict(ds,**counts,**{k+'_per_question':counts[k]/counts['questions'] for k in COSTS},
+    for field in (*ESTIMATE_COUNTS, *('transition_'+v for v in TRANSITIONS)):
+        if any(field in r for r in raw):
+            counts[field]=sum(r.get(field,0) for r in raw)
+    return dict(ds,**counts,**_rates(counts),**{k+'_per_question':counts[k]/counts['questions'] for k in COSTS},
                 suppression_rate=counts['actual_S']/counts['legal_events'] if counts['legal_events'] else None)
 
 
@@ -111,10 +146,14 @@ def macro_average(bydataset):
     if set(bydataset)!=set(SIZES):raise ValueError('five completed datasets required')
     values=list(bydataset.values())
     keys=['accuracy_pct','total_tokens_per_question','truncation_rate',*(k+'_per_question' for k in COSTS)]
+    keys+=[k for k in ESTIMATE_RATES if k in values[0]]
     keys+=[k for k in values[0] if k.endswith(('_delta_pp','_saved_pct')) or k=='compression_rate_pct']
     out={k:sum(v[k] for v in values)/5 if all(v.get(k) is not None for v in values) else None for k in keys}
     for k in ('legal_events','actual_S','requested_S','no_event_questions','questions'):
         out[k]=sum(v[k] for v in values)
+    for name in (*ESTIMATE_COUNTS, *('transition_'+v for v in TRANSITIONS)):
+        if any(name in v for v in values):
+            out[name]=sum(v.get(name,0) for v in values)
     out['suppression_rate']=out['actual_S']/out['legal_events'] if out['legal_events'] else None
     return out
 

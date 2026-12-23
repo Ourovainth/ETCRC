@@ -123,8 +123,8 @@ class DeliveryTests(unittest.TestCase):
         arch=matrix_path(self.src,row['train_archive'])
         fit=matrix_path(self.src,row['controller_dir'])/'fit'
         ids=['q']
-        col=dict(**self.identity,grader=GRADER_VERSION,schema='etcrc-paper-v0.2-tree',profile_id='collect_natural_b16384',budget=16384,
-                 think_ratio=None,force_think_close=False,model_key=row['model_key'],revision=row['audited_revision'],depth=4,ids=ids,panel_sha256=digest(['panel']))
+        col=dict(**self.identity,grader=GRADER_VERSION,schema='etcrc-paper-v0.2-tree',profile_id='collect_ratio06_b16384',budget=16384,
+                 think_ratio=.6,force_think_close=True,model_key=row['model_key'],revision=row['audited_revision'],depth=4,ids=ids,panel_sha256=digest(['panel']))
         put(arch/'manifest.json',col)
         version=digest(col)
         orig=arch/'0000/attempt-1/view.json'
