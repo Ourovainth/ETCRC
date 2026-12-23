@@ -1,8 +1,10 @@
-# ETCRC · 论文实验 v0.2
+# ETCRC · 论文实验 optimization-v1
 
 在新的 Linux GPU 主机上，用 `paper.py` 运行 **When Should a Reasoning Model Reconsider? Event-Triggered Counterfactual Reflection Control** 的实验。主方法用同一基础模型采集反事实树，从完整叶路径的效用训练一个全维 Hidden 线性控制器，冻结后在五个数据集上评测。五集评测的每个配置运行三轮。
 
-**统一判分**　从 `paper02_deer` 开始，训练树叶、验证选轮、五集测试和 E5 的 S 续写都通过同一个 [DEER 判分入口](src/runner/paper_grade.py) 调用独立的 `.venv-grade` 环境。E5 的 A 直接沿用 E1 评分，E6 的独立作答也使用相同的判分器。训练按 MATH 规则读取完整可见作答，直接用判分结果作为路径奖励中的正确性标签。自然生成与在线评测的思考预算仍按各自协议执行。
+**这个分支使用新实验目录。** 从 `optimization` 启动，默认 campaign 为 `paper02_optimization_v1`。公共提示、回答入口和采树预算已对齐，训练及验证题单按 MATH 自带难度重新抽取。五个测试集、骨干和实验矩阵的规模不变。已有权重和原始题库可以复用。请在独立检出中运行，保留 `main` 的原目录、控制器和结果。
+
+**统一判分**　训练树叶、验证选轮、五集测试、E5 的 S 续写和 E6 都通过同一个 [DEER 判分入口](src/runner/paper_grade.py) 调用独立的 `.venv-grade` 环境。E5 的 A 直接沿用本版 E1 的评分。训练按 MATH 规则读取完整可见作答，直接用判分结果作为路径奖励中的正确性标签。
 
 **三轮平均**　验证选轮、五集测试和 E5 配对共用第 1、2、3 轮，引擎种子依次为 `2026103005`、`2026103006`、`2026103007`。默认命令自动跑齐三轮，单独指定 `--repeat` 时只可选 1、2、3（E5 自动执行全部三轮）。逐集平均要求三轮齐全，五集平均给每个数据集相同权重。采树和拟合次数不变。 E6 单独运行一轮。
 
@@ -10,18 +12,24 @@
 
 **先跑常规实验，空卡时单独测 E6。** 选轮、E1–E4 和 E5 的 S 续写默认跨分片连续调度。同一配置、同一数据集和同一轮内，一题完成即从剩余题目中补位。例如第 1 题还在生成时，第 26 题就能开始。Qwen3-8B 的主实验和其他模型一样可以并发。只有 E6 需要独占一张卡逐题计时。
 
-**论文题单修订。** 本版保留旧的 `data/evaluation.jsonl`，论文入口使用 `data/evaluation.gpqa-options-v2.jsonl`。安装命令自动重建两版。GPQA-D 的 198 个正确选项已逐题核对官方文本，重新排列后 A/B/C/D 分别是 50/50/49/49。其余 600 道测试题逐字节保持不变。从旧 GPQA-D 题单升级时，请重新执行下方 setup（已有权重可复用）并使用新的 campaign 名称。[修订依据、验证办法和复用范围](docs/PAPER_V02_AUDIT_FIXES.md)
+**论文题单修订。** 本版保留旧的 `data/evaluation.jsonl`，论文入口使用 `data/evaluation.gpqa-options-v2.jsonl`。安装命令自动重建两版。GPQA-D 的 198 个正确选项已逐题核对官方文本，重新排列后 A/B/C/D 分别是 50/50/49/49。其余 600 道测试题逐字节保持不变。如原机尚未生成这版 GPQA-D 题单，下方 setup 会自动补齐。[GPQA-D 题单的历史修订记录](docs/PAPER_V02_AUDIT_FIXES.md)
 
 ## 在新主机上开始
 
 需要可读取仓库的账号、Git、Linux x86_64、Python 3.11（含 venv）、支持锁定 CUDA 构建的 NVIDIA 驱动，以及有权访问的数据和模型。以下命令以单张卡运行 Qwen3-8B。每个实例在单卡上放下 BF16 权重和 32,768 上下文的 KV；32B 需要相应容量。部署在多机时，先约定相同的 Git 提交和 campaign 名称。
 
 ```bash
-git clone --branch main https://github.com/Ourovainth/ETCRC.git
-cd ETCRC
-export ETCRC_CAMPAIGN=paper02_deer
+git clone --branch optimization --single-branch https://github.com/Ourovainth/ETCRC.git ETCRC-optimization
+cd ETCRC-optimization
+export ETCRC_CAMPAIGN=paper02_optimization_v1
 bash setup_paper.sh --model qwen3-8b --gpu 0
 python3.11 paper.py doctor --model qwen3-8b --gpu 0
+```
+
+检查通过后，先运行主方法。下方及各节的 0 都是物理卡号示例，使用卡 4 时把每条命令中的 `--gpu 0` 换为 `--gpu 4`。
+
+```bash
+python3.11 paper.py tree --model qwen3-8b --gpu 0
 ```
 
 `setup_paper.sh` 安装带哈希的依赖、构建冻结题单、下载指定 revision 并核对文件内容。可用 `PYTHON=/path/to/python3.11` 指定解释器，已有完整权重时传 `--snapshot qwen3-8b=/path/to/snapshot`。`bash setup_paper.sh --help` 列出离线安装、数据准备和多模型选项。模型实际路径保存在 `configs/runtime.paper.<model>.local.json`。普通启动命令会自动使用安装好的环境。不要将环境、私有题面或大模型权重提交到代码库。
@@ -51,7 +59,7 @@ bash setup_paper.sh --model qwq-32b
 
 ### 判分和恢复
 
-训练和评测都以同一方式去除特殊 Token，将可见文本交给 DEER 提取答案和判断等价性。保留 DEER 的百分数换算及答案提取规则，例如数值 7 和 700 可能判为等价。训练端不再单独要求 EOS、思考闭合或完整答案框。预定义的基线置信失败仍计为错误。LaTeX 的 `\;` 作为间距处理，普通分号和其他受保护内容仍需复核。
+训练和评测都以同一方式去除特殊 Token，将可见文本交给 DEER 提取答案和判断等价性。保留 DEER 的百分数换算及答案提取规则，例如数值 7 和 700 可能判为等价。判分器不会另加 EOS、思考闭合或完整答案框等正确性条件。预定义的基线置信失败仍计为错误。LaTeX 的 `\;` 作为间距处理，普通分号和其他受保护内容仍需复核。
 
 出现待复核答案后，程序会保留已生成的轨迹，继续处理本阶段的其他题或分片，最后以非零状态列出缺项。未完成的树和分片不能用于拟合、选轮或出表。请在生成该条记录的主机、同一提交和 campaign 下处理。
 
@@ -75,6 +83,19 @@ python3.11 paper.py fidelity --model qwen3-8b --method deer --gpu 0
 
 ## 实验与公共配置
 
+### 训练、验证与测试
+
+从 [MATH 的七个训练分科](configs/data_sources.json)读取 `level` 字段。按源文件和行号分配固定 ID，在每个 Level 内按种子 `20261223` 和 ID 的稳定摘要排序，无放回抽取。训练和验证各有 60% 的 Level 4–5 题。保留可提取参考答案的样本，不运行参考模型，也不用作答正误或生成长度筛选。
+
+| 集合 | Level 1 | Level 2 | Level 3 | Level 4 | Level 5 | 合计 |
+|---|---:|---:|---:|---:|---:|---:|
+| 训练 | 50 | 50 | 100 | 125 | 175 | 500 |
+| 验证 | 10 | 10 | 20 | 25 | 35 | 100 |
+
+`setup_paper.sh` 在 `data/collection.optimization-v1.jsonl` 生成独立题单。先排除五集测试中的题目，再在训练和验证之间去重。安装和运行时都检查 ID、规范化题干、各档数量及题单校验和。规范化处理常见数学排版、空白与标点，范围见[抽样代码](src/runner/paper_panels.py)。校验不依赖同一道题在不同来源中的 ID 相同。测试题只用于排重和最终评测。
+
+### 模型与推理
+
 每个模型均使用自己的固定权重、原生模板、Tokenizer、EOS 和 Trigger ID 映射，见[七个模型配置](configs/paper/models.json)和[逐词形审计](configs/paper/references/sr18_trigger_map_2026-12-11.csv)。支持的参数如下。
 
 | 系列 | `--model` |
@@ -83,7 +104,15 @@ python3.11 paper.py fidelity --model qwen3-8b --method deer --gpu 0
 | DeepSeek-R1-Distill-Qwen | `deepseek-r1-distill-qwen-7b` |
 | DeepSeek-R1-Distill-Llama、QwQ | `deepseek-r1-distill-llama-8b`、`qwq-32b` |
 
-所有主序列使用 vLLM、BF16、贪心、B16384。**训练采树**允许在总预算内自然结束思考。**验证、五集评测、E5 和 E6** 共享在线配置 `think_ratio=0.6`，E5 的已有前缀计入原预算。ETCRC、AS 和 Random 在思考段内按各模型映射得到的 SR18 判定；Suppress 在提交前屏蔽完整集合再取剩余最高 logit。Random 在每个合法事件独立抛公平硬币。DEER、CGRS 保留各自的触发、门控、试答、转段和提前结束机制。TALE-EP 的 `[[0]]` 与解析失败得到的 `-1` 均继续进入解答。NoThinking 使用 Ma 的预填充前缀，一次解答。主表计费包括主回答、全部试答和预算估算。[基线适配说明](configs/paper/BASELINE_FIDELITY.md)列出每项保留机制和覆盖参数。七个模型对应的 35 份[参考验收记录](release/fidelity)用于检查。每个模型与基线的现场 CPU 样例记录保存到 campaign 的 `release/fidelity/`。
+所有主序列均使用 vLLM、BF16 和贪心解码，最大上下文为 32,768。训练树的主干、分支及尾续写，验证选轮和 E1–E6 均遵循[同一转回答规则](src/runner/paper_transition.py)。
+
+1. **思考**。主生成上限为 16,384，思考最多占 9,830 个实际生成的 Token。树分支和 E5 的继承前缀占用原有额度。ETCRC、AS 和 Random 只在思考段检测 SR18。Suppress 在提交前屏蔽整个集合再选剩余最高 logit，Random 在每个合法事件独立以 0.5 概率请求抑制。
+2. **转回答**。自然产生 `</think>`、思考中遇到 EOS、用完思考预算或 DEER 达到提前退出条件后，保留原提示和思考内容，统一用 `\n</think>\n\n` 收尾，启动一次回答请求。去掉末尾重复换行，不追加引导语。思考中遇到 EOS 仍会作答，覆盖 QwQ-32B 等全部骨干。
+3. **计费**。若已生成 `n` 个主思考 Token，回答最多生成 `16384 − n` 个，直至 EOS 或总预算耗尽。用满思考额度后仍有 6,554 个回答 Token。已采样的结束标记计入 `n`，预填的分隔符只计输入。合计费用为 `G_main + G_probe + G_estimate`，包含全部实际试答与预算估算。`output_ids` 只存生成 ID，`text` 和判分输入按两阶段重建。
+
+同一骨干、同一道题的 Vanilla、ETCRC、动作消融、DEER 和 CGRS 采用相同的初始提示 ID。CGRS 取消额外起始指令，保留双换行试答和作者概率门。DEER 取消提前 50 Token 的额度缓冲，保留置信度早退。NoThinking 直接预填完成思考的短句，只有一次回答调用。TALE-EP 先以最多 1,024 个 Token 估算预算，再带软预算提示解题，解析到 `[[0]]` 或解析失败得到 `-1` 时都继续解题。
+
+[基线适配说明](configs/paper/BASELINE_FIDELITY.md)列出每项保留机制和统一设置。七个模型对应的 35 份[参考验收记录](release/fidelity)用于现场核验。每个模型与基线的现场 CPU 样例记录保存到 campaign 的 `release/fidelity/`。
 
 | 实验 | 范围和启动方式 | 主要产物（相对 campaign 根） |
 |---|---|---|
@@ -242,7 +271,7 @@ python3.11 paper.py e5 --model qwen3-8b --gpu 0
 python3.11 paper.py e5 --model deepseek-r1-distill-llama-8b --gpu 0
 ```
 
-选点时，若 E1 已计算替代词，三轮必须有同一合法替代词，S 首词也必须与之相同。Qwen3-8B 的计时 Vanilla 不额外计算替代词，改由三轮 S 相互核对。每次重放都用已保存的 Hidden 和冻结控制器复算分数，绝对误差上限为 `1e-5`。同一前缀三轮的 S 首词和分箱必须一致，分数相对首轮的绝对差不超过 `1e-4`。分箱使用首轮 `p_S`，逐轮实值另存为 `replay_p_S`。检查在作答写入前和汇总时各执行一次。遇到漂移可用原命令加 `--batch-size 1` 重试，保留已通过的作答和原选点。
+选点时，若 E1 已计算替代词，三轮必须有同一合法替代词，S 首词也必须与之相同。本版 E5 只读取 E1 的 Vanilla。E6 独立计时的 Vanilla 跳过替代词计算，不能作为 E5 的来源。每次重放都用已保存的 Hidden 和冻结控制器复算分数，绝对误差上限为 `1e-5`。同一前缀三轮的 S 首词和分箱必须一致，分数相对首轮的绝对差不超过 `1e-4`。分箱使用首轮 `p_S`，逐轮实值另存为 `replay_p_S`。检查在作答写入前和汇总时各执行一次。遇到漂移可用原命令加 `--batch-size 1` 重试，保留已通过的作答和原选点。
 
 运行 `paper.py report` 后，`reports/E5/pairs.jsonl` 保存逐轮配对。`summary.json` 按 [0, .25]、(.25, .50]、(.50, .75]、(.75, 1] 统计不同前缀数、仅 A 正确与仅 S 正确的比例、双正确配对数，以及双正确时 A 减 S 的平均续写 token 数。比例字段在 0 到 1 之间，制表时转为百分数。空分箱没有估计值。
 
@@ -283,31 +312,9 @@ E1–E4 的 `datasets.jsonl` 和 `macro.jsonl` 直接提供论文的 `compressio
 
 ### 已经在旧版运行的任务
 
-**正在运行的目录保持原样。** 让旧进程和已排队的脚本按原版本跑完，期间不要在该目录切分支、拉取代码、重装依赖或重复提交同一任务。任务退出后，在原仓库更新并沿用原来的 `ETCRC_WORKSPACE` 和 `ETCRC_CAMPAIGN`，按原命令续跑即可。默认 campaign 为 `paper02_deer`。
+让 `main` 的原进程和排队脚本在原检出、原版本锁和原 campaign 下继续。运行 `optimization` 时另建目录并使用不同的 campaign。若已设置 `ETCRC_WORKSPACE` 或 `ETCRC_DATA_DIR`，先确认目标目录和本机环境。可以沿用经核验的权重快照、源数据和相同的五集测试题单。训练题单另存，setup 不会覆盖旧版题单。
 
-```bash
-# 当前检出的所有旧任务结束后
-git pull --ff-only origin main
-python3.11 paper.py status
-```
-
-如需同时启动不同的任务，可用 `git fetch origin main` 和 `git worktree add --detach ../ETCRC-stream origin/main` 准备独立检出。在新目录单独安装、指定原工作区的绝对路径和相同的 campaign，只使用空闲 GPU 和未分配的任务。共享目录中检测到分片正在使用时，新任务会退出。不同机器没有共享文件锁，需按清单避免重复派发。
-
-- 从统一 DEER 判分版 `b7cb815` 或精简版 `5842937` 升级时，程序核对[版本指纹](release/paper-scope.json)，保留 `release/lock.json` 和已有的 `release/scope.json`，另写 `release/stream.json`。沿用原训练归档、冻结控制器及保留配置的 E1–E5 结果。退出清单的结果留在原处，不计入进度和报告。
-- 旧 E1 的串行作答仍计入 E1，也可作为 E5 的 Vanilla 来源。旧计时记录和旧报表保留，独立 E6 只读取新题单对应的专用记录。若外部脚本在主实验末尾用 `paper.py e6` 检查汇总，请在**下一次启动前**改为 `paper.py report`，另择空卡执行 `paper.py e6 --gpu 4`。
-- 从 `b7cb815` 升级的 Qwen3-8B 旧脚本还需去掉 `as`、`random` 两个已退出清单的动作消融，五集配置数为 12。
-
-多机续跑同一旧 campaign 时，新主机需在首次执行 `doctor` 或导入前，把原 campaign 的 `release/lock.json` 复制到对应的空目录。请勿覆盖已有版本锁。全新 campaign 在各机使用相同的新提交即可。
-
-旧版 `0762376` 的训练标签使用严格判分，须在新 campaign 重新采集、拟合、选轮和评测。各机的 `ETCRC_CAMPAIGN` 请设置为同一个新名称，原始权重和冻结题单可继续使用。保留旧归档与版本锁，旧任务可在原提交继续运行。历史批量作答缺少同卡单请求的计时凭据，不能用于新版 E6。旧版 E5 题池和生成预算不同，也不能并入本版。请使用新目录并保留原始产物。
-
-旧版 `4d59102` 的基线可以在原检出、原 campaign 中用 `--repeat 1`、`--repeat 2`、`--repeat 3` 分别补齐缺轮。旧版执行 `python3.11 paper.py report` 后，在新版检出中运行下方命令，无需第四轮。
-
-```bash
-python3.11 scripts/paper_first_three.py /path/to/old/results/paper-v0.2/OLD_CAMPAIGN
-```
-
-命令只读旧版已核验的 E1 逐轮报告，将五种直接基线的三轮均值、五集宏平均和缺轮信息输出到终端。它不导入分片，不能代替原版的封存核验。ETCRC 的候选选择也已改为三轮，因此该命令排除旧控制器结果。请勿覆盖旧目录、删除版本锁或直接复用旧版任务清单。
+本分支需要重新采树、拟合、验证选轮、评测基线及主方法并运行 E5、E6。禁止把旧的控制器、轨迹、评分、计时或版本锁复制进新实验。相同版本和 campaign 内可按原命令断点续跑，程序自动跳过已核验分片并恢复逐题缓存。分发到不同机器时使用同一提交、同一新版 campaign，重新生成任务清单。
 
 ## 分片、回传与汇总
 
@@ -345,6 +352,8 @@ python3.11 paper.py report
 
 `reports/E1/` 至 `reports/E6/` 保存结果与来源。E1–E4 的 `rounds.jsonl`、`datasets.jsonl`、`macro.jsonl` 分别记录逐轮、三轮均值和五集等权均值；`missing.jsonl` 指明未齐的配置，`refs.jsonl` 指回实际产物。调用账本中的重复输入以前缀长度及后缀无损存储，`runner.paper_cells.restore_calls` 可逐调用恢复完整输入、输出 ID 并核对摘要。[E5、E6 与外机交接细则](docs/paper-audits-and-delivery.md)说明断线恢复和冲突处理。
 
+逐题记录的 `transition_reason` 分为自然结束 `natural`、思考中遇到 EOS 的 `thinking_eos`、预算用尽 `budget` 和 DEER 提前退出 `early_exit`。`thinking_tokens` 与 `answer_tokens` 记录两段的实际生成量。E5 的 `thinking_tokens` 包含继承前缀，`G_main` 只收取新增部分。TALE-EP 汇总另列 `estimate_parse_success_rate`、`estimate_parse_failure_rate`、`estimate_limit_hit_rate` 和 `G_estimate`，达到上限且未产生 EOS 记为触顶。
+
 ## 检验安装
 
 ```bash
@@ -359,4 +368,4 @@ PYTHONPATH=src:vendor .venv-eval/bin/python scripts/check_paper_tree_gpu.py --gp
 PYTHONPATH=src:vendor .venv-eval/bin/python scripts/check_paper_shard_gpu.py --model qwen3-8b --model-dir "$MODEL_DIR" --gpu 0 --memory 0.85
 ```
 
-硬件冒烟命令见 `scripts/check_paper_gpu.py --help`。使用合成题验证实际 vLLM 调用及判分，输出放在正式 campaign 以外。[工程验证记录](docs/PAPER_V02_VERIFICATION.md)区分单元测试、实际权重推理和仍待在目标硬件上运行的实验。旧的实验包保留在[历史入口说明](docs/legacy-executors.md)。
+硬件冒烟命令见 `scripts/check_paper_gpu.py --help`。使用合成题验证实际 vLLM 调用及判分，输出放在正式 campaign 以外。[历史版本的工程验证记录](docs/PAPER_V02_VERIFICATION.md)区分单元测试、实际权重推理和仍待在目标硬件上运行的实验。旧的实验包保留在[历史入口说明](docs/legacy-executors.md)。
