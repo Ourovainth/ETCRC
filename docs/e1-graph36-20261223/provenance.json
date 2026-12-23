@@ -1,0 +1,50 @@
+{
+  "base_commit": "b7cb815bd98c0757bd7f59c41c6f241783114b5c",
+  "evaluation_panel_sha256": "72ad715bc06c25e65eb98b3e8608ea0cd19324bd901ef49d47f9d3d788d72b33",
+  "engine_seeds": [
+    2026103005,
+    2026103006,
+    2026103007
+  ],
+  "grader": "deer-visible-v1",
+  "campaigns": {
+    "paper02_graph36": {
+      "release_digest": "1d767dc5fd631aaf7b2c66db13750b40c4bfd117cd36f01e7e2d54ac47722129",
+      "graph36_sources_sha256": {
+        "src/runner/graph36.py": "4aa1be297b68d2f3c58349187ef1ac611710d454406a438776aee0556701de51",
+        "src/runner/paper_campaign.py": "39aedccbca969135eaa0c0d1b4ea9759611a78aa83ac4b73e5f045e4956ba507",
+        "src/runner/paper_flow.py": "6535ccd45526c4f7c9f70a6a35f3fc9e04eb8d164d7ec3b0df7c2a1d4f2a96d9"
+      },
+      "models": {
+        "qwen3-32b": {
+          "model": "Qwen/Qwen3-32B",
+          "revision": "9216db5781bf21249d130ec9da846c4624c16137",
+          "ETCRC_selected_epoch": 160,
+          "ETCRC_checkpoint_sha256": "a7c3905511b3f7bb2779bcd02d799315895353fd751d2d1b182f155ce3209d8f"
+        },
+        "qwq-32b": {
+          "model": "Qwen/QwQ-32B",
+          "revision": "976055f8c83f394f35dbd3ab09a285a984907bd0",
+          "ETCRC_selected_epoch": 40,
+          "ETCRC_checkpoint_sha256": "8fe3d5d1c0314e9b644968afa3ef4422c67989ef87004297c17cdeea8fa0c195"
+        }
+      }
+    },
+    "paper02_graph36_14b": {
+      "release_digest": "919945925046fecdd0e84f833994b8198d5b7bda37944929c8baeee8b8f05fc3",
+      "graph36_sources_sha256": {
+        "src/runner/graph36.py": "669357e0313d177020e2b32499587495cd62be7e01d3fae50e821ebb59552f74",
+        "src/runner/paper_campaign.py": "752b8981b769714a3427a39cf51406851d6a00c561c7ae6ec058eb3ab2283036",
+        "src/runner/paper_flow.py": "6535ccd45526c4f7c9f70a6a35f3fc9e04eb8d164d7ec3b0df7c2a1d4f2a96d9"
+      },
+      "models": {
+        "qwen3-14b": {
+          "model": "Qwen/Qwen3-14B",
+          "revision": "40c069824f4251a91eefaf281ebe4c544efd3e18",
+          "ETCRC_selected_epoch": 600,
+          "ETCRC_checkpoint_sha256": "4146b15fd6a180ff5b357d7cb4153127343f4f3f3898ba063617b5ff8cfcb116"
+        }
+      }
+    }
+  }
+}
