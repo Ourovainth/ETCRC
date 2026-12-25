@@ -19,7 +19,7 @@
 需要可读取仓库的账号、Git、Linux x86_64、Python 3.11（含 venv）、支持锁定 CUDA 构建的 NVIDIA 驱动，以及有权访问的数据和模型。以下命令以单张卡运行 Qwen3-8B。每个实例在单卡上放下 BF16 权重和 32,768 上下文的 KV；32B 需要相应容量。部署在多机时，先约定相同的 Git 提交和 campaign 名称。
 
 ```bash
-git clone --branch optimization --single-branch https://github.com/Ourovainth/ETCRC.git ETCRC-optimization
+git clone --branch main --single-branch https://github.com/Ourovainth/ETCRC.git ETCRC-optimization
 cd ETCRC-optimization
 export ETCRC_CAMPAIGN=paper02_optimization_v1
 bash setup_paper.sh --model qwen3-8b --gpu 0
