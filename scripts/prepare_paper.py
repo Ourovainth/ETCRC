@@ -65,8 +65,15 @@ def data_assets(data,sources,offline,check):
     paper_panel=materialize(data,PAPER_DIR,cfg['panels'],check=check)
     from runner.paper_audits import verify_indices
     from runner.paper_store import json_rows
-    verify_indices(json_rows(paper_panel),cfg)
-    print(f'Verified original panels, revised paper panel {paper_panel.name} and the E5 and independent E6 indices. {data}')
+    from runner.paper_panels import materialize as split_math
+    evaluation = json_rows(paper_panel)
+    training = sorted(k for k in refs if k.endswith('.train.parquet'))
+    if not check and not (data/cfg['panels']['collection_file']).exists():
+        for name in training:
+            obtain(sources/name, refs[name]['url'], refs[name]['sha256'], offline)
+    panel = split_math(data, [sources/name for name in training], evaluation, cfg['panels'], check)
+    verify_indices(evaluation,cfg)
+    print(f'Verified {panel.name}, {paper_panel.name}, split disjointness and the E5/E6 indices. {data}')
 
 
 def check_snapshot(path,profile):

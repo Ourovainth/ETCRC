@@ -120,7 +120,7 @@ class CarrierDecoder(MainTreeDecoder):
         return len(r.ids) >= self.budget or bool(r.ids and r.ids[-1] in self.eos)
 
     def finish(self, r):
-        text = self.tok.decode(
+        text = r.completion if hasattr(r, 'completion') else self.tok.decode(
             r.ids, skip_special_tokens=False, clean_up_tokenization_spaces=False
         )
         reason = "EOS" if r.ids[-1] in self.eos else "MAX_NEW_TOKENS"
@@ -164,6 +164,7 @@ class CarrierDecoder(MainTreeDecoder):
         )
         if self.protocol.get("paper_capture"):
             result["producer"] = self.producer
+            result.update(r.accounting)
         return self._publish(r.folder, result)
 
     def _publish(self, folder, result):

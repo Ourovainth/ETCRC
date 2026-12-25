@@ -123,7 +123,7 @@ class ReportTests(unittest.TestCase):
             producer=dict(host_digest=rt['_host_digest'],engine_instance=uid,concurrency=1,
                           prefill_sha256=file_hash(Path(rt['_prefill_dir'])/(uid+'.json')))
             proof=CollectionProof(root,dict(campaign_id='campaign',release_digest='freeze',model_key=model,revision=revision,
-                    ids=['q'],grader=GRADER_VERSION,schema='etcrc-paper-v0.2-tree',profile_id='collect_natural_b16384',budget=16384,think_ratio=None,force_think_close=False),'campaign','freeze')
+                    ids=['q'],grader=GRADER_VERSION,schema='etcrc-paper-v0.2-tree',profile_id='collect_ratio06_b16384',budget=16384,think_ratio=.6,force_think_close=True),'campaign','freeze')
             put(col/'workers/run.json',dict(version=proof.version,producer=producer,one_gpu_hours=.05,completed_indices=[0],gpu_sampled_tokens=12))
             rel='controllers/m/head/validation/e40/r01/shards/s0000/COMPLETE.json'
             ops=[dict(elapsed_seconds=10,unresolved_calls=1,elapsed_is_lower_bound=True,exact_finished_call_tokens=False,

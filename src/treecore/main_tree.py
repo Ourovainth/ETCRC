@@ -262,6 +262,7 @@ class QuestionTree:
         vanilla = self.decoder.generate(self.q, self.folder / 'carriers' / cid, carrier_id=cid)
         self.carriers[cid] = vanilla
         end = vanilla['token_ids'].index(self.decoder.close) if self.decoder.close in vanilla['token_ids'] else len(vanilla['token_ids'])
+        end = vanilla.get('thinking_content_tokens', end)
         selected, missing = select_roots(vanilla['events'], end, question_id=self.q['question_id'], seed=self.root_seed)
         roots = []
         for e in selected:
@@ -302,12 +303,13 @@ class QuestionTree:
             'edges': list(self.edges.values()), 'carriers': self.carriers, 'features': list(self.features.values()),
             'q_labels': labels, 'v_labels': values, 'paths': paths, 'KV_files': []}
         immutable_json(self.folder / 'view.json', data)
-        summary = audit_question(self.project, self.folder, self.decoder.tok, self.decoder.grader)
+        summary = audit_question(self.project, self.folder, self.decoder.tok, self.decoder.grader,
+                                 render=getattr(self.decoder, "render_carrier", None))
         immutable_json(self.folder / 'COMPLETE.json', {**summary, 'view_sha256': file_sha(self.folder / 'view.json')})
         self.decoder.bank.clear()
         return summary
 
-def audit_question(project, folder, tokenizer, grader=grade_math500):
+def audit_question(project, folder, tokenizer, grader=grade_math500, *, render=None):
     from .tree_pilot_analysis import ViewTree
     project = Path(project); folder = Path(folder); data = read(folder / 'view.json'); tree = ViewTree(data)
     if data['KV_files'] or any(folder.rglob('*.pt')) or any(folder.rglob('cache.*')): raise ValueError('KV was written to disk')
@@ -316,7 +318,7 @@ def audit_question(project, folder, tokenizer, grader=grade_math500):
         if c['cache_file'] is not None or len(c['token_ids']) > data['budget']: raise ValueError('Invalid cache/budget contract')
         path = project / c['directory']; receipt = read(path / 'receipt.json')
         if file_sha(path / 'outcome.json') != receipt['sha256']: raise ValueError('Carrier receipt changed')
-        text = tokenizer.decode(c['token_ids'], skip_special_tokens=False, clean_up_tokenization_spaces=False)
+        text = render(c) if render else tokenizer.decode(c['token_ids'], skip_special_tokens=False, clean_up_tokenization_spaces=False)
         if text != (path / 'completion.txt').read_text() or grader(text, q['reference'], c['termination_reason']) != c['grade']:
             raise ValueError('Whole main trajectory decode/grading mismatch')
         trace = [json.loads(l) for l in (path / 'tokens.jsonl').read_text().splitlines()]

@@ -42,7 +42,7 @@ def options():
     p.add_argument('command',choices=METHODS+TOOLS)
     p.add_argument('--model',choices=tuple(PAPER_MODELS))
     p.add_argument('--workspace',type=Path,default=Path(os.getenv('ETCRC_WORKSPACE',ROOT)))
-    p.add_argument('--campaign',default=os.getenv('ETCRC_CAMPAIGN','paper02_deer'))
+    p.add_argument('--campaign',default=os.getenv('ETCRC_CAMPAIGN','paper02_optimization_v1'))
     p.add_argument('--runtime',type=Path);p.add_argument('--model-dir',type=Path)
     p.add_argument('--data-dir',type=Path);p.add_argument('--gpu',help='one physical GPU')
     p.add_argument('--memory',type=float,help='fraction of total device memory')
@@ -68,10 +68,12 @@ def options():
 def panels(data,spec):
     from collections import Counter
     from .paper_gpqa import materialize
-    paths=[Path(data)/'collection.jsonl',materialize(data,PAPER_DIR,spec['panels'],check=True)]
+    from .paper_panels import check_splits
+    paths=[Path(data)/spec['panels']['collection_file'],materialize(data,PAPER_DIR,spec['panels'],check=True)]
     if [file_hash(p) for p in paths]!=[spec['panels'][k+'_sha256'] for k in ('collection','evaluation')]:
         raise ValueError('Wrong question panel bytes')
     c,e=[json_rows(p) for p in paths]
+    check_splits(c,e,spec['panels'])
     train=[x for x in c if x['partition']=='train']
     valid=[dict(x,dataset='math') for x in c if x['partition']=='validation']
     aliases=spec['dataset_aliases']
@@ -374,7 +376,7 @@ def run(a):
         # A resume or a new feature arm need not rescan the same carriers first.
         needs_fit=a.command=='tree' and not (cd/'fit'/'models.json').is_file()
         if a.command=='collect' or (needs_fit and any(not (col/f'{i:04d}'/'result.json').is_file() for i in range(len(train)))):
-            cfg=paper_config(rt,a.model,'collect_natural_b16384')
+            cfg=paper_config(rt,a.model,'collect_ratio06_b16384')
             profile=dict(cfg['source'],hidden_size=PAPER_MODELS[a.model]['hidden_size'],template_sha256=PAPER_MODELS[a.model]['template_sha256'])
             indices=None
             if a.command=='collect' and (a.shard is not None or a.shards):

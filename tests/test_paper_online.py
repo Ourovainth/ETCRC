@@ -50,7 +50,8 @@ class OnlineTests(unittest.TestCase):
                 with self.subTest(model=model,method=method):
                     result,calls=author_fixture(model,method,'AIME25',bare_eos=True)
                     self.assertEqual(calls[0]['tokens'],Tokens().encode('x[EOS]'))
-                    self.assertGreater(calls[1]['probe'],0)
+                    self.assertEqual([c['phase'] for c in calls], ['thinking','answer'])
+                    self.assertEqual(result['transition_reason'],'thinking_eos')
                     self.assertEqual(result['termination'],'EOS')
                     for probe,key in [(True,'G_probe'),(False,'G_main')]:
                         self.assertEqual(result[key],sum(len(c['tokens']) for c in calls if bool(c['probe'])==probe))
@@ -138,7 +139,7 @@ class DispatchTests(unittest.TestCase):
             def step(self):
                 rid=list(self.pending)[-1]
                 ids,p=self.pending.pop(rid)
-                result=tok.encode('[[4]]!' if p.max_tokens==256 else 'answer!')
+                result=tok.encode('[[4]]!' if p.max_tokens==1024 else 'answer!')
                 self.trace[rid]=dict(tokens=result,events=[],rows=[])
                 return [N(request_id=rid,prompt_token_ids=ids,outputs=[N(token_ids=result,finish_reason='stop',stop_reason=33)],finished=True)]
             def collective_rpc(self,name,args):return [self.trace.pop(args[0])]
@@ -153,7 +154,7 @@ class DispatchTests(unittest.TestCase):
                     self.assertEqual(o.engine.peak,size)
                     self.assertEqual({q['question_id'] for q in results},{q['question_id'] for q in jobs})
                     for r in results:
-                        role=['estimate','main'] if method=='TALE-EP' else ['main']
+                        role=(['estimate'] if method=='TALE-EP' else [])+['main']*(1 if method=='NoThinking' else 2)
                         self.assertEqual([c['role'] for c in r['calls']],role)
                         self.assertEqual(r['G_main'],len(r['output_ids']))
                         if method=='TALE-EP':

@@ -25,7 +25,7 @@ def main():
     os.environ['PYTHONPATH']=os.pathsep.join(map(str,[ROOT/'src',ROOT/'vendor']))
     rt=dict(model_profile=a.model,model_path=str(Path(a.model_dir).resolve()),revision=PAPER_MODELS[a.model]['revision'],gpu_memory_utilization=a.memory)
     from transformers import AutoTokenizer
-    cfg=paper_config(rt,a.model,'eval_ratio06_b16384' if a.part=='online' else 'collect_natural_b16384')
+    cfg=paper_config(rt,a.model,'eval_ratio06_b16384' if a.part=='online' else 'collect_ratio06_b16384')
     tok=AutoTokenizer.from_pretrained(rt['model_path'],local_files_only=True);check_model(Path(rt['model_path']),cfg,tok)
     qs=[dict(question_id='synthetic-'+str(i),dataset='math',question=f'Calculate {i} + {i}.',reference=str(2*i)) for i in (1,2)]
     if a.trigger_prompts:

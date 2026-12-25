@@ -76,7 +76,7 @@ class StreamTests(unittest.TestCase):
             return [N(request_id=rid, outputs=[N(token_ids=[4])], finished=True)]
 
         def question(q, method, stage, repeat, checkpoint, submit, start):
-            submit([int(q['question_id'])], 1, [], dict(mode='native', ledger_role='main'))
+            submit([int(q['question_id'])], 1, [], dict(mode='native', ledger_role='main', phase='answer'))
             return self.answer(q)
 
         online = object.__new__(Online)

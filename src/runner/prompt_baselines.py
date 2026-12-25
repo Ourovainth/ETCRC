@@ -14,7 +14,7 @@ def prefilled_ids(tok, prompt, thought, *, audited_prefix=False):
     return prompt + tok.encode(opening + thought + '\n</think>\n\n', add_special_tokens=False)
 
 
-def generate_prompt_baseline(session, tok, cfg, method, question, settings):
+def generate_prompt_baseline(session, tok, cfg, method, question, settings, *, solve=None):
     budget = cfg['formal_main_budget']
     estimate_cost = 0
     details = {}
@@ -41,6 +41,12 @@ def generate_prompt_baseline(session, tok, cfg, method, question, settings):
         details = dict(estimated_budget=predicted, estimate_reply=reply,estimate_ids=output,estimate_last_id=output[-1])
         instruction = settings['budget_instruction'].format(budget=predicted)
         prompt = encode(tok, cfg, question['question'] + '\n\n' + instruction)
+
+        if solve is not None:
+            details.update(estimate_parse_success=match is not None,
+                           estimate_hit_limit=estimate_cost == settings['estimate_max_tokens'] and
+                           output[-1] not in cfg["source"]["eos_ids"])
+            return dict(solve(session, prompt), **details, G_estimate=estimate_cost)
 
     output = generate('answer', prompt, budget)
     eos = output[-1] in cfg['source']['eos_ids']

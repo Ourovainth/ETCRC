@@ -12,13 +12,17 @@ import json
 from .paper_repeats import SEEDS, seed_for_repeat
 from .paper_rng import ScientificStream
 from .cli import ROOT, encode
+from .paper_transition import solve, stops as phase_stops, check_online
 
 METHODS = {"Vanilla","NoThinking","TALE-EP","DEER","CGRS","ETCRC","AlwaysSuppress","RandomSuppress-0.5","E5Suppress"}
 
 
 @lru_cache(maxsize=1)
 def prompt_settings():
-    return json.loads((ROOT/"configs/prompt_baselines.json").read_text())
+    cfg = json.loads((ROOT/"configs/prompt_baselines.json").read_text())
+    contract = json.loads((ROOT/"configs/paper/protocol.json").read_text())
+    cfg["TALE"]["estimate_max_tokens"] = contract["baselines"]["TALE_EP"]["estimate_max_new_tokens"]
+    return cfg
 
 
 class Session:
@@ -31,18 +35,19 @@ class Session:
         self.seed = owner.seed
         self.cursors, self.snapshots = {}, {}
 
-    def generate(self, ids, limit, stop=(), probe=0, gate=None):
+    def generate(self, ids, limit, stop=(), probe=0, gate=None, *, phase=None):
         ids = list(ids)
         if not 0 < limit <= self.cfg["context"]-len(ids):
             raise ValueError("Invalid request budget or context")
         is_estimate = self.method=="TALE-EP" and not self.requests
         role = "probe" if probe else "estimate" if is_estimate else "main"
-        mode = ("probe" if probe else "gate" if gate is not None else "native" if is_estimate or
+        phase = phase or (role if role != "main" else "answer" if self.method=="NoThinking" else "thinking")
+        mode = ("probe" if probe else "gate" if gate is not None else "native" if is_estimate or phase=="answer" or
                 self.method in ("NoThinking","DEER","CGRS") else self.method)
         stream = ("deer_probe" if self.method=="DEER" else "cgrs_probe") if probe else (
             "cgrs_gate" if mode=="gate" else "random_action" if mode=="RandomSuppress-0.5" else None)
         spec = dict(mode="RandomSuppress" if mode=="RandomSuppress-0.5" else mode,probe=probe,gate=gate,
-                    cgrs_ids=self.cgrs_ids,checkpoint=self.checkpoint,ledger_role=role,
+                    cgrs_ids=self.cgrs_ids,checkpoint=self.checkpoint,ledger_role=role,phase=phase,
                     timing_vanilla=self.method=="Vanilla" and self.q.get("measure_latency",False))
         if mode=="E5Suppress":
             point=self.q["intervention"]
@@ -75,7 +80,7 @@ class Session:
             self.cursors[stream]=cursor+draws
             self.snapshots[stream]["draws"]=cursor+draws
         self.requests.append(dict(call_id=call_id,parent_call_id=f"c{idx-1:04d}" if idx else None,
-            role=role,main_offset=main_offset,probe=probe,gate=gate,temperature=1. if probe else 0.,top_p=1.,logprobs=probe or None,
+            role=role,phase=phase,main_offset=main_offset,probe=probe,gate=gate,temperature=1. if probe else 0.,top_p=1.,logprobs=probe or None,
             stop=list(stop),stop_reason=output.stop_reason,finish=output.finish_reason,limit=limit,prompt_ids=ids,
             ids=tokens,output_ids=tokens,input_length=len(ids),uncommitted_head_tokens=observed[len(tokens):],
             events=events,probe_logprobs=rows,
@@ -158,42 +163,33 @@ class Online:
                 raise ValueError("E5 requires the exact Vanilla prompt and a pre-boundary prefix")
             # A single prefill recovers the precommit hidden state and logits. The
             # first sampled token is S itself. No A/trunk or score-only decode.
-            _,ids,info=session.generate(q["prompt"]+prefix,budget-len(prefix))
-            first=info["events"][0] if info["events"] else {}
+            r=solve(session,q["prompt"],prefix)
+            call=session.requests[0]
+            first=call["events"][0] if call["events"] else {}
             if (first.get("step")!=0 or first.get("candidate")!=point["candidate"] or
-                    first.get("actual_action")!="S" or first.get("alternative_id")!=ids[0]):
+                    first.get("actual_action")!="S" or first.get("alternative_id")!=call["ids"][0]):
                 raise ValueError("E5 candidate or suppression mismatch")
-            eos=ids[-1] in self.cfg["source"]["eos_ids"]
-            if not eos and len(ids)+len(prefix)!=budget:
-                raise RuntimeError("Unexplained E5 termination")
-            # Decode the full answer for grading. Charge only newly generated tokens.
-            r=dict(text=self.tok.decode(prefix+ids,skip_special_tokens=False,clean_up_tokenization_spaces=False),
-                   G_main=len(ids),termination="EOS" if eos else "MAX_NEW_TOKENS",
-                   checkpoint_key=point["checkpoint_key"],prefix_length=len(prefix),
-                   p_S=first["p_S"],candidate=first["candidate"],alternative_id=ids[0])
+            r.update(checkpoint_key=point["checkpoint_key"],prefix_length=len(prefix),
+                     p_S=first["p_S"],candidate=first["candidate"],alternative_id=call["ids"][0])
         elif method in ("TALE-EP","NoThinking"):
             code="TALE" if method=="TALE-EP" else method
             settings=prompt_settings()[code]
-            r=generate_prompt_baseline(session,self.tok,self.cfg,code,q,settings)
+            r=generate_prompt_baseline(session,self.tok,self.cfg,code,q,settings,solve=solve)
         elif method in ("CGRS","DEER"):
             r=paper_author(session,self.model_key,method,q,"in-memory")
         else:
-            _,ids,_=session.generate(q["prompt"],self.cfg["formal_main_budget"])
-            eos=ids[-1] in self.cfg["source"]["eos_ids"]
-            if not eos and len(ids)!=self.cfg["formal_main_budget"]:
-                raise RuntimeError("Unexplained main termination")
-            r=dict(text=self.tok.decode(ids,skip_special_tokens=False,clean_up_tokenization_spaces=False),
-                   G_main=len(ids),termination="EOS" if eos else "MAX_NEW_TOKENS")
+            r=solve(session,q["prompt"])
         calls=session.requests
         events=[dict(e,call_id=c["call_id"]) for c in calls for e in c["events"]]
         main=[i for c in calls if c["role"]=="main" for i in c["ids"]]
-        if len(main)!=r["G_main"] or len(main)>self.cfg["formal_main_budget"]:
+        if len(main)!=r["G_main"] or len(main)+r.get("prefix_length",0)>self.cfg["formal_main_budget"]:
             raise RuntimeError("Main token ledger mismatch")
+        check_online(self.cfg,method,q["prompt"],r,calls)
         visible=self.tok.decode(self.tok.encode(r["text"],add_special_tokens=False),skip_special_tokens=True,clean_up_tokenization_spaces=False)
         end=perf_counter_ns()
         return dict(dict(G_probe=0,G_estimate=0),**r) | dict(question_id=q["question_id"],qid=q["question_id"],
             dataset=q["dataset"],method=method,repeat=repeat,stage=stage,prompt_ids=q["prompt"],output_ids=main,
-            calls=calls,events=events,visible=visible,engine_instance=getattr(self,'prefill',{}).get('engine_instance'),forced_close=any(e.get("forced_close") for e in events),
+            calls=calls,events=events,visible=visible,engine_instance=getattr(self,'prefill',{}).get('engine_instance'),forced_close=r.get("forced_close",False),
             rng=session.snapshots,started_ns=start,finished_ns=end,seconds=(end-start)/1e9,
             prefill_requests=len(calls),prompt_tokens=sum(c["input_length"] for c in calls),
             cached_prompt_tokens=(sum(c["num_cached_tokens"] for c in calls) if all(isinstance(c["num_cached_tokens"],int) for c in calls) else None),
@@ -258,7 +254,7 @@ class Online:
                     rid=f"paper-{next(self.counter)}"
                     spec["call_key"]=rid
                     sp=SamplingParams(temperature=0.,top_p=1.,max_tokens=limit,stop=stops or None,
-                        stop_token_ids=self.cfg["source"]["eos_ids"],skip_special_tokens=False,spaces_between_special_tokens=False,
+                        stop_token_ids=phase_stops(self.cfg,spec["phase"]),skip_special_tokens=False,spaces_between_special_tokens=False,
                         extra_args={"paper":spec},output_kind=RequestOutputKind.FINAL_ONLY)
                     if call_observer:
                         call_observer("start",key[1],rid,spec["ledger_role"])

@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import torch
 from runner.hook import ROOT,CFG,SR,rpc_snapshot
 from methods import DeerHarness
+from .paper_transition import SEPARATOR, handoff, thinking_limit, termination
 from baseline58.cgrs_complete_v3 import AuthorHFHarness,MainAccount,Journal,JobStop,decode
 from baseline58.cgrs_v3_components import classify_path
 from baseline58.v2.sampling import Stream
@@ -77,6 +78,18 @@ class PaperBackend:
         a=self.accounts[qid];probe=stream=='probe'
         if qid in self.stopped:raise JobStop(self.stopped[qid])
         if a.generated>=16384:raise JobStop('MAX_NEW_TOKENS')
+        paper = getattr(self, 'paper_method', None)
+        answer = not probe and params.stop == [self.tok.eos_token]
+        phase = 'probe' if probe else 'answer' if answer else 'thinking'
+        matched_ids = None
+        if paper and answer:
+            if not prompt.startswith(a.initial) or not prompt.endswith(SEPARATOR) or hasattr(self, 'transition'):
+                raise ValueError('Invalid author answer handoff')
+            history = prompt[len(a.initial):-len(SEPARATOR)]
+            matched_ids, tail, self.transition = handoff(
+                self.tok, self.settings, self.base_prompt, self.thought,
+                history=history, early_exit=paper == 'DEER')
+            prompt = a.initial + tail
         if probe:
             assert prompt.endswith(self.probe_suffix) and params.temperature==1 and params.top_p==1 and params.max_tokens<=20
             a.reconcile(prompt[:-len(self.probe_suffix)])
@@ -87,7 +100,22 @@ class PaperBackend:
         assert len(gates)<=1 and getattr(params,'repetition_penalty',1)==1
         ids=self.tok.encode(prompt,add_special_tokens=False)
         limit=params.max_tokens if probe else min(params.max_tokens,16384-a.generated)
-        out,tokens,info=self.s.generate(ids,limit,params.stop or [],params.logprobs if probe else 0,gates[0] if gates else None)
+        if paper and not probe:
+            allowed = (self.settings['formal_main_budget'] if answer else thinking_limit(self.settings)) - a.generated
+            if limit != allowed or a.generated != len(self.thought):
+                raise ValueError('Author and shared generated-token ledgers disagree')
+            if answer:
+                ids = matched_ids
+            elif not self.thought and ids != self.base_prompt:
+                raise ValueError('Author initial prompt drift')
+        out,tokens,info=self.s.generate(ids,limit,params.stop or [],params.logprobs if probe else 0,
+                                        gates[0] if gates else None, **({'phase':phase} if paper else {}))
+        if paper and not probe:
+            if answer:
+                self.answer_termination = termination(self.settings,tokens,limit)
+                self.transition['answer_tokens'] = len(tokens)
+            else:
+                self.thought.extend(tokens)
         full=decode(self.tok,tokens);hits=[(full.index(x),i,x) for i,x in enumerate(params.stop or []) if x and x in full]
         marker=None;visible=full;reason='REQUEST_MAX_TOKENS'
         if tokens[-1] in self.settings['source']['eos_ids']:
@@ -152,6 +180,33 @@ def author_source(path):
     data=path.read_bytes()
     return data.decode(),hashlib.sha256(data).hexdigest()
 
+@lru_cache(maxsize=3)
+def _matched_author(code, method):
+    """Adapt only the shared spending/stop rules in the pinned upstream main.
+
+    Keep retokenized history available to the original quota observer. Chunk
+    budgets and exit checks instead consume committed main IDs, including stops.
+    Reject a changed upstream program instead of silently missing an override.
+    """
+    count = "state.get('_charged_thinking', 0)"
+    replacements = [
+        ('think_limit_tokens - current_generated_thinking_tokens', 'think_limit_tokens - '+count, 3),
+        ('total_tokens_before_answer_prompt = current_generated_thinking_tokens',
+         'total_tokens_before_answer_prompt = '+count, 1),
+        ('current_generated_thinking_tokens >= think_limit_tokens'+(' - 50' if method=='DEER' else ''),
+         count+' >= think_limit_tokens', 1),
+        ('last_token_id = generated_ids[-1]',
+         "last_token_id = generated_ids[-1]\n                if step_type == 'think':\n"
+         "                    state['_charged_thinking'] = "+count+" + len(generated_ids)", 1),
+        ('last_token_id in last_token_ids:', "last_token_id in last_token_ids or completion_output.finish_reason == 'EOS':", 1),
+    ]
+    for original, matched, occurrences in replacements:
+        if code.count(original) != occurrences:
+            raise ValueError(f'Unexpected {method} source for shared budget: {original}')
+        code = code.replace(original, matched)
+    return code
+
+
 def author_program(model_key,method):
     if method=='CGRS':
         path=VENDOR/'upstream_patched/cgrs/crgs.py'
@@ -161,7 +216,7 @@ def author_program(model_key,method):
         harness=DeerHarness
     else:raise ValueError(method)
     code,digest=author_source(path)
-    return harness,path,code,digest
+    return harness,path,_matched_author(code,method),digest
 
 
 def prepare_author(model_key,method):
@@ -180,12 +235,8 @@ def paper_author(session, model_key, method, question, workdir):
     # Author output rows are captured by write_jsonl in memory.
     backend.author_os = SimpleNamespace(path=os.path,makedirs=lambda *args,**kwargs: None)
     harness,source,code,digest=author_program(model_key,method)
-    if method == 'CGRS':
-        # The original program adds an instruction to its Qwen / QwQ prompt.
-        # Register the exact retokenized input once; the AST wrapper skips its second insertion.
-        if 'Llama' not in session.cfg['model']:
-            suffix = r" Let's think step by step and output the final answer within \boxed{}."
-            prompt = session.tok.encode(decode(session.tok,prompt)+suffix,add_special_tokens=False)
+    # The outer AST wrapper suppresses the upstream extra initial instruction.
+    backend.paper_method, backend.base_prompt, backend.thought = method, list(prompt), []
     run = harness(session.tok,[{'id':qid,'prompt_ids':prompt}],backend).run(code,workdir)
     acc=backend.accounts[qid]
     events=backend.journal.events
@@ -203,10 +254,12 @@ def paper_author(session, model_key, method, question, workdir):
     term='METHOD_CONFIDENCE_FAILURE' if confidence_errors else classify_path(backend,run,qid,dict(G_main=acc.generated))
     if term not in ('EOS','MAX_NEW_TOKENS','METHOD_CONFIDENCE_FAILURE','METHOD_TOO_LONG','METHOD_ANSWER_LENGTH_LIMIT','METHOD_CONTEXT_LIMIT'):
         raise RuntimeError(f'Unclassified author termination {term}: {failure}, {run["native_terminal_states"]}')
+    if term in ('EOS','MAX_NEW_TOKENS') and term != getattr(backend, 'answer_termination', None):
+        raise ValueError('Missing or inconsistent author answer phase')
     trace=[{k:v for k,v in e.items() if k!='history_text'} for e in events if e['kind'] in
            ('author_thinking_quota','certainty','deer_confidence','certainty_failure')]
     return dict(text=acc.text[len(acc.initial):],termination=term,G_main=acc.generated,G_estimate=0,
                 G_probe=sum(len(r['ids']) for r in session.requests if r['probe']),
                 method_input_ids=prompt,author_events=trace,author_terminal=run['native_terminal_states'],
                 author_log=run['stdout'],source=str(source.relative_to(ROOT)),source_sha256=digest,
-                I_main=acc.injected,probe_suffix=backend.probe_suffix)
+                I_main=acc.injected,probe_suffix=backend.probe_suffix,**getattr(backend,"transition",{}))

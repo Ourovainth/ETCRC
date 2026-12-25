@@ -36,10 +36,10 @@ class CollectionProof:
         self.revision = manifest['revision']
         if (self.model not in PAPER_MODELS or self.revision != PAPER_MODELS[self.model]['revision']
                 or manifest.get('schema') != 'etcrc-paper-v0.2-tree'
-                or manifest.get('profile_id') != 'collect_natural_b16384' or manifest.get('budget') != 16384
-                or 'think_ratio' not in manifest or manifest['think_ratio'] is not None
-                or manifest.get('force_think_close') is not False):
-            raise ValueError('Expected frozen model and natural collection protocol')
+                or manifest.get('profile_id') != 'collect_ratio06_b16384' or manifest.get('budget') != 16384
+                or 'think_ratio' not in manifest or manifest['think_ratio'] != .6
+                or manifest.get('force_think_close') is not True):
+            raise ValueError('Expected frozen model and budget-matched collection protocol')
         self.release = release
         self.ids = manifest['ids']
         self.version = digest(manifest)

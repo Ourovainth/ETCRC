@@ -12,7 +12,8 @@ import torch
 from .cli import ROOT,check_model,encode
 from .paper import GPQA_SUFFIX,paper_author
 from .paper_repeats import N_REPEATS, SEEDS
-from .paper_online import Session
+from .paper_online import Session, prompt_settings
+from .paper_transition import SEPARATOR, solve
 from .profiles import PAPER_MODELS,paper_config
 
 def author_fixture(model,method,dataset,*,probe_score=1.,marker=True,low_loops=0,short=False,near=False,bare_eos=False,tok=None):
@@ -20,6 +21,7 @@ def author_fixture(model,method,dataset,*,probe_score=1.,marker=True,low_loops=0
     encode_ids=lambda text: tok.encode(text,add_special_tokens=False)
     cfg=paper_config(dict(revision=PAPER_MODELS[model]["revision"]),model)
     cfg['source']['eos_ids']=[tok.eos_token_id]
+    cfg['source']['close_think_id']=encode_ids('</think>')[0]
     owner=N(cfg=cfg,tok=tok,model_key=model,seed=SEEDS[0],cgrs_ids=cfg['cgrs_ids'])
     prompt=list(encode(tok,cfg,"Compute 2 + 2.")) if hasattr(tok,"apply_chat_template") else tok.encode("Question<think>\n")
     q=dict(question_id="toy",dataset=dataset,prompt=prompt)
@@ -43,6 +45,7 @@ def author_fixture(model,method,dataset,*,probe_score=1.,marker=True,low_loops=0
                     else:hi=mid
                 text=unit*lo
             reply=text + ('Wait' if method=='DEER' else '\n\n')
+        elif near and len(calls)==2: reply='</think>'
         elif method=='CGRS' and len(calls)==2 or (method=='DEER' and ((not marker and len(calls)==2) or (low_loops and len(calls)==2*low_loops))):
             reply='</think>'
         else: reply='4'+tok.eos_token
@@ -58,7 +61,7 @@ def author_fixture(model,method,dataset,*,probe_score=1.,marker=True,low_loops=0
                 elif not marker and (i==cfg['source']['close_think_id'] or tok.decode([i])=='</think>'): row.append((122,-2.))
                 rows.append(row)
         stop=next((s for s in stops if s in reply),None)
-        calls.append(dict(ids=ids,limit=limit,probe=k,stop=stops,gate=spec["gate"],tokens=tokens))
+        calls.append(dict(ids=ids,limit=limit,phase=spec["phase"],probe=k,stop=stops,gate=spec["gate"],tokens=tokens))
         result=N(prompt_token_ids=ids,outputs=[N(token_ids=tokens,finish_reason='stop',stop_reason=stop)],num_cached_tokens=0)
         return result, dict(tokens=tokens,events=[],rows=rows)
     session=Session(owner,q,method,"E1",1,None,submit)
@@ -75,26 +78,27 @@ def check(ok,message):
 def prompt_fixtures(tok,cfg,method):
     from .prompt_baselines import generate_prompt_baseline
     m='TALE' if method=='TALE-EP' else method
-    settings=json.loads((ROOT/'configs/prompt_baselines.json').read_text())[m]
+    settings=prompt_settings()[m]
     question='What is two plus two?'
     prompt=list(encode(tok,cfg,question))
     records=[]
     for estimate,want in ([('Budget: [[0]] then [[12]]',0),('[[12]][[3]]',12),('unknown',-1)] if m=='TALE' else [(None,None)]):
         class Script:
             def __init__(self): self.requests=[]
-            def generate(self,ids,limit):
+            def generate(self,ids,limit,*,phase=None):
                 body=estimate if estimate is not None and not self.requests else '4'
                 output=tok.encode(body,add_special_tokens=False)+[tok.eos_token_id]
-                self.requests.append(dict(limit=limit,output_ids=output))
+                self.requests.append(dict(limit=limit,phase=phase,prompt_ids=ids,output_ids=output))
                 return None,output,{}
         session=Script()
-        r=generate_prompt_baseline(session,tok,cfg,m,dict(question=question,prompt=prompt),settings)
+        session.cfg,session.tok=cfg,tok
+        r=generate_prompt_baseline(session,tok,cfg,m,dict(question=question,prompt=prompt),settings,solve=solve)
         text=tok.decode(session.requests[-1]['prompt_ids'],skip_special_tokens=False)
         if m=='TALE':
             estimate_prefix=tok.decode(session.requests[0]['prompt_ids'],skip_special_tokens=False)
             check(r['estimated_budget']==want and r['estimate_last_id']==tok.eos_token_id and
-                  r['G_estimate']==len(session.requests[0]['output_ids']) and len(session.requests)==2 and
-                  session.requests[0]['limit']==256 and f'less than {want} tokens' in text,'Invalid TALE call chain')
+                  r['G_estimate']==len(session.requests[0]['output_ids']) and len(session.requests)==3 and r['estimate_parse_success']==(want>=0) and
+                  session.requests[0]['limit']==1024 and f'less than {want} tokens' in text,'Invalid TALE call chain')
             check(estimate_prefix.rstrip().endswith('</think>'),'TALE estimator thinking slot still open')
         else:
             tail=text.split(question,1)[-1]
@@ -111,20 +115,21 @@ def head_fixtures(cfg):
     c=dict(cfg,sr18={'Wait':0},source={'trigger_ids':[0],'close_think_id':3,'eos_ids':[4]})
     B=c['formal_main_budget'];boundary=int(B*c['think_ratio'])
     result=[]
-    for start,top,closed,want in [(boundary-1,0,False,0),(boundary,0,False,3),(boundary,4,False,4),
-                                  (boundary,3,False,3),(boundary,0,True,0),(B-1,0,True,0),(B-1,4,True,4)]:
+    # At 9830 the engine is already in a separate native answer request.
+    for start,top,closed,want in [(boundary-1,0,False,0),(boundary-1,4,False,4),
+                                  (boundary-1,3,False,3),(0,0,True,0),(B-1,4,True,4)]:
         key='fixture'
         h=N(compute_logits=lambda x:x.clone())
         w=PaperWorker()
         w.get_model=lambda:h
         w.install_paper(c)
-        spec=dict(call_key=key,mode='Vanilla')
+        spec=dict(call_key=key,mode='native' if closed else 'Vanilla')
         req=N(num_tokens=start+1,prompt_token_ids=[0],sampling_params=N(extra_args=dict(paper=spec)))
         w.model_runner=N(input_batch=N(req_ids=[key]),requests={key:req},seq_lens=N(np=[start+1]))
         w.paper_traces[key]=dict(tokens=[1]*start,events=[],rows=[],closed=closed,history=[],stream=None)
         logits=torch.full((1,5),-2.);logits[0,top]=1.
         observed=int(h.compute_logits(logits).argmax())
-        e=w.take_paper_trace(key)['events']
+        e=w.take_paper_trace(key)['events'] if not closed else []
         check(observed==want and (observed!=top)==any(x.get('forced_close') for x in e),'Boundary mismatch')
         result.append(dict(position=start,top=top,closed=closed,committed=observed,events=e))
     return result
@@ -136,6 +141,10 @@ def author_cases(model,method,tok):
         r,calls=author_fixture(model,method,dataset,tok=tok)
         expected=[0,1,0] if method=='DEER' else [0,5,0,0]
         check(r['termination']=='EOS' and [c['probe'] for c in calls]==expected,'Unexpected author states')
+        check(calls[0]['ids']==list(encode(tok,paper_config(dict(revision=PAPER_MODELS[model]["revision"]),model),
+                                        "Compute 2 + 2.")), 'Author initial prompt differs from Vanilla')
+        check(calls[-1]['phase']=='answer' and calls[-1]['limit']==16384-r['thinking_tokens'] and
+              tok.decode(calls[-1]['ids']).endswith(SEPARATOR), 'Shared answer mismatch')
         check(tok.decode(calls[1]['ids']).endswith(GPQA_SUFFIX)==(dataset=='GPQA_D'),'Dataset-specific suffix mismatch')
         if method=='DEER':
             check((calls[1]['stop']==['</think>'])==model.startswith('qwen3'),'DEER stop list mismatch')
@@ -146,7 +155,7 @@ def author_cases(model,method,tok):
               sum(len(c['tokens']) for c in calls if not c['probe'])==r['G_main'],'Author ledger mismatch')
         cases.append(dict(case=dataset,requests=calls,observations=r['author_events'],terminal=r['author_terminal']))
     r,c=author_fixture(model,method,'AIME25',bare_eos=True,tok=tok)
-    check(r['termination']=='EOS' and c[0]['tokens'][-1]==tok.eos_token_id and c[1]['probe']
+    check(r['termination']=='EOS' and c[0]['tokens'][-1]==tok.eos_token_id and len(c)==2 and c[1]['phase']=='answer'
           and r['G_main']==sum(len(x['tokens']) for x in c if not x['probe'])
           and r['G_probe']==sum(len(x['tokens']) for x in c if x['probe']), 'Bare EOS interrupted author flow')
     cases.append(dict(case='bare thinking EOS',requests=c,termination=r['termination']))
@@ -158,7 +167,8 @@ def author_cases(model,method,tok):
         check(len([x for x in c if x['probe']])==10 and c[-2]['stop']==['</think>'], 'DEER judge boundary')
         cases.append(dict(case='ten judgments',stop_lists=[x['stop'] for x in c],main_tokens=r['G_main'],probe_tokens=r['G_probe']))
         r,c=author_fixture(model,method,'AIME25',probe_score=.1,near=True,tok=tok)
-        check(len(c)==3 and len(c[0]['tokens'])>=9780 and r['author_terminal'][0]['too_long']==1,'Near quota exit')
+        check(len(c)==4 and len(c[0]['tokens'])>=9780 and c[2]['limit']==9830-len(c[0]['tokens'])
+              and c[2]['phase']=='thinking' and r['transition_reason']=='natural', 'Unexpected DEER quota buffer')
         cases.append(dict(case='near quota',retokenized=r['author_terminal'][0]['retokenized_thinking_tokens'],
                           limits=[x['limit'] for x in c],termination=r['termination']))
         if model.startswith('qwen3'):
@@ -186,9 +196,9 @@ def report(runtime,model_key,method,destination):
               'TALE-EP':'2ffdf22531a292f75a653ecc4c381ef97c56df99','NoThinking':'arXiv:2504.09858v1 §3.1','Vanilla':'etcrc-paper-v0.2'}
     algorithm={'DEER':dict(policy='avg2',threshold=.95,max_checks=10,probe_logprobs=1,probe_T=1,probe_top_p=1),
                'CGRS':dict(delta=.9,probe_logprobs=5,probe_T=1,probe_top_p=1,ids=cfg['cgrs_ids']),
-               'TALE-EP':dict(estimator_T=0,estimator_limit=256,parse='first [[nonnegative ASCII integer]], missing=-1'),
-               'NoThinking':dict(fixed_prefix='Okay, I think I have finished thinking.'),'Vanilla':dict(extra_calls=0)}
-    relevant={paths[method],'src/runner/paper.py','src/runner/paper_worker.py','src/runner/paper_online.py','src/runner/paper_fidelity.py',
+               'TALE-EP':dict(estimator_T=0,estimator_limit=1024,parse='first [[nonnegative ASCII integer]], missing=-1'),
+               'NoThinking':dict(fixed_prefix='Okay, I think I have finished thinking.'),'Vanilla':dict(main_phases=['thinking','answer'])}
+    relevant={paths[method],'src/runner/paper_transition.py','configs/paper/protocol.json','src/runner/paper.py','src/runner/paper_worker.py','src/runner/paper_online.py','src/runner/paper_fidelity.py',
               'src/runner/paper_repeats.py','src/runner/paper_rng.py','src/runner/paper_numerics.py','src/runner/prompt_baselines.py','configs/prompt_baselines.json'}
     if method in ('DEER','CGRS'):
         relevant.update(['vendor/methods.py','vendor/baseline58/cgrs_cpu.py','vendor/baseline58/cgrs_complete_v3.py','vendor/baseline58/cgrs_v3_components.py'])
@@ -197,7 +207,8 @@ def report(runtime,model_key,method,destination):
     folder=Path(destination)/model_key/method;folder.mkdir(parents=True,exist_ok=True)
     rec=dict(model_key=model_key,model_revision=runtime['revision'],method=method,upstream=dict(version=versions[method],file=paths[method]),
              algorithm_profile=algorithm[method],matched_overrides=dict(main_temperature=0,top_p=1,B=16384,think_ratio=.6,context=32768,
-                 prompt='common panel with method-specific prefixes and probe suffixes',rng='question/round Philox',rounds=N_REPEATS),
+                 separator=SEPARATOR,thinking_limit=9830,thinking_eos='answer',
+                 prompt='shared initial IDs except NoThinking prefill and TALE budget instruction; author probes retained',rng='question/round Philox',rounds=N_REPEATS),
              adapter_sha256=hashes,template_sha256=cfg['model_profile']['template_sha256'],tokenizer_sha256=cfg['model_profile']['tokenizer_sha256'],
              environment=dict(python=platform.python_version(),torch=torch.__version__,numpy=importlib.metadata.version('numpy'),
                               transformers=importlib.metadata.version('transformers')),
