@@ -172,6 +172,7 @@ def controller(root,row):
 def candidates(root,row,release_digest,campaign,collection_cache=None):
     from .paper_collection_proof import collection_proof
     from .paper_tree import ALIASES,TRAIN_SEED,sha
+    from . import etcrc
     from .policy import Actor
     import torch
     import numpy as np
@@ -186,7 +187,7 @@ def candidates(root,row,release_digest,campaign,collection_cache=None):
     model=row['model_key'];depth=int(row['train_depth']);family=ALIASES[row['feature_family']]
     revision=PAPER_MODELS[model]['revision']
     fit=read(folder/'models.json')
-    if any(fit.get(k)!=v for k,v in dict(model_key=model,revision=revision,depth=depth,family=family,
+    if any(fit.get(k)!=v for k,v in dict(recipe=etcrc.recipe(),model_key=model,revision=revision,depth=depth,family=family,
             version=version,release_digest=release_digest,prep_file='prep.npz').items()):
         raise ValueError('Controller training configuration mismatch')
     if (manifest['model_key'],manifest['revision'],manifest['depth'])!=(model,revision,int(archive.name[1:])):
@@ -204,7 +205,7 @@ def candidates(root,row,release_digest,campaign,collection_cache=None):
             raise ValueError('Changed archive view receipt')
         provenance.compact(qid,receipt,training['producer_sha256'][i])
         checks.append(checksum)
-    if checks!=training['view_sha256'] or fit['inputs']!=sha([version,checks,training['producer_sha256'],depth,family,TRAIN_SEED]):
+    if checks!=training['view_sha256'] or fit['inputs']!=sha([version,checks,training['producer_sha256'],depth,family,TRAIN_SEED,etcrc.recipe()]):
         raise ValueError('Controller training views changed')
     if family.startswith('PCA32'):
         path=archive/'transforms'/f'k{depth}'/'pca32.npz'
@@ -214,14 +215,14 @@ def candidates(root,row,release_digest,campaign,collection_cache=None):
         with np.load(path) as shared,np.load(folder/'prep.npz') as prep:
             if any(not np.array_equal(shared[k],prep[k]) for k in ('mean','basis','pca_scale')):
                 raise ValueError('Controller preprocessing differs from shared PCA32')
-    if [c['epoch'] for c in fit['models']]!=[40,160,600]:raise ValueError('Wrong candidate epochs')
+    if tuple(c['epoch'] for c in fit['models'])!=etcrc.EPOCHS:raise ValueError('Wrong candidate epochs')
     for c in fit['models']:
         name=f"e{c['epoch']}"
         if c['name']!=name or c['file']!=name+'.pt' or c['seed']!=TRAIN_SEED or file_hash(folder/c['file'])!=c['sha256']:
             raise ValueError('Changed candidate')
         payload=torch.load(folder/c['file'],map_location='cpu',weights_only=True)
         expected=dict(epoch=c['epoch'],release_digest=fit['release_digest'],model_key=model,model_revision=revision,depth=depth,family=family,inputs=fit['inputs'],
-                      prep_file='prep.npz',prep_sha256=fit['prep_sha256'],method='PaperLinearTree-v0.2')
+                      prep_file='prep.npz',prep_sha256=fit['prep_sha256'],method=etcrc.METHOD)
         if any(payload.get(k)!=v for k,v in expected.items()):raise ValueError('Checkpoint identity differs')
         actor=Actor(folder/c['file'])
         if family!='Cheap' and actor.mean.numel()!=PAPER_MODELS[model]['hidden_size']:

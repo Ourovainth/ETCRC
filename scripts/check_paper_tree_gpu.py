@@ -102,10 +102,16 @@ def check(base, memory):
                   expected_questions=2,expected_ids=['trigger','silent'],**origin)
     if result['eligible_questions']!=1: raise ValueError('Incorrect eligible training population')
     h=np.fromfile(root/trunk['events'][0]['observation']['hidden']['file'],dtype='<f4')
-    actor=Actor(out/'e600.pt')
-    cpu=actor.predict(h)
-    gpu=float(actor.to('cuda').predict_tensor(torch.from_numpy(h[None,:]).cuda()).item())
-    if abs(cpu-gpu)>1e-6: raise ValueError('CPU/GPU Actor probability mismatch')
+    from runner.etcrc import features
+    event=trunk['events'][0]
+    gap=event['observation']['logit_features']['suppression_logit_gap']
+    context=features(torch.tensor([event['step']]),torch.tensor([gap]),torch.zeros(1),
+                     torch.tensor([[1.,0.,0.,0.]]))
+    for candidate in result['models']:
+        actor=Actor(out/candidate['file'])
+        cpu=actor.predict(h,context=context[0])
+        gpu=float(actor.to('cuda').predict_tensor(torch.from_numpy(h[None,:]).cuda(),context=context.cuda()).item())
+        if abs(cpu-gpu)>1e-6: raise ValueError('CPU/GPU Actor probability mismatch')
     print(json.dumps(dict(status='PASS',fixture_only=True,physical_carriers=rec['cost']['physical_carriers'],
                           scored_hidden_width=len(h),root_count=result['roots'],leaf_count=result['leaves'],
                           epochs=[m['epoch'] for m in result['models']],cpu_score=cpu,gpu_score=gpu)))

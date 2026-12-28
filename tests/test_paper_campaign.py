@@ -146,6 +146,20 @@ class Paper(unittest.TestCase):
                     put(path,invalid)
                     with self.assertRaises(ValueError):release(tmp)
 
+    def test_validation_utility_can_choose_any_epoch(self):
+        cs=[dict(epoch=e) for e in (40,160,600)]
+        scores={c['epoch']:[dict(question_id='q',repeat=r,correct=0,total_tokens=1)
+                            for r in (1,2,3)] for c in cs}
+        self.assertEqual(select_candidate(cs,scores,['q'])['selected_epoch'],40)
+        # One additional correct answer outweighs the 30k extra tokens at 1/40960.
+        for r in scores[160]:r['total_tokens']+=10000
+        scores[160][0]['correct']=1
+        best=select_candidate(cs,scores,['q'])
+        self.assertEqual(best['selected_epoch'],160)
+        self.assertEqual(best['candidate_scores'][1]['integer_utility'],40960-30003)
+        scores[600][0]['correct']=1
+        self.assertEqual(select_candidate(cs,scores,['q'])['selected_epoch'],600)
+
     def test_no_accuracy_gate_tie_break(self):
         cs=[dict(epoch=e) for e in (600,160,40)]
         scores={c['epoch']:[dict(question_id='q',repeat=r,correct=0,total_tokens=500+(c['epoch']==600))

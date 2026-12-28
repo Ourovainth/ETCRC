@@ -1,8 +1,8 @@
-# ETCRC · 论文实验 optimization-v1
+# ETCRC · 论文实验与动态阈值控制器
 
-在新的 Linux GPU 主机上，用 `paper.py` 运行 **When Should a Reasoning Model Reconsider? Event-Triggered Counterfactual Reflection Control** 的实验。主方法用同一基础模型采集反事实树，从完整叶路径的效用训练一个全维 Hidden 线性控制器，冻结后在五个数据集上评测。五集评测的每个配置运行三轮。
+在新的 Linux GPU 主机上，用 `paper.py` 运行 **When Should a Reasoning Model Reconsider? Event-Triggered Counterfactual Reflection Control** 的实验。主方法用同一基础模型采集反事实树，从完整叶路径的效用训练一个读取全维 Hidden 的两层 MLP 和动态阈值，冻结后在五个数据集上评测。五集评测的每个配置运行三轮。
 
-**这个分支使用新实验目录。** 从 `optimization` 启动，默认 campaign 为 `paper02_optimization_v1`。公共提示、回答入口和采树预算已对齐，训练及验证题单按 MATH 自带难度重新抽取。五个测试集、骨干和实验矩阵的规模不变。已有权重和原始题库可以复用。请在独立检出中运行，保留 `main` 的原目录、控制器和结果。
+**为新控制器使用独立实验目录。** 沿用 optimization-v1 的模型、提示、训练和验证题单、解码预算、基线和实验矩阵。下方示例显式设置新 campaign `paper02_etcrc_dynamic_v1`，避免与原有实验混用。已有模型权重和原始题库可以复用。
 
 **统一判分**　训练树叶、验证选轮、五集测试、E5 的 S 续写和 E6 都通过同一个 [DEER 判分入口](src/runner/paper_grade.py) 调用独立的 `.venv-grade` 环境。E5 的 A 直接沿用本版 E1 的评分。训练按 MATH 规则读取完整可见作答，直接用判分结果作为路径奖励中的正确性标签。
 
@@ -19,9 +19,9 @@
 需要可读取仓库的账号、Git、Linux x86_64、Python 3.11（含 venv）、支持锁定 CUDA 构建的 NVIDIA 驱动，以及有权访问的数据和模型。以下命令以单张卡运行 Qwen3-8B。每个实例在单卡上放下 BF16 权重和 32,768 上下文的 KV；32B 需要相应容量。部署在多机时，先约定相同的 Git 提交和 campaign 名称。
 
 ```bash
-git clone --branch main --single-branch https://github.com/Ourovainth/ETCRC.git ETCRC-optimization
-cd ETCRC-optimization
-export ETCRC_CAMPAIGN=paper02_optimization_v1
+git clone --branch main --single-branch https://github.com/Ourovainth/ETCRC.git ETCRC-dynamic
+cd ETCRC-dynamic
+export ETCRC_CAMPAIGN=paper02_etcrc_dynamic_v1
 bash setup_paper.sh --model qwen3-8b --gpu 0
 python3.11 paper.py doctor --model qwen3-8b --gpu 0
 ```
@@ -53,7 +53,12 @@ bash setup_paper.sh --model qwq-32b
 
 </details>
 
-`tree` 依次完成采集、CPU 训练、在线选轮、冻结和五集测试。主方法默认 K3；Qwen3-8B 从该模型同一套 K4 物理归档取 K3 视图，同时支持深度消融。训练使用 500 道固定 MATH train 题；无触发题保留采集记录，只有有根的题进入目标。100 道验证题上，三个候选各做三轮。按 `20480 × 总答对数 − 总生成 Token` 选择最高者，平局优先较早轮次。部署每遇到合法事件都可决策，`p_S > 0.5` 执行 Suppress。模型输入不含剩余控制次数 h。
+`tree` 依次完成采集、CPU 训练、在线选轮、冻结和五集测试。主方法默认 K3。Qwen3-8B 从同一套 K4 物理归档取 K3 视图，同时支持深度消融。
+
+- **训练。** 在固定的 500 道 MATH 训练题上采树。无触发题保留采集记录，只有有根的题进入目标。每条叶路径的效用为 `U = R − L_remaining / 40960`，其中 R 为 0 或 1。按路径概率求期望，再在题内对根、在题间对有效题等权平均。对事件发生前的全维 Hidden 做训练集逐维标准化，用 `Linear(d, 16) → Tanh → Linear(16, 1)` 输出分数 s。
+- **动态阈值。** 以题为单位做五折交叉拟合，种子为 `2026110401`。同题的所有节点和路径归在同一折。每个候选都用该轮的折外分数与训练路径效用拟合自己的阈值，阈值参数用 AdamW 更新 160 步。输入包括已生成步数除以 9830、候选与最佳非 SR18 替代词的 logit 差及前 128 个位置的触发次数（后二者取 log1p），以及四维触发词族独热编码。七维输入按训练统计量标准化并截断到 [−4, 4] 得到 z。阈值偏移 `t = 2 tanh((w·z + b) / 2)`，损失对 t 的均方加入权重为 `0.0001` 的惩罚。
+- **验证选轮。** 对每个模型和配置，用独立的 100 道验证题分别评估第 40、160、600 轮的 MLP 和配套阈值，每个候选跑三轮。按 `40960 × 总答对数 − 总生成 Token` 选最大者，同分优先较早轮次。每个候选都有 300 条记录，因此该顺序与平均效用一致。测试集不参与程序选轮。
+- **部署。** 冻结胜出轮次的完整控制器。每个合法事件使用 `p_S = sigmoid(s − t)`，仅在 `p_S > 0.5` 且存在合法替代词时执行 Suppress。控制器不输入剩余决策次数 h，部署时不限决策次数。
 
 在生成命令后加 `--background` 可断开终端，命令会打印 PID 和日志位置。重启后在同一 campaign 下用相同参数续跑。每道题完成后立即写入原分片，最多 25 题一片。片内题目齐备后按原题序判分、核验并封存，常规评测同时继续生成后面的题。已封存的分片核验后跳过，未封存的分片复用已落盘的答案。判分失败只需重判缺失或失效的评分。中断时仍在生成的题会重新生成。
 
@@ -226,7 +231,7 @@ python3.11 paper.py random --model qwq-32b --gpu 0
 
 ### E3　决策前输入消融（9 条）
 
-三个指定骨干各运行 Cheap、PCA-32 Hidden 和 PCA-32 Hidden + Cheap。全维 Hidden 的参照取自 E1。建议先完成同骨干的 E1 采树，这三条命令可共用其归档，各自训练、选轮并评测。 每个骨干先启动的 PCA32 拟合任务会生成采树目录下的 `transforms/k3/pca32.npz` 和 `identity.json`。两臂读取同一份中心、投影基和尺度，允许任意启动顺序。跨机时需传送此目录。正式评测、E5 和 E6 在装入控制器前会重验训练清单、对应深度的视图及其逐题收据，并回放全部候选的验证评分。
+三个指定骨干各运行 Cheap、PCA-32 Hidden 和 PCA-32 Hidden + Cheap。全维 Hidden 的参照取自 E1。各组只替换 MLP 的输入特征，使用相同的动态阈值特征和学习规则。建议先完成同骨干的 E1 采树，这三条命令可共用其归档，各自训练、选轮并评测。 每个骨干先启动的 PCA32 拟合任务会生成采树目录下的 `transforms/k3/pca32.npz` 和 `identity.json`。两臂读取同一份中心、投影基和尺度，允许任意启动顺序。跨机时需传送此目录。正式评测、E5 和 E6 在装入控制器前会重验训练清单、对应深度的视图及其逐题收据，并回放全部候选的验证评分。
 
 ```bash
 # Qwen3-8B
@@ -271,7 +276,7 @@ python3.11 paper.py e5 --model qwen3-8b --gpu 0
 python3.11 paper.py e5 --model deepseek-r1-distill-llama-8b --gpu 0
 ```
 
-选点时，若 E1 已计算替代词，三轮必须有同一合法替代词，S 首词也必须与之相同。本版 E5 只读取 E1 的 Vanilla。E6 独立计时的 Vanilla 跳过替代词计算，不能作为 E5 的来源。每次重放都用已保存的 Hidden 和冻结控制器复算分数，绝对误差上限为 `1e-5`。同一前缀三轮的 S 首词和分箱必须一致，分数相对首轮的绝对差不超过 `1e-4`。分箱使用首轮 `p_S`，逐轮实值另存为 `replay_p_S`。检查在作答写入前和汇总时各执行一次。遇到漂移可用原命令加 `--batch-size 1` 重试，保留已通过的作答和原选点。
+选点时，若 E1 已计算替代词，三轮必须有同一合法替代词，S 首词也必须与之相同。本版 E5 只读取 E1 的 Vanilla。E6 独立计时的 Vanilla 跳过替代词计算，不能作为 E5 的来源。每次重放都从封存前缀还原绝对步数、触发历史和词族，用保存的候选与替代词 logits、Hidden 及冻结控制器复算阈值和分数，绝对误差上限为 `1e-5`。同一前缀三轮的 S 首词和分箱必须一致，分数相对首轮的绝对差不超过 `1e-4`。分箱使用首轮 `p_S`，逐轮实值另存为 `replay_p_S`。检查在作答写入前和汇总时各执行一次。遇到漂移可用原命令加 `--batch-size 1` 重试，保留已通过的作答和原选点。
 
 运行 `paper.py report` 后，`reports/E5/pairs.jsonl` 保存逐轮配对。`summary.json` 按 [0, .25]、(.25, .50]、(.50, .75]、(.75, 1] 统计不同前缀数、仅 A 正确与仅 S 正确的比例、双正确配对数，以及双正确时 A 减 S 的平均续写 token 数。比例字段在 0 到 1 之间，制表时转为百分数。空分箱没有估计值。
 
@@ -306,15 +311,17 @@ python3.11 paper.py status
 python3.11 paper.py report
 ```
 
+E1–E4 的 `rounds.jsonl`、`datasets.jsonl` 和 `macro.jsonl` 均提供 `utility`。逐题计算 `U = R − L / 40960`，L 计入主生成、试答和预算估算的全部生成 Token。等价地，按 `accuracy_pct / 100 − total_tokens_per_question / 40960` 计算各组平均效用，五个数据集等权。
+
 E1–E4 的 `datasets.jsonl` 和 `macro.jsonl` 直接提供论文的 `compression_rate_pct`。逐集 CR 为 100 × 方法平均生成量 / 同骨干 Vanilla 平均生成量，宏平均对五个数据集的 CR 取等权平均。原有 `vanilla_tokens_saved_pct` 表示节省百分比。例如从 10,000 缩短到 6,000 时，CR 为 60%，节省 40%。缺少完整 Vanilla 对照时两项都为 `null`。
 
 <a name="paper-resume"></a>
 
 ### 已经在旧版运行的任务
 
-让 `main` 的原进程和排队脚本在原检出、原版本锁和原 campaign 下继续。运行 `optimization` 时另建目录并使用不同的 campaign。若已设置 `ETCRC_WORKSPACE` 或 `ETCRC_DATA_DIR`，先确认目标目录和本机环境。可以沿用经核验的权重快照、源数据和相同的五集测试题单。训练题单另存，setup 不会覆盖旧版题单。
+让原进程和排队脚本在原检出、原版本锁和原 campaign 下继续。为动态阈值控制器另建目录并显式设置新的 `ETCRC_CAMPAIGN`。如已设置 `ETCRC_WORKSPACE` 或 `ETCRC_DATA_DIR`，先确认目标目录和本机环境。
 
-本分支需要重新采树、拟合、验证选轮、评测基线及主方法并运行 E5、E6。禁止把旧的控制器、轨迹、评分、计时或版本锁复制进新实验。相同版本和 campaign 内可按原命令断点续跑，程序自动跳过已核验分片并恢复逐题缓存。分发到不同机器时使用同一提交、同一新版 campaign，重新生成任务清单。
+新协议会核验归档效用分母、模型结构、动态阈值和全部候选验证记录。旧控制器、旧树标签和旧版本锁不能直接混用。相同版本和 campaign 内可按原命令断点续跑，程序自动跳过已核验分片并恢复逐题缓存。分发到不同机器时使用同一提交、同一新版 campaign，重新生成任务清单。
 
 ## 分片、回传与汇总
 

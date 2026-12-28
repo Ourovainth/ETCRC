@@ -2,6 +2,7 @@
 from collections import Counter, defaultdict
 import json
 from pathlib import Path
+from treecore.tree_pilot import PAPER_DEN
 from .paper_audits import build_audit_reports,has_conflict
 from .profiles import PAPER_MODELS
 from .paper_campaign import SIZES,blocks,controller,ident,selected,test_folder
@@ -114,6 +115,7 @@ def read_round(folder,identity,questions,root,conflicts=()):
     result=dict(counts,**_rates(counts),accuracy_pct=100*counts['correct']/n,total_tokens_per_question=sum(counts[k] for k in COSTS)/n,
                 suppression_rate=counts['actual_S']/counts['legal_events'] if counts['legal_events'] else None,
                 truncation_rate=counts['main_budget_truncations']/n)
+    result['utility']=result['accuracy_pct']/100-result['total_tokens_per_question']/PAPER_DEN
     return result,refs,None
 
 
@@ -121,6 +123,7 @@ def summarize_dataset(raw):
     if len(raw)!=N_REPEATS or {r['repeat'] for r in raw}!=set(REPEATS):
         raise ValueError(f'required rounds: {REPEATS}')
     ds={k:sum(r[k] for r in raw)/N_REPEATS for k in ('accuracy_pct','total_tokens_per_question','truncation_rate')}
+    ds['utility']=ds['accuracy_pct']/100-ds['total_tokens_per_question']/PAPER_DEN
     counts={k:sum(r[k] for r in raw) for k in (*COSTS,'questions','correct','legal_events','requested_S','actual_S',
                                                   'no_event_questions','main_budget_truncations','main_calls','probe_calls','estimate_calls')}
     for field in (*ESTIMATE_COUNTS, *('transition_'+v for v in TRANSITIONS)):
@@ -145,7 +148,7 @@ def comparisons(cell,baseline,name):
 def macro_average(bydataset):
     if set(bydataset)!=set(SIZES):raise ValueError('five completed datasets required')
     values=list(bydataset.values())
-    keys=['accuracy_pct','total_tokens_per_question','truncation_rate',*(k+'_per_question' for k in COSTS)]
+    keys=['accuracy_pct','total_tokens_per_question','utility','truncation_rate',*(k+'_per_question' for k in COSTS)]
     keys+=[k for k in ESTIMATE_RATES if k in values[0]]
     keys+=[k for k in values[0] if k.endswith(('_delta_pp','_saved_pct')) or k=='compression_rate_pct']
     out={k:sum(v[k] for v in values)/5 if all(v.get(k) is not None for v in values) else None for k in keys}
@@ -366,6 +369,7 @@ def _build(root,campaign,lock,evaluation_rows,valid=None):
             put_rows(path/(name+'.jsonl'),rows)
         meta=dict(campaign=campaign,release_digest=lock,repeat_ids=list(REPEATS),macro_cells=len(macros),dataset_cells=len(datasets),
                   complete_rounds=len(raw),gaps=len(missing),accuracy_units='percent',token_units='generated tokens per question',
+                  utility=f'accuracy_pct / 100 - total_tokens_per_question / {PAPER_DEN}',
                   compression_rate_pct='100 * mean tokens / Vanilla mean tokens within each dataset',
                   savings='equal-weight average of within-dataset percentages',macro='equal weights across five datasets',
                   command=f'python paper.py report --campaign {campaign}')

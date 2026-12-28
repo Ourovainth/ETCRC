@@ -220,6 +220,37 @@ def _check_replay(anchors, point, answer, prob):
     return first_score
 
 
+def _e5_source(model):
+    from .policy import FAMILIES
+    cfg = paper_config(dict(revision=PAPER_MODELS[model]['revision']), model)
+    return dict(cfg['source'], trigger_families={
+        tok: FAMILIES.index(text.strip().lower()) for text, tok in cfg['sr18'].items()})
+
+
+def _replay_score(actor, point, event, source):
+    """Recover conditioning from the sealed Vanilla prefix and the unmasked replay logits."""
+    if not getattr(actor, 'dynamic', False):
+        return getattr(actor, 'predict', actor)(event['precommit_hidden'])
+    import torch
+    from .etcrc import features
+    at = point['step']
+    family = source['trigger_families'][point['candidate']]
+    recent = sum(t in source['trigger_ids'] for t in point['prefix_ids'][-128:])
+    if (event.get('decision_step'), event.get('family_id'), event.get('recent128')) != (at, family, recent):
+        raise ValueError('E5 context differs from the Vanilla prefix')
+    top, alt = torch.tensor([event['candidate_logit'], event['alternative_logit']], dtype=torch.float32)
+    gap = top - alt
+    if not gap.isfinite() or gap < 0 or event['logit_gap'] != gap.item():
+        raise ValueError('Invalid E5 precommit logit gap')
+    x = features(torch.tensor([at]), gap[None], torch.tensor([recent]), torch.eye(4)[[family]])
+    hidden = torch.tensor([event['precommit_hidden']], dtype=torch.float32)
+    p, raw, t, tau = actor.decision_tensor(hidden, context=x)[0].tolist()
+    for name, value in [('raw_score', raw), ('threshold_logit', t), ('threshold', tau)]:
+        if not math.isclose(event[name], value, rel_tol=0, abs_tol=SCORE_ATOL):
+            raise ValueError(f'E5 {name} differs from the frozen controller')
+    return p
+
+
 def run_e5(root, model, campaign, release, tests, runtime, ck, checkpoint_sha, concurrency):
     """Replay only the suppressed suffix, under the same budget and grader as E1."""
     from .paper_campaign import blocks
@@ -238,8 +269,8 @@ def run_e5(root, model, campaign, release, tests, runtime, ck, checkpoint_sha, c
     anchors, deferred = {}, []
     if selected:
         from .policy import Actor
-        score = Actor(ck).predict
-        source = paper_config(dict(revision=PAPER_MODELS[model]['revision']), model)['source']
+        score = Actor(ck)
+        source = _e5_source(model)
 
     def validate(q, answer):
         point = q['intervention']
@@ -293,7 +324,7 @@ def verify_s(a, point, calls, events, source, score):
         raise ValueError(f"E5 alternative differs from original E1 logits for {point['question_id']}")
     prob = a['p_S']
     if (not 0 <= prob <= 1 or first['p_S'] != prob or
-            not math.isclose(score(first['precommit_hidden']), prob, rel_tol=0, abs_tol=SCORE_ATOL)):
+            not math.isclose(_replay_score(score, point, first, source), prob, rel_tol=0, abs_tol=SCORE_ATOL)):
         raise ValueError('Suppression score does not match the frozen controller')
     close = source['close_think_id']
     eos = source['eos_ids']
@@ -329,8 +360,8 @@ def audit_e5(root, model, campaign, release, questions, checkpoint, conflicts, r
     if not points:
         return dict(model=model, eligible=0, shortfall=manifest['shortfall'],
                     prefixes=0, pairs=0, reason='no shared trigger', bins=[]), []
-    source = paper_config(dict(revision=PAPER_MODELS[model]['revision']), model)['source']
-    score = Actor(path).predict
+    source = _e5_source(model)
+    score = Actor(path)
     pairs, anchors = [], {}
     for repeat in REPEATS:
         folder = base/S_CONFIG/f'r{repeat:02d}'

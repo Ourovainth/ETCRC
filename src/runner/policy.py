@@ -111,14 +111,16 @@ def cheap_tensor(logits, candidate_ids, trigger_ids, family_ids, steps, historie
 
 
 class Actor(nn.Module):
-    """Frozen paper linear head and fitted preprocessing, transferable to the logits device."""
+    """Frozen controller and preprocessing. Historical checkpoints retain their linear head."""
     def __init__(self, checkpoint):
         super().__init__()
         from pathlib import Path
         from treecore.value_dataset import file_sha
+        from . import etcrc
         path = Path(checkpoint)
         state = torch.load(path,map_location='cpu',weights_only=True)
-        paper = state.get('method') == 'PaperLinearTree-v0.2'
+        self.dynamic = state.get('method') == etcrc.METHOD
+        paper = self.dynamic or state.get('method') == 'PaperLinearTree-v0.2'
         if not paper and state.get('method') != 'FullHiddenLinearTree':
             raise ValueError('Unsupported checkpoint method')
         self.family = state['family'] if paper else 'FullHidden'
@@ -127,8 +129,19 @@ class Actor(nn.Module):
             raise ValueError('Preprocessor checksum differs from checkpoint')
         if self.family not in ('FullHidden','Cheap','PCA32','PCA32+Cheap'):
             raise ValueError('Unknown frozen feature family')
-        self.network = nn.Linear(state['dimension'],1)
-        self.network.load_state_dict(state['weights'])
+        if self.dynamic:
+            # The vLLM worker may have a reduced-precision default dtype. Keep the
+            # small controller, including the learned threshold, in float32.
+            self.network = etcrc.network(state['dimension']).float()
+            for key, size in (('center',7), ('spread',7), ('coef',8)):
+                v = state.get(key)
+                if (not torch.is_tensor(v) or not v.is_floating_point() or v.shape != (size,) or
+                        not v.float().isfinite().all() or (key == 'spread' and (v.float() <= 0).any())):
+                    raise ValueError(f'Invalid threshold {key}')
+                self.register_buffer(key, v.float())
+        else:
+            self.network = nn.Linear(state['dimension'],1)
+        self.network.load_state_dict(state['weights'], strict=True)
         with np.load(prepfile,allow_pickle=False) as prep:
             for key in ('mean','scale','basis','pca_scale','cheap_mean','cheap_scale'):
                 if key in prep:
@@ -150,11 +163,12 @@ class Actor(nn.Module):
                 raise ValueError('Invalid Cheap normalization shape')
             width+=19
         if width!=state['dimension'] or any(not torch.isfinite(p).all() for p in self.network.parameters()):
-            raise ValueError('Invalid frozen linear head')
+            raise ValueError('Invalid frozen controller head')
         self.eval().requires_grad_(False)
 
     @torch.inference_mode()
-    def predict_tensor(self, hidden, cheap=None):
+    def decision_tensor(self, hidden, cheap=None, context=None):
+        """Return p(S), raw logit, threshold logit and threshold probability, per event."""
         parts=[]
         if self.family != 'Cheap' and (hidden is None or hidden.shape[-1] != self.mean.numel()):
             raise ValueError('Unexpected precommit hidden width')
@@ -166,17 +180,33 @@ class Actor(nn.Module):
             if cheap is None or cheap.shape[-1]!=19:
                 raise ValueError('Expected 19 causal Cheap fields')
             parts.append((cheap.double()-self.cheap_mean)/self.cheap_scale)
-        score=self.network(torch.cat(parts,dim=-1).float()).squeeze(-1)
-        if not torch.isfinite(score).all():
+        x=torch.cat(parts,dim=-1).float()
+        if self.dynamic and not torch.isfinite(x).all():
+            raise ValueError('Nonfinite controller input')
+        score=self.network(x).squeeze(-1)
+        if self.dynamic:
+            from .etcrc import shift
+            if context is None or context.shape != (*score.shape, 7) or not context.isfinite().all():
+                raise ValueError('Expected seven finite precommit context features per event')
+            threshold=shift(context.float(),self.center,self.spread,self.coef)
+        else:
+            threshold=torch.zeros_like(score)
+        out=torch.stack(((score-threshold).sigmoid(),score,threshold,threshold.sigmoid()),dim=-1)
+        if not torch.isfinite(out).all():
             raise ValueError('Nonfinite controller score')
-        return score.sigmoid()
+        return out
 
-    def predict(self, hidden, cheap=None):
-        h=torch.as_tensor(hidden,device=self.network.weight.device)
-        if h.ndim != 1:
+    def predict_tensor(self, hidden, cheap=None, context=None):
+        return self.decision_tensor(hidden,cheap,context)[...,0]
+
+    def predict(self, hidden, cheap=None, context=None):
+        device=next(self.network.parameters()).device
+        h=None if hidden is None else torch.as_tensor(hidden,device=device)
+        if h is not None and h.ndim != 1:
             raise ValueError('Expected one precommit hidden state')
-        c=None if cheap is None else torch.as_tensor(cheap,device=h.device)
-        value=float(self.predict_tensor(h,c).item())
+        c=None if cheap is None else torch.as_tensor(cheap,device=device)
+        ctx=None if context is None else torch.as_tensor(context,device=device,dtype=torch.float32)
+        value=float(self.predict_tensor(h,c,ctx).item())
         if not np.isfinite(value):
             raise ValueError('Nonfinite probability')
         return value

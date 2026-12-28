@@ -44,12 +44,16 @@ def main():
             fixture=None
             if 'ETCRC' in a.methods:
                 width=PAPER_MODELS[a.model]['hidden_size']
-                head=torch.nn.Linear(width,1)
-                with torch.no_grad():head.weight.zero_();head.bias.fill_(2.)
+                from runner.etcrc import METHOD, network
+                head=network(width)
+                with torch.no_grad():
+                    head[-1].weight.zero_()
+                    head[-1].bias.fill_(2.)
                 fp=Path(tmp)/'prep.npz'
                 np.savez(fp,mean=np.zeros(width),scale=np.ones(width))
                 fixture=str(Path(tmp)/'known_positive_score.pt')
-                torch.save(dict(method='PaperLinearTree-v0.2',family='FullHidden',dimension=width,weights=head.state_dict(),
+                torch.save(dict(method=METHOD,family='FullHidden',dimension=width,weights=head.state_dict(),
+                                center=torch.zeros(7),spread=torch.ones(7),coef=torch.zeros(8),
                                 prep_file=fp.name,prep_sha256=file_hash(fp)),fixture)
                 evidence['controller']='synthetic constant positive logit, full-width GPU Hidden; no learned performance claim'
             concurrent=None

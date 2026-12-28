@@ -123,7 +123,8 @@ class DeliveryTests(unittest.TestCase):
         arch=matrix_path(self.src,row['train_archive'])
         fit=matrix_path(self.src,row['controller_dir'])/'fit'
         ids=['q']
-        col=dict(**self.identity,grader=GRADER_VERSION,schema='etcrc-paper-v0.2-tree',profile_id='collect_ratio06_b16384',budget=16384,
+        from runner.etcrc import recipe
+        col=dict(**self.identity,utility_length_denominator=40960,grader=GRADER_VERSION,schema='etcrc-paper-v0.2-tree',profile_id='collect_ratio06_b16384',budget=16384,
                  think_ratio=.6,force_think_close=True,model_key=row['model_key'],revision=row['audited_revision'],depth=4,ids=ids,panel_sha256=digest(['panel']))
         put(arch/'manifest.json',col)
         version=digest(col)
@@ -161,12 +162,14 @@ class DeliveryTests(unittest.TestCase):
         put(fit/'training.json',dict(view_sha256=checks,producer_sha256=[producer_digest(info)]))
         c=dict(file='e40.pt',sha256=file_hash(fit/'e40.pt'))
         put(fit/'models.json',dict(release_digest='freeze',models=[c],prep_file='prep.npz',prep_sha256=file_hash(fit/'prep.npz'),
-            training_sha256=file_hash(fit/'training.json'),version=version,inputs=digest([version,checks,[producer_digest(info)],3,'PCA32',5]),
+            training_sha256=file_hash(fit/'training.json'),version=version,recipe=recipe(),
+            inputs=digest([version,checks,[producer_digest(info)],3,'PCA32',5,recipe()]),
             depth=3,family='PCA32',model_key=row['model_key'],revision=row['audited_revision'],shared_pca_sha256=file_hash(transform)))
         seal=self.shard(0,['a'])+'/COMPLETE.json'
         put(fit/'selected.json',dict(checkpoint=c,fit_sha256=file_hash(fit/'models.json'),validation_seals={seal:file_hash(self.src/seal)}))
         entry=str((fit/'selected.json').relative_to(self.src))
-        spec=dict(panels=dict(train_ids_sha256=digest(ids),train_rows_sha256=col['panel_sha256']),training=dict(seed=5))
+        spec=dict(panels=dict(train_ids_sha256=digest(ids),train_rows_sha256=col['panel_sha256']),
+                  training=dict(seed=5,controller_method=recipe()['method'],utility_length_denominator=40960))
         with patch('runner.paper_store.contract',return_value=spec):
             manifest=export_bundle(self.src,self.bundle,[entry],**self.identity)
             for required in [receipt,view,orig,transform,transforms/'identity.json',arch/'manifest.json',fit/'prep.npz',self.src/seal]:

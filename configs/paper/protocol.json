@@ -77,7 +77,14 @@
       600
     ],
     "threshold_strict_gt": 0.5,
-    "utility_length_denominator": 20480,
+    "controller_method": "PaperDynamicETCRC-v1",
+    "mlp_width": 16,
+    "activation": "tanh",
+    "threshold_folds": 5,
+    "threshold_epochs": 160,
+    "threshold_learning_rate": 0.02,
+    "threshold_penalty": 0.0001,
+    "utility_length_denominator": 40960,
     "main_depth": 3,
     "eligible_problems_only": true
   },

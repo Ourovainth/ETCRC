@@ -19,6 +19,34 @@ def probe_sample(raw, stream, width):
     return token, list(zip(ids, logps[ids].tolist())), u
 
 
+def _context(steps, gaps, recent, family):
+    from .etcrc import features
+    def column(values):
+        return torch.tensor(values, device=gaps.device)
+    one_hot = column(family)[:, None] == torch.arange(4, device=gaps.device)[None, :]
+    return features(column(steps), gaps, column(recent), one_hot)
+
+
+def _dynamic_decisions(actor, hidden, cheap, scores, candidates, alternatives, steps, histories, family, replay):
+    """All features precede the candidate. An unsupported S uses a zero gap and falls back to A."""
+    ids = torch.tensor(candidates, device=scores.device)
+    top = scores.gather(1, ids[:, None]).flatten().float()
+    gaps = torch.where(alternatives.isfinite(), top - alternatives.float(), 0.)
+    recent = [sum(step - prev <= 128 for prev, _ in history)
+              for step, history in zip(steps, histories, strict=True)]
+    context = _context(steps, gaps, recent, family)
+    decisions = actor.decision_tensor(hidden, cheap, context)
+    fields = [decisions, gaps[:, None]]
+    if replay:
+        fields.extend((top[:, None], alternatives.float()[:, None]))
+    for i, (p, score, t, tau, gap, *logits) in enumerate(torch.cat(fields, 1).tolist()):
+        trace = dict(raw_score=score, threshold_logit=t, threshold=tau, logit_gap=gap,
+                     recent128=recent[i], family_id=family[i], decision_step=steps[i])
+        if replay:
+            trace.update(candidate_logit=logits[0], alternative_logit=logits[1])
+        yield p, trace
+
+
 class PaperWorker:
     def finish_paper_prefill(self):
         self.paper_accepting=False
@@ -31,7 +59,10 @@ class PaperWorker:
         from .policy import Actor
         device=next(self.get_model().parameters()).device
         actor=Actor(path).to(device)
-        actor.predict_tensor(torch.zeros((1,actor.mean.numel()),device=device)).item()
+        h = None if actor.family == 'Cheap' else torch.zeros((1, actor.mean.numel()), device=device)
+        cheap = torch.zeros((1, 19), device=device) if 'Cheap' in actor.family else None
+        context = _context([0], torch.zeros(1, device=device), [0], [0]) if actor.dynamic else None
+        actor.predict_tensor(h, cheap, context).item()
         self.paper_actors[path]=actor
         return True
 
@@ -110,6 +141,13 @@ class PaperWorker:
                         if (top != spec["expected_candidate"] or top not in triggers or top in ends or
                                 absolute_step >= int(cfg["formal_main_budget"] * cfg["think_ratio"])):
                             raise ValueError("E5 precommit candidate drift or invalid decision")
+                        # The first request is exactly original prompt + Vanilla prefix.
+                        # Only the latter contributes to the causal event history.
+                        n = spec["prefix_length"]
+                        if not 0 <= n <= len(req.prompt_token_ids):
+                            raise ValueError("Invalid E5 prefix length")
+                        prefix_ids = req.prompt_token_ids[len(req.prompt_token_ids)-n:]
+                        s["history"] = [(j, t) for j, t in enumerate(prefix_ids) if t in triggers]
                     else:
                         mode = "Vanilla"
                 event = None
@@ -131,7 +169,7 @@ class PaperWorker:
                     if absolute_step >= int(cfg["formal_main_budget"] * cfg["think_ratio"]):
                         raise RuntimeError("Thinking request crossed its quota")
                     if mode != "TALE-EP" and top in triggers and top not in ends:
-                        groups[(mode,spec.get("checkpoint"),mode=="Vanilla" and spec.get("timing_vanilla",False))].append((i,s,step,top))
+                        groups[(mode,spec.get("checkpoint"),mode=="Vanilla" and spec.get("timing_vanilla",False))].append((i,s,step,top,absolute_step))
                         continue
                 if (token != top and mode != "gate") or mode == "probe":
                     raw.fill_(-float("inf"))
@@ -141,7 +179,7 @@ class PaperWorker:
                 s["tokens"].append(token)
                 s["closed"] |= token == close
             for (mode,path,skip_alternative), entries in groups.items():
-                indices,states,steps,candidates = map(list,zip(*entries))
+                indices,states,steps,candidates,positions = map(list,zip(*entries))
                 if skip_alternative:
                     # E6 times Vanilla's actual greedy path. No S action is requested.
                     support,alts=[False]*len(indices),[None]*len(indices)
@@ -152,17 +190,24 @@ class PaperWorker:
                     vals, alts = alternatives.max(1)
                     support, alts = vals.isfinite().tolist(), alts.tolist()
                 ps = [float(mode=="AlwaysSuppress") if mode!="RandomSuppress" else .5]*len(indices)
+                audit = None
                 if mode in ("ETCRC","E5Suppress"):
                     from .policy import Actor,cheap_tensor
                     if path not in self.paper_actors:
                         self.paper_actors[path] = Actor(path).to(hidden.device)
                     actor=self.paper_actors[path]
                     cheap=None
+                    families=[self.paper_families[c] for c in candidates]
+                    histories=[s["history"] for s in states]
                     if "Cheap" in actor.family:
-                        cheap=cheap_tensor(scores, candidates, triggers, [self.paper_families[c] for c in candidates],
-                                           steps, [s["history"] for s in states], budget=cfg["formal_main_budget"])
-                    ps=actor.predict_tensor(hidden[indices],cheap).reshape(-1).tolist()
-                for i,s,step,top,alt,valid,p in zip(indices,states,steps,candidates,alts,support,ps):
+                        cheap=cheap_tensor(scores, candidates, triggers, families, positions, histories,
+                                           budget=cfg["formal_main_budget"])
+                    if getattr(actor, "dynamic", False):
+                        ps,audit=zip(*_dynamic_decisions(actor, hidden[indices], cheap, scores, candidates,
+                                                        vals, positions, histories, families, mode=="E5Suppress"))
+                    else:
+                        ps=actor.predict_tensor(hidden[indices],cheap).reshape(-1).tolist()
+                for j,(i,s,step,top,alt,valid,p) in enumerate(zip(indices,states,steps,candidates,alts,support,ps,strict=True)):
                     if not math.isfinite(p) or not 0<=p<=1:
                         raise ValueError("Invalid controller probability")
                     u=s["stream"].uniform() if mode=="RandomSuppress" else None
@@ -181,7 +226,9 @@ class PaperWorker:
                     if mode=="E5Suppress":
                         # Only audit replay needs the vector for CPU score verification.
                         s["events"][-1]["precommit_hidden"]=hidden[i].detach().float().cpu().tolist()
-                    s["history"].append((step,top))
+                    if audit is not None:
+                        s["events"][-1].update(audit[j])
+                    s["history"].append((positions[j],top))
             return logits
         head.compute_logits=compute
 

@@ -20,7 +20,7 @@ from .greedy_stage1 import argmax_action, raw_features, precommit_features, fami
 
 from .math500_policy import grade_math500
 
-from .tree_pilot import finite, terminal, DEN
+from .tree_pilot import finite, terminal, DEN, checked_denominator
 
 def read(p): return json.loads(Path(p).read_text())
 
@@ -195,8 +195,9 @@ class MainTreeDecoder:
         return result
 
 class QuestionTree:
-    def __init__(self, project, question, folder, decoder, *, depth=3, root_seed=2026111306):
+    def __init__(self, project, question, folder, decoder, *, depth=3, root_seed=2026111306, denominator=DEN):
         self.project = Path(project); self.q = question; self.folder = Path(folder); self.decoder = decoder
+        self.denominator = checked_denominator(denominator)
         self.depth = depth; self.root_seed = root_seed; self.states = {}; self.edges = {}; self.carriers = {}
         self.features = {}; self.visited = set()
         self.folder.mkdir(parents=True, exist_ok=True)
@@ -243,7 +244,8 @@ class QuestionTree:
 
     def baseline(self, node):
         n = self.states[node]; c = self.carriers[n['carrier_id']]
-        return terminal(c['grade']['correct'], len(c['token_ids']) - n['step'], c['carrier_id'])
+        return terminal(c['grade']['correct'], len(c['token_ids']) - n['step'], c['carrier_id'],
+                        denominator=self.denominator)
 
     def enumerate(self, node, h):
         if h == 0:
@@ -274,9 +276,10 @@ class QuestionTree:
         memo = {}; labels = []; values = []; paths = []
         for root in roots:
             for h in range(1, self.depth + 1):
-                v = finite(root['node_id'], h, self.baseline, lambda n, a: self.edges[n, a], memo)
+                v = finite(root['node_id'], h, self.baseline, lambda n, a: self.edges[n, a], memo,
+                           denominator=self.denominator)
                 options = self.enumerate(root['node_id'], h)
-                best = min(options, key=lambda p: (-(DEN * p['R'] - p['L']), p['actions']))
+                best = min(options, key=lambda p: (-(self.denominator * p['R'] - p['L']), p['actions']))
                 if (best['R'], best['L'], list(best['actions'])) != (v['V']['R'], v['V']['L'], v['V']['actions']):
                     raise ValueError('Exhaustive main paths disagree with DP')
                 for p in options:
@@ -302,6 +305,9 @@ class QuestionTree:
             'questions': [self.q], 'roots': roots, 'missing_root_bands': missing, 'states': self.states,
             'edges': list(self.edges.values()), 'carriers': self.carriers, 'features': list(self.features.values()),
             'q_labels': labels, 'v_labels': values, 'paths': paths, 'KV_files': []}
+        # Keep unmarked legacy view.json files byte-for-byte resumable.
+        if self.denominator != DEN:
+            data['utility_length_denominator'] = self.denominator
         immutable_json(self.folder / 'view.json', data)
         summary = audit_question(self.project, self.folder, self.decoder.tok, self.decoder.grader,
                                  render=getattr(self.decoder, "render_carrier", None))
@@ -360,12 +366,7 @@ def audit_question(project, folder, tokenizer, grader=grade_math500, *, render=N
             raise ValueError('Suppress does not start at the original uncommitted candidate')
         if token != expected_action['committed_token_id'] or first['effective_action'] != expected_action['effective_action']:
             raise ValueError('Suppress-Pre masked Top1 differs from saved raw Logits')
-    for r in tree.roots:
-        for h in range(1, tree.depth + 1):
-            for a in 'AS':
-                p = tree.best(r['node_id'], h, a); lab = tree.q[r['node_id'], h, a, 'utility']
-                if (p['R'], p['L'], p['carrier_id']) != (lab['Q_R'], lab['Q_L'], lab['selected_carrier_id']):
-                    raise ValueError('Main Q label disagrees with independently enumerated paths')
+    tree.verify_targets()
     return {'status': 'NO_DISK_KV_FULL_QUESTION_AUDIT_PASSED', 'question_id': q['question_id'],
         'question_groups': 1, 'roots': len(tree.roots), 'controlled_states': len(tree.features),
         'state_h_pairs': len({(r['node_id'], r['h']) for r in data['q_labels']}), 'edges': len(tree.edges),

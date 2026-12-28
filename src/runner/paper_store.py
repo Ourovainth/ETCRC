@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import tempfile
 
+from treecore.tree_pilot import PAPER_DEN
 from .paper_repeats import REPEATS, SEEDS
 from .profiles import PAPER_DIR, PAPER_MODELS, ROOT
 
@@ -91,6 +92,8 @@ def contract():
     spec=read(PAPER_DIR/'protocol.json')
     from .paper_transition import check_contract
     check_contract(spec)
+    if spec['training']['utility_length_denominator'] != PAPER_DEN:
+        raise ValueError('Inconsistent ETCRC utility denominator')
     if (spec['grading']['version'] != GRADER_VERSION or spec['grading']['worker'] != 'runner.paper_grade'
             or spec['grading']['training_dataset'] != 'math'):
         raise ValueError('Inconsistent paper grading policy')
@@ -216,7 +219,7 @@ def select_candidate(candidates,graded,expected_qids,epochs=(40,160,600)):
         if any(r['correct'] not in (0,1) or type(r['total_tokens'])!=int or r['total_tokens']<0 for r in records):
             raise ValueError('Unresolved score or invalid cost')
         right=sum(r['correct'] for r in records);total=sum(r['total_tokens'] for r in records)
-        scores.append(dict(epoch=c['epoch'],correct=right,total_tokens=total,count=len(keys),integer_utility=20480*right-total))
+        scores.append(dict(epoch=c['epoch'],correct=right,total_tokens=total,count=len(keys),integer_utility=PAPER_DEN*right-total))
     winner=max(scores,key=lambda s:(s['integer_utility'],-s['epoch']))
     return dict(selected_epoch=winner['epoch'],candidate_scores=scores,
                 checkpoint=next(c for c in candidates if c['epoch']==winner['epoch']))

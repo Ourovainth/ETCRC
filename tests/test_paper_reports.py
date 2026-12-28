@@ -50,6 +50,10 @@ class ReportTests(unittest.TestCase):
             e1=json_rows(root/'reports/E1/macro.jsonl')[0]
             self.assertEqual(e1['accuracy_pct'],20)
             self.assertAlmostEqual(e1['total_tokens_per_question'],3.6)
+            self.assertAlmostEqual(e1['utility'],.2-3.6/40960)
+            for level in ('rounds','datasets'):
+                for rec in json_rows(root/f'reports/E1/{level}.jsonl'):
+                    self.assertAlmostEqual(rec['utility'],rec['accuracy_pct']/100-rec['total_tokens_per_question']/40960)
             self.assertEqual(out['unique_answers_in_complete_rounds'],36)
             self.assertEqual(out['unique_complete_rounds'],30)
             self.assertEqual(e1['questions'],18)
@@ -123,7 +127,7 @@ class ReportTests(unittest.TestCase):
             producer=dict(host_digest=rt['_host_digest'],engine_instance=uid,concurrency=1,
                           prefill_sha256=file_hash(Path(rt['_prefill_dir'])/(uid+'.json')))
             proof=CollectionProof(root,dict(campaign_id='campaign',release_digest='freeze',model_key=model,revision=revision,
-                    ids=['q'],grader=GRADER_VERSION,schema='etcrc-paper-v0.2-tree',profile_id='collect_ratio06_b16384',budget=16384,think_ratio=.6,force_think_close=True),'campaign','freeze')
+                    ids=['q'],utility_length_denominator=40960,grader=GRADER_VERSION,schema='etcrc-paper-v0.2-tree',profile_id='collect_ratio06_b16384',budget=16384,think_ratio=.6,force_think_close=True),'campaign','freeze')
             put(col/'workers/run.json',dict(version=proof.version,producer=producer,one_gpu_hours=.05,completed_indices=[0],gpu_sampled_tokens=12))
             rel='controllers/m/head/validation/e40/r01/shards/s0000/COMPLETE.json'
             ops=[dict(elapsed_seconds=10,unresolved_calls=1,elapsed_is_lower_bound=True,exact_finished_call_tokens=False,

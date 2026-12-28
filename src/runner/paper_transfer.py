@@ -141,7 +141,13 @@ def _fit_dependencies(root,name,fit,require):
     producer_checks=training.get('producer_sha256',[])
     if len(producer_checks)!=len(ids):raise ValueError('Missing fit collection producer receipts')
     checks=training['view_sha256']
-    if len(checks)!=len(ids) or fit['inputs']!=digest([version,checks,producer_checks,depth,family,spec['training']['seed']]):
+    recipe=fit.get('recipe')
+    if (not isinstance(recipe,dict) or recipe.get('method')!=spec['training']['controller_method']
+            or manifest.get('utility_length_denominator')!=spec['training']['utility_length_denominator']
+            or recipe.get('lambda_train')!=1/spec['training']['utility_length_denominator']):
+        raise ValueError('Controller method or utility differs from training protocol')
+    inputs=[version,checks,producer_checks,depth,family,spec['training']['seed'],recipe]
+    if len(checks)!=len(ids) or fit['inputs']!=digest(inputs):
         raise ValueError('changed fit training view identity')
     for i,(qid,h) in enumerate(zip(ids,checks,strict=True)):
         receipt=source(archive,f'{i:04d}/result.json')

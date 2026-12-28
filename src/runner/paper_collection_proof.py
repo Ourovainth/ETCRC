@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import re
 
+from treecore.tree_pilot import PAPER_DEN
 from .paper_grade import GRADER_VERSION
 from .paper_prefill_receipt import verify_receipt
 from .paper_store import check_host, digest, file_hash, read
@@ -29,6 +30,8 @@ class CollectionProof:
     """Cache immutable host and engine evidence for the duration of one verification."""
     def __init__(self, campaign_root, manifest, campaign, release):
         check_manifest(manifest, campaign, release)
+        if manifest.get('utility_length_denominator') != PAPER_DEN:
+            raise ValueError('Wrong paper tree utility denominator')
         if manifest.get('grader') != GRADER_VERSION:
             raise ValueError('Training archive needs the current DEER grader')
         self.root = Path(campaign_root)

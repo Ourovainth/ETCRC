@@ -153,7 +153,11 @@ class PaperTreeTest(unittest.TestCase):
                         with self.assertRaises(FileNotFoundError):
                             pc.selected(base,row,'freeze','campaign',valid)
                 self.assertEqual([m['epoch'] for m in result['models']],[40,160,600])
-                score=Actor(out/'e600.pt').predict(np.zeros(40),np.zeros(19))
+                actor=Actor(out/'e600.pt')
+                self.assertTrue(actor.dynamic)
+                self.assertEqual(result['recipe']['lambda_train'],1/40960)
+                context=np.array([0,0,0,1,0,0,0],dtype=np.float32)
+                score=actor.predict(np.zeros(40),np.zeros(19),context=context)
                 self.assertTrue(0<=score<=1)
             p.unlink()
             pt.collect(runtime,root,rows,**kw)

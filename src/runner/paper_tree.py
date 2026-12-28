@@ -18,9 +18,12 @@ import torch
 from .paper_collection_proof import CollectionProof, producers, producer_digest
 from runner.cli import locked
 from runner.carriers import CarrierDecoder, Missing
-from runner.policy import (CHEAP_KEYS, FAMILIES, cheap_from_observation, path_probabilities)
+from runner.policy import CHEAP_KEYS, FAMILIES, cheap_from_observation
+from . import etcrc
 from treecore.greedy_stage1 import family as token_family, COMPACT_LOGITS, compact_action
 from treecore.main_tree import QuestionTree, immutable_json
+from treecore.tree_pilot import PAPER_DEN
+from treecore.tree_pilot_analysis import ViewTree
 from .paper_grade import Grader, GRADER_VERSION, visible_text
 from .paper_review import PendingGrades, adjudicate
 from treecore.value_dataset import atomic_json, encoded, file_sha
@@ -252,6 +255,8 @@ def extract_view(data, depth):
     """References to physical carriers retain the actual all-Allow tail at the cut."""
     if not 1<=depth<=data['depth']:
         raise ValueError('Depth outside physical archive')
+    if data.get('utility_length_denominator')!=PAPER_DEN:
+        raise ValueError('Wrong paper tree utility denominator')
     edges={(e['source_node_id'],e['action']):e for e in data['edges']}
     leaves=[p for p in data['paths'] if p['depth_limit']==depth]
     rootmap={r['root_id']:r for r in data['roots']}
@@ -278,7 +283,7 @@ def extract_view(data, depth):
             raise ValueError('Incomplete tree probability mass')
     physical={c['carrier_id'] for c in data['carriers'].values() if c['parent_carrier_id'] is None}
     physical.update(edges[nid,a]['carrier_id'] for nid in reached for a in 'AS')
-    return dict(depth=depth,roots=data['roots'],nodes=sorted(reached),paths=path_rows,
+    return dict(depth=depth,utility_length_denominator=PAPER_DEN,roots=data['roots'],nodes=sorted(reached),paths=path_rows,
                 logical_remaining_tokens=sum(p['L_remaining'] for p in path_rows),
                 truncated_leaves=sum(p['termination_reason']=='MAX_NEW_TOKENS' for p in path_rows),
                 estimated_standalone_new_tokens=sum(data['carriers'][cid]['new_tokens'] for cid in physical))
@@ -287,6 +292,10 @@ def extract_view(data, depth):
 def verify_physical(root, data, proof):
     """Fail closed on a missing carrier or a changed sidecar during archive resumption."""
     proof.archive(data)
+    tree=ViewTree(data)
+    if tree.denominator!=PAPER_DEN:
+        raise ValueError('Wrong paper tree utility denominator')
+    tree.verify_targets()
     checked={}
     def verified(rel,digest):
         old=checked.get(rel)
@@ -347,6 +356,7 @@ def collect(runtime, collection_dir, rows, *, model_key, depth, profile, encode_
     manifest=dict(schema='etcrc-paper-v0.2-tree',campaign_id=campaign_id,release_digest=release_digest,profile_id=PROFILE,think_ratio=.6,
                   force_think_close=True,depth=depth,model_key=model_key,revision=runtime['revision'],
                   profile=profile,budget=BUDGET,ids=ids,panel_sha256=sha(rows),root_seed=ROOT_SEED,
+                  utility_length_denominator=PAPER_DEN,
                   generation='vllm_v1_bf16_greedy_tp1',logit_storage=COMPACT_LOGITS,grader=GRADER_VERSION)
     version=sha(manifest)
     proof=CollectionProof(campaign_root,manifest,campaign_id,release_digest)
@@ -457,7 +467,7 @@ def collect(runtime, collection_dir, rows, *, model_key, depth, profile, encode_
                 if job is None: job=next_job()
                 if job is None: return
                 dec.grader=partial(grader,job.q['question_id'])
-                tree=QuestionTree(out,job.q,job.attempt,dec,depth=depth,root_seed=ROOT_SEED)
+                tree=QuestionTree(out,job.q,job.attempt,dec,depth=depth,root_seed=ROOT_SEED,denominator=PAPER_DEN)
                 try:
                     if not (job.attempt/'COMPLETE.json').exists():
                         tree.collect()
@@ -575,7 +585,9 @@ def preprocess(hidden, cheap, family, shared=None):
 
 
 def fit(collection_dir, fit_dir, *, depth, family, model_key, revision, expected_questions=500, expected_ids=None, expected_panel=None, release_digest, campaign_id, campaign_root):
-    """Fit once for 600 full-batch epochs and publish three checksum-bound candidates."""
+    """Fit the dynamic ETCRC heads for all validation candidates."""
+    from .paper_store import contract
+    etcrc.check_training(contract()['training'], TRAIN_SEED)
     start=time.monotonic()
     root=Path(collection_dir).resolve()
     out=Path(fit_dir)
@@ -583,6 +595,8 @@ def fit(collection_dir, fit_dir, *, depth, family, model_key, revision, expected
     family=ALIASES.get(family,family)
     if family not in ALIASES.values(): raise ValueError('Unknown feature family')
     manifest=read(root/'manifest.json')
+    if manifest.get('utility_length_denominator')!=PAPER_DEN:
+        raise ValueError('Wrong paper tree utility denominator')
     provenance=CollectionProof(campaign_root,manifest,campaign_id,release_digest)
     if (manifest.get('schema'),manifest.get('profile_id'),manifest.get('think_ratio'),manifest.get('force_think_close'),
         manifest.get('model_key'),manifest.get('revision'),manifest.get('budget')) != (
@@ -595,7 +609,8 @@ def fit(collection_dir, fit_dir, *, depth, family, model_key, revision, expected
         raise ValueError('Training panel membership changed')
     version=sha(manifest)
     hidden=[]; cheap=[]; paths=[]; actions=[]; masks=[]; gains=[]
-    view_checks=[]; producer_checks=[]; eligible=[]; groups=set(); sample_ids=[]; root_count=0; panel_rows=[]; root_offsets=[0]
+    view_checks=[]; producer_checks=[]; eligible=[]; groups=set(); sample_ids=[]; root_count=0; panel_rows=[]
+    node_questions=[]; leaf_questions=[]
     for i,qid in enumerate(ids):
         proof=read(root/f'{i:04}'/'result.json')
         vp=root/'views'/f'k{depth}'/f'{i:04}.json'
@@ -613,6 +628,7 @@ def fit(collection_dir, fit_dir, *, depth, family, model_key, revision, expected
         if v.get('producer_sha256')!=producer_digest(proof): raise ValueError('Changed collection view provenance')
         producer_checks.append(v['producer_sha256'])
         data=provenance.question(root,i,qid,proof)
+        ViewTree(data).verify_targets()
         q,=data['questions']
         panel_rows.append({k:x for k,x in q.items() if k!='prompt_token_ids'})
         if q['partition']!='train' or q['question_id']!=qid or q['group_id'] in groups or data['version']!=version:
@@ -638,8 +654,10 @@ def fit(collection_dir, fit_dir, *, depth, family, model_key, revision, expected
                 h=np.fromfile(path,dtype='<f4')
                 if len(h)!=manifest['profile']['hidden_size']: raise ValueError('Hidden width mismatch')
                 hidden.append(h)
-            if 'Cheap' in family:
-                cheap.append(cheap_from_observation(f,data['states'][nid]['trigger_family']))
+            # All arms use the same causal threshold inputs. Only Cheap arms
+            # concatenate the full observation to the MLP's input.
+            cheap.append(cheap_from_observation(f,data['states'][nid]['trigger_family']))
+            node_questions.append(i)
         for r in v['roots']:
             for leaf in v['paths']:
                 if leaf['root_id']!=r['root_id']: continue
@@ -647,15 +665,15 @@ def fit(collection_dir, fit_dir, *, depth, family, model_key, revision, expected
                 paths.append([index[node] for node in leaf['nodes']]+[0]*pad)
                 actions.append([a=='S' for a in seq]+[False]*pad)
                 masks.append([True]*n+[False]*pad)
-                gains.append((leaf['R']-leaf['L_remaining']/20480)/len(v['roots']))
-            root_offsets.append(len(paths))
+                gains.append((leaf['R']-leaf['L_remaining']*etcrc.LAMBDA_TRAIN)/len(v['roots']))
+                leaf_questions.append(i)
     if sha(panel_rows)!=manifest['panel_sha256']: raise ValueError('Archived training panel content changed')
     if not eligible: raise ValueError('Training panel has no eligible roots')
-    identity=sha([version,view_checks,producer_checks,depth,family,TRAIN_SEED])
+    identity=sha([version,view_checks,producer_checks,depth,family,TRAIN_SEED,etcrc.recipe()])
     with locked(out/'fit.lock'):
         if (out/'models.json').exists():
             saved=read(out/'models.json')
-            if saved.get('release_digest')!=release_digest or saved['inputs']!=identity or any(file_sha(out/m['file'])!=m['sha256'] for m in saved['models']) or (
+            if saved.get('recipe')!=etcrc.recipe() or saved.get('release_digest')!=release_digest or saved['inputs']!=identity or any(file_sha(out/m['file'])!=m['sha256'] for m in saved['models']) or (
                     file_sha(out/'prep.npz')!=saved['prep_sha256'] or file_sha(out/'training.json')!=saved['training_sha256']):
                 raise ValueError('Different inputs or corrupt fit')
             if family.startswith('PCA32'):
@@ -696,39 +714,29 @@ def fit(collection_dir, fit_dir, *, depth, family, model_key, revision, expected
         prep_sha=file_sha(out/'prep.npz')
         x=torch.from_numpy(x)
         plan=[torch.tensor(a) for a in (paths,actions,masks)]
-        returns=torch.tensor(gains,dtype=torch.float64)/len(eligible)
-        torch.set_num_threads(2)
-        torch.use_deterministic_algorithms(True)
-        torch.manual_seed(TRAIN_SEED)
-        net=torch.nn.Linear(x.shape[1],1)
-        opt=torch.optim.AdamW(net.parameters(),lr=.003,weight_decay=.03)
-        models=[]; losses=[]
-        for epoch in range(1,601):
-            opt.zero_grad()
-            mass=path_probabilities(net(x).flatten(),*plan)
-            if epoch in (1,40,160,600):
-                sums=np.add.reduceat(mass.detach().numpy().astype(np.float64),root_offsets[:-1])
-                if not np.allclose(sums,1,atol=1e-6): raise ValueError('Root probability mass changed')
-            loss=-(mass*returns).sum()
-            if not torch.isfinite(loss): raise ValueError('Nonfinite objective')
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(net.parameters(),5,error_if_nonfinite=True)
-            opt.step()
-            losses.append(float(loss.detach()))
-            if epoch in (40,160,600):
-                name=f'e{epoch}'
-                fp=out/(name+'.pt')
-                tmp=fp.with_suffix('.tmp')
-                torch.save(dict(weights=net.state_dict(),epoch=epoch,release_digest=release_digest,method='PaperLinearTree-v0.2',dimension=x.shape[1],
-                                model_key=model_key,model_revision=revision,depth=depth,family=family,
-                                prep_sha256=prep_sha,prep_file='prep.npz',inputs=identity),tmp)
-                tmp.replace(fp)
-                models.append(dict(epoch=epoch,seed=TRAIN_SEED,name=name,file=fp.name,sha256=file_sha(fp)))
+        observations=torch.from_numpy(np.stack(cheap))
+        context=etcrc.features(observations[:,CHEAP_KEYS.index('generated_tokens_before_candidate')],
+                               observations[:,CHEAP_KEYS.index('suppression_logit_gap')],
+                               observations[:,CHEAP_KEYS.index('previous_triggers_in_128_tokens')],
+                               observations[:,len(CHEAP_KEYS):])
+        heads,losses=etcrc.fit_heads(x,context,plan,torch.tensor(gains,dtype=torch.float64),
+                                    node_questions,leaf_questions,len(ids),etcrc.EPOCHS,TRAIN_SEED)
+        models=[]
+        for epoch in etcrc.EPOCHS:
+            name=f'e{epoch}'
+            fp=out/(name+'.pt')
+            tmp=fp.with_suffix('.tmp')
+            torch.save(dict(**heads[epoch],epoch=epoch,release_digest=release_digest,
+                            method=etcrc.METHOD,dimension=x.shape[1],model_key=model_key,
+                            model_revision=revision,depth=depth,family=family,
+                            prep_sha256=prep_sha,prep_file='prep.npz',inputs=identity),tmp)
+            tmp.replace(fp)
+            models.append(dict(epoch=epoch,seed=TRAIN_SEED,name=name,file=fp.name,sha256=file_sha(fp)))
         atomic_json(out/'training.json',dict(view_sha256=view_checks,producer_sha256=producer_checks,eligible_questions=eligible,depth=depth,
                     roots=root_count,leaves=len(gains),reached_nodes=sample_ids,preupdate_loss=losses,
                     elapsed_seconds=time.monotonic()-start,reference_vector=reference,reference_node=sample_ids[0],cheap_fields=list(CHEAP_KEYS)+list(FAMILIES),
                     empty_support='original candidate probability, gap zero, rank one',seed=TRAIN_SEED))
-        result=dict(release_digest=release_digest,shared_pca_sha256=shared_sha,inputs=identity,version=version,family=family,depth=depth,model_key=model_key,revision=revision,
+        result=dict(release_digest=release_digest,recipe=etcrc.recipe(),shared_pca_sha256=shared_sha,inputs=identity,version=version,family=family,depth=depth,model_key=model_key,revision=revision,
                     models=models,prep_file='prep.npz',prep_sha256=prep_sha,training_sha256=file_sha(out/'training.json'),
                     eligible_questions=len(eligible),roots=root_count,leaves=len(paths))
         atomic_json(out/'models.json',result)
