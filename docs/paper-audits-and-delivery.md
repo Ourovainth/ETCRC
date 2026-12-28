@@ -1,14 +1,21 @@
 # E5、E6 与外机交接
 
-在已按仓库说明完成安装的实验机上，从仓库根目录执行以下命令。各机器使用同一份代码、配置、锁定数据和 campaign 名。以下用 `trial01` 举例。完整归档含题面或可还原题面的 Token，请只通过获授权的研究存储传递。
+在已按仓库说明完成安装的实验机上，从仓库根目录执行以下命令。各机器使用同一份代码、配置、锁定数据和 campaign 名。完整归档含题面或可还原题面的 Token，请只通过获授权的研究存储传递。
+
+在当前终端使用[启动 E1 时的 campaign](../README.md#paper-shell)。若 E1 使用自定义名称或工作目录，请沿用相同的 `ETCRC_CAMPAIGN` 和 `ETCRC_WORKSPACE`。先用 `status` 核对路径。
+
+```bash
+export ETCRC_CAMPAIGN=paper02_etcrc_dynamic_v1
+python3.11 paper.py status
+```
 
 ## E5 同一前缀下的一次干预
 
 先在每个模型上完成主控制器的选择与冻结，并汇齐三轮 E1 Vanilla MATH500 分片（每轮 20 片）。E5 只需要这个模型的主控制器和 Vanilla 数据。可以在其他基线仍在运行时启动。
 
 ```bash
-python3.11 paper.py e5 --campaign trial01 --model qwen3-8b --gpu 0
-python3.11 paper.py e5 --campaign trial01 --model deepseek-r1-distill-llama-8b --gpu 0
+python3.11 paper.py e5 --campaign "${ETCRC_CAMPAIGN:?请先设置 ETCRC_CAMPAIGN}" --model qwen3-8b --gpu 0
+python3.11 paper.py e5 --campaign "${ETCRC_CAMPAIGN:?请先设置 ETCRC_CAMPAIGN}" --model deepseek-r1-distill-llama-8b --gpu 0
 ```
 
 1. 读取每道题的三轮 Vanilla 轨迹。只保留三轮提示、已生成前缀和下一候选词均一致的合法触发位置。扫描在思考自然结束或第 9,830 步预算边界前停止。测试题只用于分析已冻结的控制器。
@@ -24,11 +31,11 @@ python3.11 paper.py e5 --campaign trial01 --model deepseek-r1-distill-llama-8b -
 
 ```bash
 # 生成或续跑，自动核验。需要同一台主机和同一张独占卡
-python3.11 paper.py e6 --campaign trial01 --gpu 4
+python3.11 paper.py e6 --campaign "${ETCRC_CAMPAIGN:?请先设置 ETCRC_CAMPAIGN}" --gpu 4
 
 # 已生成或已导入完整记录时，可在 CPU 端重建 E6 报告
-python3.11 paper.py e6 --campaign trial01
-python3.11 scripts/plot_inference_efficiency.py --report results/paper-v0.2/trial01/reports/E6/standalone --output etcrc-efficiency.pdf
+python3.11 paper.py e6 --campaign "${ETCRC_CAMPAIGN:?请先设置 ETCRC_CAMPAIGN}"
+python3.11 scripts/plot_inference_efficiency.py --report "${ETCRC_WORKSPACE:-.}/results/paper-v0.2/${ETCRC_CAMPAIGN:?请先设置 ETCRC_CAMPAIGN}/reports/E6/standalone" --output etcrc-efficiency.pdf
 ```
 
 - 启动前确认没有外部 GPU 计算进程。准备冻结控制器或 CGRS 程序，使用合成题分别预热。恢复时只对仍需生成的方法重新预热。每题开始前请求清空前缀缓存，首个主请求必须实际命中 0 个缓存 token。后续同题调用可复用前缀。
@@ -38,10 +45,10 @@ python3.11 scripts/plot_inference_efficiency.py --report results/paper-v0.2/tria
 ## 分片交付
 
 ```bash
-python paper.py export --campaign trial01 --bundle /private/outgoing/site-a-0001 \
+python3.11 paper.py export --campaign "${ETCRC_CAMPAIGN:?请先设置 ETCRC_CAMPAIGN}" --bundle /private/outgoing/site-a-0001 \
   --include E1_main/qwen3-8b/Qwen3-8B__Vanilla/test/MATH500/r01/shards/s0000
-python paper.py import --campaign trial01 --bundle /private/incoming/site-a-0001
-python paper.py report --campaign trial01
+python3.11 paper.py import --campaign "${ETCRC_CAMPAIGN:?请先设置 ETCRC_CAMPAIGN}" --bundle /private/incoming/site-a-0001
+python3.11 paper.py report --campaign "${ETCRC_CAMPAIGN:?请先设置 ETCRC_CAMPAIGN}"
 ```
 
 包是普通目录，可通过私有共享存储或离线卷整体搬运。`--include` 是 campaign 目录内的相对路径，可重复指定；出站目录位于 campaign 之外。选择一个已封存单元时会递归补齐其声明的依赖。例如指定控制器的 `fit/selected.json`，会附带三候选、预处理器、训练日志和选轮引用的验证片及其封存账本。打包时按控制器在冻结矩阵中的路径查找物理采树归档，核对模型、revision、训练深度和视图摘要。包内包含训练清单、按冻结顺序排列的所有题目回执、深度视图及其引用的原始轨迹和 Hidden；PCA 两臂还包含相同深度的 `transforms/kN/pca32.npz` 和 `identity.json`。仅指定真实 `fit/models.json` 也会补齐采树依赖和拟合材料，单独交付该文件不会附带之后的选轮结果。
