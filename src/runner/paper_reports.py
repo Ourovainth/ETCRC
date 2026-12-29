@@ -161,14 +161,23 @@ def macro_average(bydataset):
     return out
 
 
-def _depth_cost(root,refs,campaign,lock,collection_cache,conflicts):
+def _depth_cost(root,refs,campaign,lock,collection_cache,conflicts,matrix):
     from .paper_collection_proof import collection_proof
-    base=root/'collection/qwen3-8b/k4'
+    arms=[r for r in matrix if r['experiment_owner']=='E4']
+    archives={(r['model_key'],r['train_archive']) for r in arms}
+    if len(archives)!=1:raise ValueError('E4 requires one shared collection archive')
+    model,template=archives.pop()
+    base=matrix_path(root,template)
+    depths=sorted(int(r['train_depth']) for r in arms)
+    if depths!=list(range(1,len(arms)+1)) or base.name!=f'k{depths[-1]}':
+        raise ValueError('E4 depth rows do not cover the shared archive')
+    if has_conflict(root,[base,root/'release/lock.json'],conflicts):
+        raise ValueError('unresolved collection conflict')
     def ref(p):refs.append(dict(path=str(p.relative_to(root)),sha256=file_hash(p)))
     costs=[]
     physical=[]
     manifest=read(base/'manifest.json') if (base/'manifest.json').exists() else None
-    if manifest and (manifest['model_key'],manifest['depth'])!=('qwen3-8b',4):raise ValueError('Wrong E4 collection archive')
+    if manifest and (manifest['model_key'],manifest['depth'])!=(model,depths[-1]):raise ValueError('Wrong E4 collection archive')
     proof=collection_proof(collection_cache,root,base,campaign,lock) if manifest else None
     for p in sorted(base.glob('[0-9][0-9][0-9][0-9]/result.json')):
         receipt=read(p);index=int(p.parent.name)
@@ -180,13 +189,14 @@ def _depth_cost(root,refs,campaign,lock,collection_cache,conflicts):
         if not proof:raise ValueError('Missing collection worker manifest')
         proof.worker(worker)
         ref(p);gpu.append(worker)
-    for k in range(1,5):
+    for k in depths:
         rows=[]
         for result_file,receipt in physical:
             p=base/f'views/k{k}'/(result_file.parent.name+'.json')
             checksum=file_hash(p)
             if checksum!=receipt['views'][f'k{k}']:raise ValueError('depth view digest mismatch')
             shallow=read(p)
+            if shallow['depth']!=k:raise ValueError('Wrong E4 depth view')
             index=int(result_file.parent.name)
             proof.compact(manifest['ids'][index],receipt,shallow['producer_sha256'])
             refs.append(dict(path=str(p.relative_to(root)),sha256=checksum));rows.append(shallow)
@@ -197,7 +207,7 @@ def _depth_cost(root,refs,campaign,lock,collection_cache,conflicts):
                           estimated_standalone_new_tokens=sum(r['estimated_standalone_new_tokens'] for r in rows)))
     if proof and has_conflict(root,proof.dependencies(),conflicts):
         raise ValueError('unresolved collection host conflict')
-    return dict(shared_physical_archive='collection/qwen3-8b/k4',expected_questions=500,completed_questions=len(physical),
+    return dict(shared_physical_archive=str(base.relative_to(root)),expected_questions=500,completed_questions=len(physical),
                 physical_sampled_tokens=sum(r['cost']['gpu_sampled_tokens'] for _,r in physical),
                 recorded_one_gpu_hours=sum(r['one_gpu_hours'] for r in gpu) if gpu else None,
                 worker_invocations=len(gpu),views=costs,online_decisions='all eligible events')
@@ -287,7 +297,7 @@ def _build(root,campaign,lock,evaluation_rows,valid=None):
         conf.extend(read(case)['conflicts'])
     for row in matrix:
         cfg=row['config_id'];owner=row['experiment_owner'];model=row['model_key']
-        owners[model,row['method'],row['feature_family'],row['train_depth']]=cfg
+        owners[owner,model,row['method'],row['feature_family'],row['train_depth']]=cfg
         record=cfgs[cfg]=dict(refs=[],raw=[],missing=[],row=row)
         ck=None
         if row['method']=='ETCRC':
@@ -302,7 +312,7 @@ def _build(root,campaign,lock,evaluation_rows,valid=None):
                 for p in (cd/'fit/selected.json',cd/'fit/models.json',cd/'fit'/winner['file']):
                     record['refs'].append(dict(path=str(p.relative_to(root)),sha256=file_hash(p)))
                 record['selection']={k:selection[k] for k in ('selected_epoch','candidate_scores','checkpoint')}
-                if row['feature_family']=='full_hidden' and row['train_depth']=='3':
+                if owner=='E1' and row['feature_family']=='full_hidden' and row['train_depth']=='3':
                     checkpoints[model]=(cd/'fit'/winner['file'],ck)
                     try:offline[model]=_offline_cost(root,row,cd,selection,archive_proof,conf)
                     except (KeyError,OSError,ValueError) as exc:offline[model]=dict(model=model,reason=str(exc))
@@ -343,18 +353,18 @@ def _build(root,campaign,lock,evaluation_rows,valid=None):
             for ds in SIZES:
                 if (cfg,ds) not in dsdata:continue
                 cell=dict(dsdata[cfg,ds])
-                vanilla=owners.get((row['model_key'],'Vanilla','none',''))
+                vanilla=owners.get(('E1',row['model_key'],'Vanilla','none',''))
                 comparisons(cell,dsdata.get((vanilla,ds)),'vanilla')
                 if stage in ('E3','E4'):
-                    main=owners.get((row['model_key'],'ETCRC','full_hidden','3'))
+                    # Only the E4 K3 controller is fitted to the shared depth-ablation archive.
+                    main_owner='E4' if stage=='E4' else 'E1'
+                    main=owners.get((main_owner,row['model_key'],'ETCRC','full_hidden','3'))
                     comparisons(cell,dsdata.get((main,ds)),'full_hidden_k3')
                 complete[ds]=cell;datasets.append(dict(info,dataset=ds,**cell))
             if set(complete)==set(SIZES):macros.append(dict(info,**macro_average(complete)))
         if stage=='E4':
-            block=has_conflict(root,[root/'collection/qwen3-8b/k4',root/'release/lock.json'],conf)
             try:
-                if block:raise ValueError('unresolved collection conflict')
-                costs=_depth_cost(root,refs,campaign,lock,collection_cache,conf)
+                costs=_depth_cost(root,refs,campaign,lock,collection_cache,conf,matrix)
             except (ValueError,KeyError,OSError,TypeError) as exc:costs=dict(reason=str(exc))
             put(path/'collection_cost.json',costs)
         # Best values are evaluated before rendering; retain all full-precision ties.

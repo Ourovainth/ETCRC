@@ -1,4 +1,4 @@
-"""Read-only replay of saved legacy K3 or paper K1–K4 targets and five-dataset summaries."""
+"""Read-only replay of saved legacy K3 or paper K1–K5 targets and five-dataset summaries."""
 
 import argparse
 import json
@@ -24,8 +24,8 @@ def verify_tree(result):
     data = load(view)
     tree = ViewTree(data)
     if tree.denominator == PAPER_DEN:
-        if tree.depth not in (1, 2, 3, 4):
-            raise ValueError(f"Expected a K1–K4 paper tree at {folder}")
+        if tree.depth not in (1, 2, 3, 4, 5):
+            raise ValueError(f"Expected a K1–K5 paper tree at {folder}")
     elif tree.depth != 3:
         raise ValueError(f"Expected K3 at {folder}")
     return tree.verify_targets()

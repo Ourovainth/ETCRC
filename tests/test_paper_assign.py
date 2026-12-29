@@ -5,13 +5,13 @@ from pathlib import Path
 import unittest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 from paper_assign import assign, stream_commands
-from runner.paper_campaign import options, main
+from runner.paper_campaign import options, main, _tree_row
 
 
 class StaticAssignments(unittest.TestCase):
     def test_disjoint_complete_matrix_and_retry(self):
         parser=options()
-        for stage,n,total in [('test',5916,138852),('validation',684,17100),('collect',140,3500)]:
+        for stage,n,total in [('test',6120,143640),('validation',756,18900),('collect',160,4000)]:
             first=list(assign('example',['b','a'],stage))
             retry=list(assign('example',['a','b'],stage,attempt=2))
             self.assertEqual((len(first),sum(r['expected_questions'] for r in first)),(n,total))
@@ -26,6 +26,22 @@ class StaticAssignments(unittest.TestCase):
                 self.assertEqual((args.model,args.shard,args.repeat,args.epoch),(k['model_key'],k['shard'],k['repeat'],k['epoch']))
                 if args.command=='tree': self.assertTrue(args.test_only)
                 if stage=='test': self.assertEqual(args.dataset,k['dataset'])
+
+    def test_tree_leases_resolve_to_their_own_controller_or_collection(self):
+        parser=options()
+        for stage in ('collect','validation','test'):
+            seen=set()
+            for row in assign('example',['a','b'],stage):
+                key=row['science_key']
+                pair=key['model_key'],key['config_id']
+                if pair in seen or row['argv'][2] not in ('collect','validate','tree'):continue
+                seen.add(pair)
+                r=_tree_row(parser.parse_args(row['argv'][2:]))
+                if stage=='collect':
+                    self.assertTrue(r['train_archive'].endswith('/collection/'+'/'.join(pair)))
+                else:
+                    self.assertEqual(r['config_id'],key['config_id'])
+            self.assertEqual(len(seen),8 if stage=='collect' else 21)
 
     def test_subset_rejects_duplicates_and_invalid_panels(self):
         for opts in (['--shards','0,0'], ['--shards','-1,0'], ['--shards','0,,2'],

@@ -169,6 +169,40 @@ class PaperTreeTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'checksum mismatch'):
                 pt.collect(runtime,root,rows,**kw)
 
+    def test_k5_shared_views_and_dynamic_fit(self):
+        from scripts.verify_archive import verify_tree
+        rows=[dict(question_id=str(i),group_id=str(i),partition='train',reference='1',difficulty_level=1)
+              for i in range(5)]
+        with tempfile.TemporaryDirectory() as td, patch.object(pt,'NaturalEngine',FakeEngine):
+            root=Path(td)/'collection/toy/k5'
+            runtime,origin=fixture_collection(td)
+            opts=dict(**origin,model_key='toy',encode_prompt=lambda t,q:[4],
+                      profile=dict(hidden_size=40,trigger_ids=[0],close_think_id=2,eos_ids=[3]))
+            with self.assertRaisesRegex(ValueError,'Invalid training collection'):
+                pt.collect(runtime,root,rows,depth=6,**opts)
+            pt.collect(runtime,root,rows,depth=5,**opts)
+            result=root/'0000/result.json'
+            receipt=pt.read(result)
+            archive=pt.read(result.parent/receipt['attempt']/'view.json')
+            self.assertEqual(archive['depth'],5)
+            self.assertEqual(verify_tree(result),len(archive['q_labels'])+len(archive['v_labels']))
+            self.assertEqual(set(receipt['views']),{f'k{k}' for k in range(1,6)})
+            for k in range(1,6):
+                path=root/f'views/k{k}/0000.json'
+                view=pt.read(path)
+                self.assertEqual(pt.file_sha(path),receipt['views'][f'k{k}'])
+                self.assertEqual(view['archive_sha256'],receipt['archive_sha256'])
+                self.assertEqual(view['paths'],pt.extract_view(archive,k)['paths'])
+                self.assertEqual(max(len(p['nodes']) for p in view['paths']),k)
+            out=Path(td)/'fit'
+            fit=pt.fit(root,out,depth=5,family='full_hidden',model_key='toy',revision='abc',
+                       expected_questions=len(rows),expected_panel=rows,**origin)
+            self.assertEqual((fit['depth'],fit['eligible_questions']),(5,len(rows)))
+            self.assertEqual([c['epoch'] for c in fit['models']],[40,160,600])
+            self.assertEqual(pt.read(out/'training.json')['view_sha256'],
+                             [pt.file_sha(root/f'views/k5/{i:04d}.json') for i in range(len(rows))])
+            self.assertTrue(Actor(out/'e160.pt').dynamic)
+
     def test_multi_attempt_origins_and_standalone_delivery(self):
         from runner.paper_transfer import export_bundle,import_bundle
         from runner.paper_store import put,read

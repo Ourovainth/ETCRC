@@ -48,7 +48,8 @@ def options():
     p.add_argument('--memory',type=float,help='fraction of total device memory')
     p.add_argument('--batch-size',type=int,help='number of questions in flight')
     p.add_argument('--feature',choices=FAMILIES,default='full_hidden')
-    p.add_argument('--depth',type=int,choices=(1,2,3,4),default=3)
+    p.add_argument('--depth',type=int,choices=(1,2,3,4,5),default=3)
+    p.add_argument('--e4',action='store_true',help='use the E4 training archive and controller, including for K3')
     p.add_argument('--repeat',type=int,choices=REPEATS)
     p.add_argument('--dataset',choices=tuple(SIZES))
     scope=p.add_mutually_exclusive_group()
@@ -302,6 +303,16 @@ def generate_cells(a,root,row,lock,rt,valid,tests,validation=False,all_options=F
         raise PendingGrades(f'{len(deferred)} cells pending. {deferred[0]}')
 
 
+def _tree_row(a):
+    # A collection lease names the physical archive, which can be deeper
+    # than the E1 training view (Qwen3-8B still collects K4 for E1/E3).
+    if a.command=='collect' and not a.e4 and a.feature=='full_hidden' and a.depth!=3:
+        main=resolve_config(a.model,'tree')
+        if main['train_archive'].endswith(f'/k{a.depth}'):
+            return main
+    return resolve_config(a.model,'tree',a.feature,a.depth,e4=a.e4)
+
+
 def run(a):
     spec=contract();root=campaign_root(a.workspace,a.campaign)
     if a.command in ('plan','status'):
@@ -316,7 +327,7 @@ def run(a):
                                for row in rows if row['controller_dir'])
             return dict(info,selected=selected_count)
         if a.model:rows=[r for r in rows if r['model_key']==a.model]
-        if a.method and a.model:rows=[resolve_config(a.model,a.method,a.feature,a.depth)]
+        if a.method and a.model:rows=[_tree_row(a) if a.method=='tree' else resolve_config(a.model,a.method,a.feature,a.depth)]
         return dict(info,models=list(PAPER_MODELS),
                     configs=[dict(id=r['config_id'],owner=r['experiment_owner'],path=str(matrix_path(root,r['output_dir']))) for r in rows],
                     source='on-disk receipt count; report verifies contents')
@@ -347,7 +358,7 @@ def run(a):
         return build(root,a.campaign,lock,tests,valid=valid)
     if not a.model:raise ValueError('Supply --model')
     method=a.command if a.command in METHODS else a.method or 'tree'
-    row=resolve_config(a.model,method,a.feature,a.depth)
+    row=_tree_row(a) if method=='tree' else resolve_config(a.model,method,a.feature,a.depth)
     if a.command=='select':
         valid=panels(data_location(a.data_dir,runtime_path=rtpath),spec)[1]
         return validate_receipts(root,row,valid,lock,a.campaign)
@@ -378,12 +389,13 @@ def run(a):
         needs_fit=a.command=='tree' and not (cd/'fit'/'models.json').is_file()
         if a.command=='collect' or (needs_fit and any(not (col/f'{i:04d}'/'result.json').is_file() for i in range(len(train)))):
             cfg=paper_config(rt,a.model,'collect_ratio06_b16384')
+            cfg['collection']['depth']=int(col.name[1:])
             profile=dict(cfg['source'],hidden_size=PAPER_MODELS[a.model]['hidden_size'],template_sha256=PAPER_MODELS[a.model]['template_sha256'])
             indices=None
             if a.command=='collect' and (a.shard is not None or a.shards):
                 indices=[i for _, group in blocks(list(range(len(train))),a.shards or a.shard) for i in group]
             if indices==[]:raise ValueError('Invalid collection shard')
-            collect(rt,col,train,model_key=a.model,depth=int(col.name[1:]),profile=profile,
+            collect(rt,col,train,model_key=a.model,depth=cfg['collection']['depth'],profile=profile,
                     campaign_root=root,campaign_id=a.campaign,release_digest=lock,
                     encode_prompt=lambda tok,q:encode(tok,cfg,q['question']),indices=indices,batch_size=a.batch_size or 8)
             if a.command=='collect':return dict(archive=str(col))
@@ -418,6 +430,13 @@ def main(argv=None):
     if a.command=='fidelity' and a.method not in ('vanilla','nothinking','tale','deer','cgrs'):p.error('Choose one of five baselines with --method')
     # Reject obsolete action jobs before starting a background worker or touching a campaign.
     method = a.method if a.command == 'plan' else a.command
+    if a.e4 and (method not in ('tree','collect','fit','validate','select') or not a.model):
+        p.error('--e4 requires a tree configuration and --model (use --method tree for plan)')
+    if a.e4 or (a.depth!=3 and method in ('tree','collect','fit','validate','select')):
+        try:
+            _tree_row(a)
+        except ValueError as exc:
+            p.error(str(exc))
     if method in ('as', 'random'):
         try:
             resolve_config(a.model, method)

@@ -90,6 +90,100 @@ class ReportTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             reports.read_round(None,dict(repeat=4,engine_seed=2026103008),[],None)
 
+    def test_e4_has_its_own_k3_without_replacing_the_main_controller(self):
+        from runner.paper_store import file_hash,put
+        model='deepseek-r1-distill-qwen-7b'
+        rows=[r for r in csv_rows('RUN_MATRIX.csv') if r['model_key']==model and
+              r['feature_family'] in ('full_hidden','cheap')]
+        sizes={ds:1 for ds in reports.SIZES}
+        panel=[dict(dataset=d,question_id=d) for d in reports.contract()['dataset_aliases']]
+        def verify(root,row,*args):
+            checkpoint=reports.controller(root,row)/'fit/chosen.pt'
+            winner=dict(file=checkpoint.name,sha256=file_hash(checkpoint))
+            return winner,dict(selected_epoch=40,candidate_scores=[],checkpoint=winner),None
+        def sample(folder,key,*args):
+            # The two K3 arms deliberately have different scores and costs.
+            correct,tokens=scores[key['config_id']]
+            return dict(questions=1,correct=correct,accuracy_pct=100*correct,total_tokens_per_question=tokens,
+                        G_main=tokens,G_probe=0,G_estimate=0,legal_events=0,requested_S=0,actual_S=0,
+                        no_event_questions=1,main_budget_truncations=0,main_calls=1,probe_calls=0,
+                        estimate_calls=0,truncation_rate=0),[],None
+        with tempfile.TemporaryDirectory() as t,patch.object(reports,'csv_rows',return_value=rows), \
+             patch.object(reports,'SIZES',sizes),patch.object(reports,'verified_controller',verify), \
+             patch.object(reports,'read_round',sample),patch.object(reports,'build_audit_reports') as audits, \
+             patch.object(reports,'_offline_cost',return_value=dict(model=model,selected_epoch=40)) as offline:
+            root=Path(t)
+            fits={};scores={}
+            for row in rows:
+                owner=row['experiment_owner'];depth=int(row['train_depth'])
+                fit=fits[owner,depth]=reports.controller(root,row)/'fit'
+                for name in ('chosen.pt','selected.json','models.json'):put(fit/name,row['config_id'])
+                scores[row['config_id']]={'E1':(1,10),'E3':(0,2),'E4':(int(depth!=3),depth+1)}[owner]
+            reports.build(root,'campaign','lock',panel)
+            def macro(stage):return json_rows(root/f'reports/{stage}/macro.jsonl')
+            self.assertEqual([r['generation_owner'] for r in macro('E1')],['E1'])
+            cheap=next(r for r in macro('E3') if r['feature_family']=='cheap')
+            self.assertEqual((cheap['full_hidden_k3_accuracy_delta_pp'],cheap['full_hidden_k3_tokens_saved_pct']),(-100,80))
+            depth={int(r['train_depth']):r for r in macro('E4')}
+            self.assertEqual(set(depth),{1,2,3,4,5})
+            self.assertTrue(all(r['generation_owner']=='E4' for r in depth.values()))
+            self.assertEqual((depth[1]['full_hidden_k3_accuracy_delta_pp'],depth[1]['full_hidden_k3_tokens_saved_pct']),(100,50))
+            self.assertEqual(depth[3]['full_hidden_k3_accuracy_delta_pp'],0)
+            self.assertEqual(audits.call_args.kwargs['checkpoints'][model][0],fits['E1',3]/'chosen.pt')
+            offline.assert_called_once()
+            self.assertEqual(offline.call_args.args[1]['experiment_owner'],'E1')
+            # Without the E4 reference, never silently substitute the finished E1 K3.
+            (fits['E4',3]/'selected.json').unlink()
+            reports.build(root,'campaign','lock',panel)
+            self.assertEqual(len(macro('E4')),4)
+            self.assertTrue(all(r['full_hidden_k3_accuracy_delta_pp'] is None for r in macro('E4')))
+            self.assertEqual(len(macro('E3')),2)
+            # An E4-only campaign must not supply an E1 controller to E3, E5 or E6.
+            put(fits['E4',3]/'selected.json',{})
+            (fits['E1',3]/'selected.json').unlink()
+            reports.build(root,'campaign','lock',panel)
+            self.assertEqual(len(macro('E4')),5)
+            self.assertIsNone(macro('E3')[0]['full_hidden_k3_tokens_saved_pct'])
+            self.assertNotIn(model,audits.call_args.kwargs['checkpoints'])
+            self.assertEqual(offline.call_count,2)
+
+    def test_e4_cost_reads_the_shared_k5_once_and_checks_every_view(self):
+        from paper_test_host import fixture_collection,fixture_natural_prefill
+        from runner.paper_collection_proof import producer_digest
+        from runner.paper_store import digest,file_hash,put
+        model='deepseek-r1-distill-qwen-7b'
+        matrix=csv_rows('RUN_MATRIX.csv')
+        revision=reports.PAPER_MODELS[model]['revision']
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t);base=root/'collection'/model/'k5'
+            rt,_=fixture_collection(root,model,revision)
+            uid=fixture_natural_prefill(rt,1)['engine_instance']
+            producer=dict(host_digest=rt['_host_digest'],engine_instance=uid,concurrency=1,
+                          prefill_sha256=file_hash(Path(rt['_prefill_dir'])/(uid+'.json')))
+            manifest=dict(campaign_id='campaign',release_digest='freeze',model_key=model,revision=revision,
+                          ids=['q'],depth=5,utility_length_denominator=40960,grader=GRADER_VERSION,
+                          schema='etcrc-paper-v0.2-tree',profile_id='collect_ratio06_b16384',budget=16384,
+                          think_ratio=.6,force_think_close=True)
+            put(base/'manifest.json',manifest)
+            receipt=dict(version=digest(manifest),question_id='q',attempt='attempt-1',archive_sha256='hash',
+                         producers=[producer],views={},cost=dict(gpu_sampled_tokens=123))
+            for k in range(1,6):
+                view=base/f'views/k{k}/0000.json'
+                put(view,dict(depth=k,producer_sha256=producer_digest(receipt),roots=[1],paths=[1]*2**k,
+                              logical_remaining_tokens=k,estimated_standalone_new_tokens=2*k))
+                receipt['views'][f'k{k}']=file_hash(view)
+            put(base/'0000/result.json',receipt)
+            def cost(conflicts=()):
+                return reports._depth_cost(root,[],'campaign','freeze',{},conflicts,matrix)
+            result=cost([f'collection/{model}/k3/manifest.json'])
+            self.assertEqual(result['shared_physical_archive'],f'collection/{model}/k5')
+            self.assertEqual(result['physical_sampled_tokens'],123)
+            self.assertEqual([(r['depth'],r['leaves']) for r in result['views']],[(k,2**k) for k in range(1,6)])
+            with self.assertRaisesRegex(ValueError,'collection conflict'):
+                cost([str(view.relative_to(root))])
+            put(view,{})
+            with self.assertRaisesRegex(ValueError,'depth view digest mismatch'):cost()
+
 
     def test_conflicted_training_cannot_publish_selected_controller(self):
         import json

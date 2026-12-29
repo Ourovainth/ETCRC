@@ -348,7 +348,7 @@ def collect(runtime, collection_dir, rows, *, model_key, depth, profile, encode_
     out=Path(collection_dir).resolve()
     out.mkdir(parents=True,exist_ok=True)
     rows=list(rows)
-    if not rows or not 1<=depth<=4 or batch_size<1 or any(q['partition']!='train' for q in rows):
+    if not rows or not 1<=depth<=5 or batch_size<1 or any(q['partition']!='train' for q in rows):
         raise ValueError('Invalid training collection')
     ids=[q['question_id'] for q in rows]
     if len(set(ids))!=len(ids) or len({q['group_id'] for q in rows})!=len(ids):

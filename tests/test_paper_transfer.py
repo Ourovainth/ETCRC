@@ -193,7 +193,7 @@ class DeliveryTests(unittest.TestCase):
         from paper_test_host import fixture_shard,fixture_collection
         from runner import paper_tree as tree,paper_campaign as campaign
         from runner.paper_store import resolve_config,matrix_path,digest,contract
-        row=resolve_config('qwen3-8b','tree','full_hidden',1)
+        row=resolve_config('deepseek-r1-distill-qwen-7b','tree','full_hidden',3,e4=True)
         model=row['model_key'];rev=row['audited_revision']
         archive=matrix_path(self.src,row['train_archive'])
         cd=campaign.controller(self.src,row)
@@ -204,10 +204,10 @@ class DeliveryTests(unittest.TestCase):
         with patch.object(tree,'NaturalEngine',FakeEngine),patch.object(tree,'Grader',TestGraderFixture),patch.object(campaign,'contract',return_value=frozen),patch(
                 'runner.paper_store.contract',return_value=frozen),patch.dict(campaign.PAPER_MODELS[model],hidden_size=40):
             runtime,origin=fixture_collection(self.src,model,rev,'trial','freeze')
-            tree.collect(runtime,archive,train,depth=4,model_key=model,**origin,
+            tree.collect(runtime,archive,train,depth=5,model_key=model,**origin,
                 profile=dict(hidden_size=40,trigger_ids=[0],close_think_id=2,eos_ids=[3]),
                 encode_prompt=lambda t,q:[4] if q['question_id']=='0' else [1])
-            fit=tree.fit(archive,cd/'fit',depth=1,family='full_hidden',model_key=model,revision=rev,
+            fit=tree.fit(archive,cd/'fit',depth=3,family='full_hidden',model_key=model,revision=rev,
                 expected_questions=2,**origin)
             for c in fit['models']:
                 for rep in (1,2,3):

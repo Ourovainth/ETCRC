@@ -22,6 +22,7 @@ def jobs(stage, model=None):
         for config,r in rows.items():
             method = CLI_METHOD[r['method']]
             extra = (['--feature',r['feature_family'],'--depth',r['train_depth'],'--test-only'] if method=='tree' else [])
+            if r['experiment_owner']=='E4': extra.append('--e4')
             if tuple(map(int,r['test_repeat_ids'].split('|'))) != REPEATS:
                 raise ValueError('Invalid test repeat IDs')
             for ds in DATASETS:
@@ -40,6 +41,7 @@ def jobs(stage, model=None):
                 if repeats != len(REPEATS) or rem: raise ValueError('Invalid validation cell')
                 for repeat in REPEATS:
                     cmd=['validate','--epoch',epoch,'--feature',r['feature_family'],'--depth',r['train_depth'],'--repeat',str(repeat)]
+                    if r['experiment_owner']=='E4': cmd.append('--e4')
                     cells.append((m,config,'MATH_validation',repeat,int(epoch),count,cmd,a['stage_profile']))
             elif stage=='collect' and a['task_kind']=='collect':
                 k=a['variant'].removeprefix('k')

@@ -457,4 +457,4 @@ class TimingTests(unittest.TestCase):
         serial = [j for j in jobs if j['serial_latency']]
         self.assertEqual(serial, [])
         self.assertEqual({j['site'] for j in jobs}, {'a', 'z'})
-        self.assertEqual(sum(j['expected_questions'] for j in jobs),138852)
+        self.assertEqual(sum(j['expected_questions'] for j in jobs),143640)

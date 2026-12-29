@@ -167,11 +167,15 @@ def matrix_path(root,template):
     return Path(root)/template[len(prefix):]
 
 
-def resolve_config(model,method,family='full_hidden',depth=3):
+def resolve_config(model,method,family='full_hidden',depth=3,*,e4=False):
     alias={'tree':'ETCRC','as':'AlwaysSuppress','random':'RandomSuppress-0.5','vanilla':'Vanilla',
            'tale':'TALE-EP','deer':'DEER','cgrs':'CGRS','nothinking':'NoThinking'}
     meth=alias.get(method,method)
+    # E4 fits its own K3 on the same physical archive as its other depths.
+    # Bare tree and --depth 3 must still select the original E1 controller.
+    depth_study = e4 or (meth=='ETCRC' and depth!=3)
     rows=[r for r in csv_rows('RUN_MATRIX.csv') if r['model_key']==model and r['method']==meth
+          and (r['experiment_owner']=='E4')==depth_study
           and (meth!='ETCRC' or (r['feature_family']==family and int(r['train_depth'])==depth))]
     if len(rows)!=1:raise ValueError(f'Configuration not present in paper matrix: {model} {meth} {family} K{depth}')
     return rows[0]

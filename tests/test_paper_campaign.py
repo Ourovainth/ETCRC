@@ -1,6 +1,7 @@
 from pathlib import Path
 import tempfile
 import io
+import json
 from contextlib import redirect_stderr,redirect_stdout
 from paper_test_host import fixture_shard
 import unittest
@@ -15,13 +16,17 @@ class Paper(unittest.TestCase):
     def test_contract_coverage(self):
         spec=contract();rows=csv_rows('RUN_MATRIX.csv')
         expected=spec['expected']
-        self.assertEqual(len(rows),58)
+        self.assertEqual(len(rows),60)
         self.assertEqual(expected['official_configs'],len(rows))
         self.assertEqual(expected['official_cells'],len(rows)*len(SIZES)*len(spec['repeats']['ids']))
-        self.assertEqual(expected['official_answers'],138852)
+        self.assertEqual(expected['official_answers'],143640)
         self.assertEqual(sum(int(r['expected_test_answers']) for r in rows),expected['official_answers'])
         self.assertEqual(len({r['config_id'] for r in rows}),len(rows))
-        self.assertEqual(sum(r['train_or_direct']=='train_select_freeze' for r in rows),19)
+        self.assertEqual(sum(r['train_or_direct']=='train_select_freeze' for r in rows),21)
+        aux=csv_rows('AUXILIARY_MATRIX.csv')
+        self.assertEqual(sum(r['task_kind']=='fit_freeze' for r in aux),expected['controllers'])
+        self.assertEqual(sum(int(r['planned_units']) for r in aux if r['task_kind']=='validate'),
+                         expected['validation_answers'])
         for key,model in PAPER_MODELS.items():
             rt=dict(revision=model['revision'])
             online=paper_config(rt,key);natural=paper_config(rt,key,'collect_ratio06_b16384')
@@ -60,6 +65,32 @@ class Paper(unittest.TestCase):
             for model in models-actions:
                 for method in ('as','random'):
                     with self.assertRaises(SystemExit):main([method,'--model',model,'--background'])
+            spawn.assert_not_called()
+
+    def test_e4_only_varies_training_depth_and_keeps_main_k3_separate(self):
+        from runner.paper_campaign import main
+        model='deepseek-r1-distill-qwen-7b'
+        baseline=resolve_config(model,'tree')
+        self.assertEqual(baseline['experiment_owner'],'E1')
+        self.assertTrue(baseline['train_archive'].endswith('/k3'))
+        arms=[r for r in csv_rows('RUN_MATRIX.csv') if 'E4' in r['used_in'].split('|')]
+        self.assertEqual(arms,[resolve_config(model,'tree',depth=k,e4=True) for k in range(1,6)])
+        metadata={'config_id','experiment_owner','used_in','train_depth','output_dir','cell_path',
+                  'controller_dir','train_archive'}
+        for k,r in enumerate(arms,1):
+            self.assertEqual(r['experiment_owner'],'E4')
+            self.assertEqual({f for f in baseline if baseline[f]!=r[f]}-metadata,set())
+            self.assertTrue(r['train_archive'].endswith(f'/collection/{model}/k5'))
+            self.assertEqual(resolve_config(model,'tree',depth=k),baseline if k==3 else r)
+            with redirect_stdout(io.StringIO()) as out:
+                main(['plan','--method','tree','--model',model,'--e4','--depth',str(k)])
+            self.assertEqual(json.loads(out.getvalue())['configs'][0]['id'],r['config_id'])
+        for key in ('config_id','controller_dir','output_dir'):
+            self.assertEqual(len({r[key] for r in [baseline,*arms]}),6)
+        with patch('runner.paper_campaign.subprocess.Popen') as spawn,redirect_stderr(io.StringIO()):
+            for flags in (['--model','qwen3-8b','--depth','4'],['--model','qwen3-8b','--e4'],
+                          ['--model',model,'--e4','--feature','cheap'],['--model',model,'--depth','6']):
+                with self.assertRaises(SystemExit):main(['tree','--background',*flags])
             spawn.assert_not_called()
 
     def test_repeat_schedule_cli_and_receipt_count(self):

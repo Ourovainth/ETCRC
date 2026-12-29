@@ -8,7 +8,7 @@
 
 **三轮平均**　验证选轮、五集测试和 E5 配对共用第 1、2、3 轮，引擎种子依次为 `2026103005`、`2026103006`、`2026103007`。默认命令自动跑齐三轮，单独指定 `--repeat` 时只可选 1、2、3（E5 自动执行全部三轮）。逐集平均要求三轮齐全，五集平均给每个数据集相同权重。采树和拟合次数不变。 E6 单独运行一轮。
 
-**[新终端与续跑](#paper-shell)** · **[61 条生成命令](#paper-commands)** · [E5 只补跑抑制分支](#paper-e5) · [E6 独立计时](#paper-e6) · [旧任务如何续跑](#paper-resume)
+**[新终端与续跑](#paper-shell)** · **[63 条生成命令](#paper-commands)** · [E5 只补跑抑制分支](#paper-e5) · [E6 独立计时](#paper-e6) · [旧任务如何续跑](#paper-resume)
 
 **先跑常规实验，空卡时单独测 E6。** 选轮、E1–E4 和 E5 的 S 续写默认跨分片连续调度。同一配置、同一数据集和同一轮内，一题完成即从剩余题目中补位。例如第 1 题还在生成时，第 26 题就能开始。Qwen3-8B 的主实验和其他模型一样可以并发。只有 E6 需要独占一张卡逐题计时。
 
@@ -53,7 +53,7 @@ bash setup_paper.sh --model qwq-32b --gpu 0
 
 </details>
 
-`tree` 依次完成采集、CPU 训练、在线选轮、冻结和五集测试。主方法默认 K3。Qwen3-8B 从同一套 K4 物理归档取 K3 视图，同时支持深度消融。
+`tree` 依次完成采集、CPU 训练、在线选轮、冻结和五集测试。主方法默认 K3。Qwen3-8B 仍从 K4 物理归档取 K3 视图。DeepSeek-R1-Distill-Qwen-7B 的 E4 单独采集 K5，不影响 E1、E3 的 K3 归档。
 
 - **训练。** 在固定的 500 道 MATH 训练题上采树。无触发题保留采集记录，只有有根的题进入目标。每条叶路径的效用为 `U = R − L_remaining / 40960`，其中 R 为 0 或 1。按路径概率求期望，再在题内对根、在题间对有效题等权平均。对事件发生前的全维 Hidden 做训练集逐维标准化，用 `Linear(d, 16) → Tanh → Linear(16, 1)` 输出分数 s。
 - **动态阈值。** 以题为单位做五折交叉拟合，种子为 `2026110401`。同题的所有节点和路径归在同一折。每个候选都用该轮的折外分数与训练路径效用拟合自己的阈值，阈值参数用 AdamW 更新 160 步。输入包括已生成步数除以 9830、候选与最佳非 SR18 替代词的 logit 差及前 128 个位置的触发次数（后二者取 log1p），以及四维触发词族独热编码。七维输入按训练统计量标准化并截断到 [−4, 4] 得到 z。阈值偏移 `t = 2 tanh((w·z + b) / 2)`，损失对 t 的均方加入权重为 `0.0001` 的惩罚。
@@ -124,7 +124,7 @@ python3.11 paper.py fidelity --model qwen3-8b --method deer --gpu 0
 | E1 主实验 | 7 个模型各运行 `tree`、`vanilla`、`nothinking`、`tale`、`deer`、`cgrs` | `E1_main/` |
 | E2 动作消融 | Qwen3-4B、Qwen3-8B 各运行 `as` 和 `random`。Vanilla 与主方法引用 E1 | `E2_actions/` |
 | E3 输入消融 | Qwen3-8B、Distill-Qwen-7B、Distill-Llama-8B。分别运行 `tree --feature cheap`、`pca32_hidden`、`pca32_hidden_plus_cheap`；全维 Hidden 引用 E1 | `E3_features/` |
-| E4 训练深度 | Qwen3-8B；`tree --depth 1`、`2`、`4`，K3 引用 E1。均无 h 且在线决策次数不限 | `E4_depth/` |
+| E4 训练深度 | DeepSeek-R1-Distill-Qwen-7B，`tree --e4 --depth 1` 至 `5`。五组均使用全维 Hidden，无 h 输入，在线决策次数不限 | `E4_depth/` |
 | E5 单步干预 | Qwen3-8B 和 Distill-Llama-8B 各取至多 100 个 MATH500 前缀。A 直接沿用 E1 Vanilla，S 只干预一次，随后恢复 Vanilla | `E5_score/`、`reports/E5/` |
 | E6 推理效率 | Qwen3-8B 的 Vanilla、CGRS、ETCRC 在同一张独占卡上各跑 100 道 MATH500 和 40 道 AMC23，共一轮 | `E6_timing/`、`reports/E6/standalone/` |
 
@@ -159,9 +159,9 @@ python3.11 paper.py status --campaign paper02_etcrc_dynamic_v1
 
 ## 全部正式实验命令
 
-下列 **61 条**生成命令覆盖 58 个五集配置、两个 E5 模型和一项独立 E6 计时。E1–E4 每条命令完成五集三轮。E5 每条命令最多新增 300 条 S 续写。E6 新增 420 条计时作答。请先在[当前终端设置同一组实验的 `ETCRC_CAMPAIGN`](#paper-shell)，再按分工复制对应行。示例中的 `--gpu` 可替换成实际卡号。同一卡上逐条执行。
+下列 **63 条**生成命令覆盖 60 个五集配置、两个 E5 模型和一项独立 E6 计时。E1–E4 每条命令完成五集三轮。E5 每条命令最多新增 300 条 S 续写。E6 新增 420 条计时作答。请先在[当前终端设置同一组实验的 `ETCRC_CAMPAIGN`](#paper-shell)，再按分工复制对应行。示例中的 `--gpu` 可替换成实际卡号。同一卡上逐条执行。
 
-[E1 主实验（42）](#paper-e1) · [E2 动作消融（4）](#paper-e2) · [E3 决策前输入消融（9）](#paper-e3) · [E4 训练树深度消融（3）](#paper-e4) · [E5 抑制分数与单步反事实（2）](#paper-e5) · [E6 独立计时（1）](#paper-e6)
+[E1 主实验（42）](#paper-e1) · [E2 动作消融（4）](#paper-e2) · [E3 决策前输入消融（9）](#paper-e3) · [E4 训练树深度消融（5）](#paper-e4) · [E5 抑制分数与单步反事实（2）](#paper-e5) · [E6 独立计时（1）](#paper-e6)
 
 <a name="paper-e1"></a>
 
@@ -269,15 +269,23 @@ python3.11 paper.py tree --model deepseek-r1-distill-llama-8b --feature pca32_hi
 
 <a name="paper-e4"></a>
 
-### E4　训练树深度消融（3 条）
+### E4　训练树深度消融（5 条）
 
-仅 Qwen3-8B 运行 K1、K2、K4。三种深度与 E1 的 K3 均从同一份 K4 归档提取视图，每种新深度单独训练及评测。部署时均不限决策次数。
+仅在 DeepSeek-R1-Distill-Qwen-7B 上比较 K1–K5。五组共用 `collection/deepseek-r1-distill-qwen-7b/k5` 下的 500 题训练树，每组提取对应深度的视图，独立训练、验证选轮并评测五集三轮。控制器、效用、解码预算和题单与 E1 相同，在线决策次数不限。
+
+**E4 的 K3 也要带 `--e4`。** 省略该标记的默认 K3 仍指向 E1。E4 以自己的 K3 为对照，控制器和结果单独保存。新版本请使用新的 campaign，五条命令共用该名称。首次运行会采集 K5，建议在采集完成后再并行运行不同深度。
 
 ```bash
-python3.11 paper.py tree --model qwen3-8b --depth 1 --gpu 0
-python3.11 paper.py tree --model qwen3-8b --depth 2 --gpu 0
-python3.11 paper.py tree --model qwen3-8b --depth 4 --gpu 0
+python3.11 paper.py tree --model deepseek-r1-distill-qwen-7b --e4 --depth 1 --gpu 0
+python3.11 paper.py tree --model deepseek-r1-distill-qwen-7b --e4 --depth 2 --gpu 0
+python3.11 paper.py tree --model deepseek-r1-distill-qwen-7b --e4 --depth 3 --gpu 0
+python3.11 paper.py tree --model deepseek-r1-distill-qwen-7b --e4 --depth 4 --gpu 0
+python3.11 paper.py tree --model deepseek-r1-distill-qwen-7b --e4 --depth 5 --gpu 0
 ```
+
+分阶段执行时，使用 `collect --model deepseek-r1-distill-qwen-7b --e4 --depth 5` 采集一次，可按 `--shards` 分配互不重叠的分片。在 `fit`、`validate`、`select` 和 `tree --test-only` 中保留 `--e4` 并指定各自的 `--depth`。
+
+要对齐本次 7B 主实验在 A800 80GB 上的运行参数，先用 `collect` 加 `--batch-size 32 --memory 0.85` 完成全部采树，再给上面五条 `tree` 命令各加 `--batch-size 48 --memory 0.95`。单条 `tree` 命令中的并发和显存参数会应用于所有尚未完成的 GPU 阶段。其他硬件可按显存调整。
 
 <a name="paper-e5"></a>
 
@@ -362,7 +370,7 @@ python3.11 scripts/paper_assign.py --campaign "${ETCRC_CAMPAIGN:?请先设置 ET
 
 示例在 `$ETCRC_CAMPAIGN/test/all-models/attempt-0001/` 下同时生成逐片清单 `site_a.jsonl` 和合并清单 `streams/site_a.jsonl`。推荐执行后者的 `argv`，按本机资源指定 `--gpu` 和 `--batch-size`。每行只包含本站同一任务的分片及对应的 `lease_ids`。两份清单覆盖同一批题，**只执行其中一份**。旧清单继续按原站点分工执行。重新分配前先确认原租约已结束，使用新的 `--attempt` 编号，避免覆盖旧清单。
 
-五集规模依次为 MATH500 500、AMC23 40、AIME24 30、AIME25 30、GPQA_D 198。验收目标是 58 个唯一配置，正式五集共 138,852 条作答，另有 17,100 条验证作答。E2–E4 的引用不增加作答数。E5 最多另生成 600 条续写，E6 另生成 420 条计时作答。
+五集规模依次为 MATH500 500、AMC23 40、AIME24 30、AIME25 30、GPQA_D 198。验收目标是 60 个唯一配置，正式五集共 143,640 条作答，另有 18,900 条验证作答。E2、E3 的引用不增加作答数。E5 最多另生成 600 条续写，E6 另生成 420 条计时作答。
 
 外机将已封存分片导出成目录，保留原样传到获授权的存储。下面的例子使用 Vanilla 的 MATH500 第一片。多片可重复传入 `--include`。程序自动携带该分片实际使用的引擎与基线现场验收凭据。来自多台机器的分片可在同一 campaign 内按来源核验。交付一个获选控制器时可单独指定矩阵中的 `<controller_dir>/fit/selected.json`（路径相对 campaign 根目录）。导出会按训练矩阵补齐 500 题的训练视图、采树回执及所引用的原始轨迹与 Hidden，并包含权重、预处理、共享 PCA 变换（如适用）和验证分片。包可能接近整份物理采树归档。建议同一归档的多个控制器在同一包中导出，避免跨包重复复制。不要用 `git add -f results` 公开上传题面、参考答案或模型轨迹。
 
