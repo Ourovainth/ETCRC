@@ -2,13 +2,13 @@
 
 在新的 Linux GPU 主机上，用 `paper.py` 运行 **When Should a Reasoning Model Reconsider? Event-Triggered Counterfactual Reflection Control** 的实验。主方法用同一基础模型采集反事实树，从完整叶路径的效用训练一个读取全维 Hidden 的两层 MLP 和动态阈值，冻结后在五个数据集上评测。五集评测的每个配置运行三轮。
 
-**为新控制器使用独立实验目录。** 沿用 optimization-v1 的模型、提示、训练和验证题单、解码预算、基线和实验矩阵。下方示例显式设置新 campaign `paper02_etcrc_dynamic_v1`，避免与原有实验混用。已有模型权重和原始题库可以复用。
+**为新控制器使用独立实验目录。** 沿用 optimization-v1 的模型、提示、训练和验证题单、解码预算和基线。E2 仅覆盖 Qwen3-4B 和 Qwen3-8B。下方示例显式设置新 campaign `paper02_etcrc_dynamic_v1`，避免与原有实验混用。已有模型权重和原始题库可以复用。
 
 **统一判分**　训练树叶、验证选轮、五集测试、E5 的 S 续写和 E6 都通过同一个 [DEER 判分入口](src/runner/paper_grade.py) 调用独立的 `.venv-grade` 环境。E5 的 A 直接沿用本版 E1 的评分。训练按 MATH 规则读取完整可见作答，直接用判分结果作为路径奖励中的正确性标签。
 
 **三轮平均**　验证选轮、五集测试和 E5 配对共用第 1、2、3 轮，引擎种子依次为 `2026103005`、`2026103006`、`2026103007`。默认命令自动跑齐三轮，单独指定 `--repeat` 时只可选 1、2、3（E5 自动执行全部三轮）。逐集平均要求三轮齐全，五集平均给每个数据集相同权重。采树和拟合次数不变。 E6 单独运行一轮。
 
-**[新终端与续跑](#paper-shell)** · **[65 条生成命令](#paper-commands)** · [E5 只补跑抑制分支](#paper-e5) · [E6 独立计时](#paper-e6) · [旧任务如何续跑](#paper-resume)
+**[新终端与续跑](#paper-shell)** · **[61 条生成命令](#paper-commands)** · [E5 只补跑抑制分支](#paper-e5) · [E6 独立计时](#paper-e6) · [旧任务如何续跑](#paper-resume)
 
 **先跑常规实验，空卡时单独测 E6。** 选轮、E1–E4 和 E5 的 S 续写默认跨分片连续调度。同一配置、同一数据集和同一轮内，一题完成即从剩余题目中补位。例如第 1 题还在生成时，第 26 题就能开始。Qwen3-8B 的主实验和其他模型一样可以并发。只有 E6 需要独占一张卡逐题计时。
 
@@ -122,7 +122,7 @@ python3.11 paper.py fidelity --model qwen3-8b --method deer --gpu 0
 | 实验 | 范围和启动方式 | 主要产物（相对 campaign 根） |
 |---|---|---|
 | E1 主实验 | 7 个模型各运行 `tree`、`vanilla`、`nothinking`、`tale`、`deer`、`cgrs` | `E1_main/` |
-| E2 动作消融 | Qwen3-4B、Qwen3-14B、Qwen3-32B、QwQ-32B 各运行 `as` 和 `random`。Vanilla 与主方法引用 E1 | `E2_actions/` |
+| E2 动作消融 | Qwen3-4B、Qwen3-8B 各运行 `as` 和 `random`。Vanilla 与主方法引用 E1 | `E2_actions/` |
 | E3 输入消融 | Qwen3-8B、Distill-Qwen-7B、Distill-Llama-8B。分别运行 `tree --feature cheap`、`pca32_hidden`、`pca32_hidden_plus_cheap`；全维 Hidden 引用 E1 | `E3_features/` |
 | E4 训练深度 | Qwen3-8B；`tree --depth 1`、`2`、`4`，K3 引用 E1。均无 h 且在线决策次数不限 | `E4_depth/` |
 | E5 单步干预 | Qwen3-8B 和 Distill-Llama-8B 各取至多 100 个 MATH500 前缀。A 直接沿用 E1 Vanilla，S 只干预一次，随后恢复 Vanilla | `E5_score/`、`reports/E5/` |
@@ -159,9 +159,9 @@ python3.11 paper.py status --campaign paper02_etcrc_dynamic_v1
 
 ## 全部正式实验命令
 
-下列 **65 条**生成命令覆盖 62 个五集配置、两个 E5 模型和一项独立 E6 计时。E1–E4 每条命令完成五集三轮。E5 每条命令最多新增 300 条 S 续写。E6 新增 420 条计时作答。请先在[当前终端设置同一组实验的 `ETCRC_CAMPAIGN`](#paper-shell)，再按分工复制对应行。示例中的 `--gpu` 可替换成实际卡号。同一卡上逐条执行。
+下列 **61 条**生成命令覆盖 58 个五集配置、两个 E5 模型和一项独立 E6 计时。E1–E4 每条命令完成五集三轮。E5 每条命令最多新增 300 条 S 续写。E6 新增 420 条计时作答。请先在[当前终端设置同一组实验的 `ETCRC_CAMPAIGN`](#paper-shell)，再按分工复制对应行。示例中的 `--gpu` 可替换成实际卡号。同一卡上逐条执行。
 
-[E1 主实验（42）](#paper-e1) · [E2 动作消融（8）](#paper-e2) · [E3 决策前输入消融（9）](#paper-e3) · [E4 训练树深度消融（3）](#paper-e4) · [E5 抑制分数与单步反事实（2）](#paper-e5) · [E6 独立计时（1）](#paper-e6)
+[E1 主实验（42）](#paper-e1) · [E2 动作消融（4）](#paper-e2) · [E3 决策前输入消融（9）](#paper-e3) · [E4 训练树深度消融（3）](#paper-e4) · [E5 抑制分数与单步反事实（2）](#paper-e5) · [E6 独立计时（1）](#paper-e6)
 
 <a name="paper-e1"></a>
 
@@ -230,26 +230,18 @@ python3.11 paper.py tree --model qwq-32b --gpu 0
 
 <a name="paper-e2"></a>
 
-### E2　动作消融（8 条）
+### E2　动作消融（4 条）
 
-仅以下四个模型运行 Always Suppress（`as`）和 50% 随机抑制（`random`）。对照所用的 Vanilla 和学习策略直接引用 E1 的同一批作答。
+仅以下两个模型运行 Always Suppress（`as`）和 50% 随机抑制（`random`）。对照所用的 Vanilla 和 ETCRC 直接引用同一 campaign 的 E1 作答。E2 沿用 E1 的模型版本、题单、三轮种子、解码预算和判分规则。若之前的 campaign 已锁定旧矩阵，请为新矩阵另设名称。
 
 ```bash
 # Qwen3-4B
 python3.11 paper.py as --model qwen3-4b --gpu 0
 python3.11 paper.py random --model qwen3-4b --gpu 0
 
-# Qwen3-14B
-python3.11 paper.py as --model qwen3-14b --gpu 0
-python3.11 paper.py random --model qwen3-14b --gpu 0
-
-# Qwen3-32B
-python3.11 paper.py as --model qwen3-32b --gpu 0
-python3.11 paper.py random --model qwen3-32b --gpu 0
-
-# QwQ-32B
-python3.11 paper.py as --model qwq-32b --gpu 0
-python3.11 paper.py random --model qwq-32b --gpu 0
+# Qwen3-8B
+python3.11 paper.py as --model qwen3-8b --gpu 0
+python3.11 paper.py random --model qwen3-8b --gpu 0
 ```
 
 <a name="paper-e3"></a>
@@ -370,7 +362,7 @@ python3.11 scripts/paper_assign.py --campaign "${ETCRC_CAMPAIGN:?请先设置 ET
 
 示例在 `$ETCRC_CAMPAIGN/test/all-models/attempt-0001/` 下同时生成逐片清单 `site_a.jsonl` 和合并清单 `streams/site_a.jsonl`。推荐执行后者的 `argv`，按本机资源指定 `--gpu` 和 `--batch-size`。每行只包含本站同一任务的分片及对应的 `lease_ids`。两份清单覆盖同一批题，**只执行其中一份**。旧清单继续按原站点分工执行。重新分配前先确认原租约已结束，使用新的 `--attempt` 编号，避免覆盖旧清单。
 
-五集规模依次为 MATH500 500、AMC23 40、AIME24 30、AIME25 30、GPQA_D 198。验收目标是 62 个唯一配置，正式五集共 148,428 条作答，另有 17,100 条验证作答。E2–E4 的引用不增加作答数。E5 最多另生成 600 条续写，E6 另生成 420 条计时作答。
+五集规模依次为 MATH500 500、AMC23 40、AIME24 30、AIME25 30、GPQA_D 198。验收目标是 58 个唯一配置，正式五集共 138,852 条作答，另有 17,100 条验证作答。E2–E4 的引用不增加作答数。E5 最多另生成 600 条续写，E6 另生成 420 条计时作答。
 
 外机将已封存分片导出成目录，保留原样传到获授权的存储。下面的例子使用 Vanilla 的 MATH500 第一片。多片可重复传入 `--include`。程序自动携带该分片实际使用的引擎与基线现场验收凭据。来自多台机器的分片可在同一 campaign 内按来源核验。交付一个获选控制器时可单独指定矩阵中的 `<controller_dir>/fit/selected.json`（路径相对 campaign 根目录）。导出会按训练矩阵补齐 500 题的训练视图、采树回执及所引用的原始轨迹与 Hidden，并包含权重、预处理、共享 PCA 变换（如适用）和验证分片。包可能接近整份物理采树归档。建议同一归档的多个控制器在同一包中导出，避免跨包重复复制。不要用 `git add -f results` 公开上传题面、参考答案或模型轨迹。
 

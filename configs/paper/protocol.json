@@ -213,9 +213,9 @@
     "batch_numeric_variation_permitted": true
   },
   "expected": {
-    "official_configs": 62,
-    "official_cells": 930,
-    "official_answers": 148428,
+    "official_configs": 58,
+    "official_cells": 870,
+    "official_answers": 138852,
     "controllers": 19,
     "validation_answers": 17100,
     "e5_target_pairs": 600,
@@ -224,7 +224,7 @@
     "e6_extra_test_answers": 420
   },
   "artifacts": {
-    "RUN_MATRIX.csv": "59215785daae23c8be11fd823fa3462c4228bb5ea66a1cb0e69c752fdd6f19f0",
+    "RUN_MATRIX.csv": "ca50888f13fd6f7c6ec6868af38c4b7526b9a0f665725c7239b4d9f7c4179ccc",
     "AUXILIARY_MATRIX.csv": "738cf2578661895faf676e45af798a5177c28ad712c0a6e29663f9f19bc9d3af",
     "references/sr18_trigger_map_2026-12-11.csv": "aefee65fdab127556d83ef1427c4324b0d1cd005b1d4595bb0a6cd712ee2635f",
     "references/tokenizer_audit_2026-12-11.json": "52e22c0342d97271a7998fdd02e51d40b96236eb85f91b5d092c4dc30a0b5612",

@@ -14,8 +14,13 @@ from runner.profiles import PAPER_MODELS,paper_config
 class Paper(unittest.TestCase):
     def test_contract_coverage(self):
         spec=contract();rows=csv_rows('RUN_MATRIX.csv')
-        self.assertEqual(len(rows),62);self.assertEqual(sum(int(r['expected_test_answers']) for r in rows),148428)
-        self.assertEqual(len({r['config_id'] for r in rows}),62)
+        expected=spec['expected']
+        self.assertEqual(len(rows),58)
+        self.assertEqual(expected['official_configs'],len(rows))
+        self.assertEqual(expected['official_cells'],len(rows)*len(SIZES)*len(spec['repeats']['ids']))
+        self.assertEqual(expected['official_answers'],138852)
+        self.assertEqual(sum(int(r['expected_test_answers']) for r in rows),expected['official_answers'])
+        self.assertEqual(len({r['config_id'] for r in rows}),len(rows))
         self.assertEqual(sum(r['train_or_direct']=='train_select_freeze' for r in rows),19)
         for key,model in PAPER_MODELS.items():
             rt=dict(revision=model['revision'])
@@ -31,8 +36,9 @@ class Paper(unittest.TestCase):
 
     def test_model_and_action_scope(self):
         from runner.paper_campaign import main
-        actions={'qwen3-4b','qwen3-14b','qwen3-32b','qwq-32b'}
-        models=actions|{'qwen3-8b','deepseek-r1-distill-qwen-7b','deepseek-r1-distill-llama-8b'}
+        actions={'qwen3-4b','qwen3-8b'}
+        models={'qwen3-4b','qwen3-8b','qwen3-14b','qwen3-32b','qwq-32b',
+                'deepseek-r1-distill-qwen-7b','deepseek-r1-distill-llama-8b'}
         self.assertEqual(set(PAPER_MODELS),models)
         self.assertEqual({r['model_key'] for r in csv_rows('AUXILIARY_MATRIX.csv')},models)
         rows=csv_rows('RUN_MATRIX.csv')
@@ -41,6 +47,15 @@ class Paper(unittest.TestCase):
                 ('E2',actions,{'Vanilla','AlwaysSuppress','RandomSuppress-0.5','ETCRC'})]:
             self.assertCountEqual([(r['model_key'],r['method']) for r in rows if stage in r['used_in'].split('|')],
                                   [(model,method) for model in panel for method in methods])
+        shared=('model_id','audited_revision','online_profile','test_repeat_ids','expected_test_answers',*SIZES)
+        for model in actions:
+            main_row=resolve_config(model,'tree')
+            for method in ('vanilla','tree','as','random'):
+                row=resolve_config(model,method)
+                with self.subTest(model=model,method=method):
+                    self.assertIn('E2',row['used_in'].split('|'))
+                    self.assertEqual(row['experiment_owner'],'E2' if method in ('as','random') else 'E1')
+                    self.assertEqual([row[k] for k in shared],[main_row[k] for k in shared])
         with patch('runner.paper_campaign.subprocess.Popen') as spawn,redirect_stderr(io.StringIO()):
             for model in models-actions:
                 for method in ('as','random'):
@@ -58,10 +73,11 @@ class Paper(unittest.TestCase):
             for r in (1,2,3,4):
                 put(cell_folder(root,active,'AMC23',r)/'shards/s0000/COMPLETE.json',{})
             put(root/'E2_actions/qwen3-8b/Qwen3-8B__AlwaysSuppress/test/AMC23/r01/shards/s0000/COMPLETE.json',{})
+            put(root/'E2_actions/qwen3-14b/Qwen3-14B__AlwaysSuppress/test/AMC23/r01/shards/s0000/COMPLETE.json',{})
             put(root/'controllers/deepseek-r1-distill-qwen-14b/retired/fit/selected.json',{})
             for cmd in ('plan','status'):
                 info=run(parser.parse_args([cmd,'--workspace',tmp,'--campaign','example']))
-                self.assertEqual(info['complete_test_shards'],3)
+                self.assertEqual(info['complete_test_shards'],4)
                 if cmd=='status':self.assertEqual(info['selected'],0)
                 self.assertEqual(info['repeat_ids'],[1,2,3])
                 self.assertEqual(info['engine_seeds'],[2026103005,2026103006,2026103007])
