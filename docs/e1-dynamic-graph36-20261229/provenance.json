@@ -1,0 +1,36 @@
+{
+  "base_commit": "c7e4ab72236ecd78ba24a8845dcb870478b0e4ea",
+  "campaign": "paper02_etcrc_dynamic_graph36_v1",
+  "release_digest": "e52b5cdb12d0dfc96b53a36acbcb8050eb543bb001a707469e9437e6cf27fa7a",
+  "evaluation_panel_sha256": "72ad715bc06c25e65eb98b3e8608ea0cd19324bd901ef49d47f9d3d788d72b33",
+  "collection_panel_sha256": "6ccbf5a7d6c54cbbb39244a3ff23d29a9cff983da25ea09334132162f8ab1170",
+  "engine_seeds": [
+    2026103005,
+    2026103006,
+    2026103007
+  ],
+  "graph36_sources_sha256": {
+    "src/runner/graph36.py": "4aa1be297b68d2f3c58349187ef1ac611710d454406a438776aee0556701de51",
+    "src/runner/paper_campaign.py": "c2495eb115d1d1cb95e454a42e087c3f2dcb409cea850fa52994a34f3cb7dbad"
+  },
+  "models": {
+    "qwen3-32b": {
+      "model": "Qwen/Qwen3-32B",
+      "revision": "9216db5781bf21249d130ec9da846c4624c16137",
+      "ETCRC_selected_epoch": 40,
+      "ETCRC_checkpoint_sha256": "b01ba91deeb3e10be9255dc0d88b344ecff924af6bfa81ed8dd7b444cf451509"
+    },
+    "qwq-32b": {
+      "model": "Qwen/QwQ-32B",
+      "revision": "976055f8c83f394f35dbd3ab09a285a984907bd0",
+      "ETCRC_selected_epoch": 160,
+      "ETCRC_checkpoint_sha256": "50d1165142b86d29f51663539a04cab867fe4287f0d73b41f820bba25c65fbab"
+    }
+  },
+  "csv_sha256": {
+    "macro.csv": "9f52e1632d32b1684f7bec929f141054bbf359c0d72f02bbb4beb0d6580eb8d9",
+    "datasets.csv": "d908ffc99e84e0d49a7d0e7cd6bd6cd56c33b3e56c2c028ad48a3369b8483432",
+    "rounds.csv": "cf160b6eb9b03e58cdb0cfac5cc4662e534ba3e5582862cf2a00ac1c0b717529"
+  },
+  "grader": "deer-visible-v1"
+}

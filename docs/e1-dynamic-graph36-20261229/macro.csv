@@ -1,0 +1,13 @@
+model,method,dataset,rounds,answers,accuracy_pct,total_tokens_per_question,vanilla_accuracy_delta_pp,vanilla_tokens_saved_pct,campaign,release_digest
+qwen3-32b,Vanilla,macro_5,3,2394,78.091717,7311.145193,0.0,0.0,paper02_etcrc_dynamic_graph36_v1,e52b5cdb12d0dfc96b53a36acbcb8050eb543bb001a707469e9437e6cf27fa7a
+qwen3-32b,NoThinking,macro_5,3,2394,52.676229,3923.987531,-25.415488,52.388281,paper02_etcrc_dynamic_graph36_v1,e52b5cdb12d0dfc96b53a36acbcb8050eb543bb001a707469e9437e6cf27fa7a
+qwen3-32b,TALE-EP,macro_5,3,2394,76.176902,6548.735376,-1.914815,12.985166,paper02_etcrc_dynamic_graph36_v1,e52b5cdb12d0dfc96b53a36acbcb8050eb543bb001a707469e9437e6cf27fa7a
+qwen3-32b,DEER,macro_5,3,2394,74.642761,6866.248931,-3.448956,8.173319,paper02_etcrc_dynamic_graph36_v1,e52b5cdb12d0dfc96b53a36acbcb8050eb543bb001a707469e9437e6cf27fa7a
+qwen3-32b,CGRS,macro_5,3,2394,76.236229,9753.155046,-1.855488,-33.194505,paper02_etcrc_dynamic_graph36_v1,e52b5cdb12d0dfc96b53a36acbcb8050eb543bb001a707469e9437e6cf27fa7a
+qwen3-32b,ETCRC,macro_5,3,2394,75.009091,6758.190463,-3.082626,8.254127,paper02_etcrc_dynamic_graph36_v1,e52b5cdb12d0dfc96b53a36acbcb8050eb543bb001a707469e9437e6cf27fa7a
+qwq-32b,Vanilla,macro_5,3,2394,76.793199,7341.704294,0.0,0.0,paper02_etcrc_dynamic_graph36_v1,e52b5cdb12d0dfc96b53a36acbcb8050eb543bb001a707469e9437e6cf27fa7a
+qwq-32b,NoThinking,macro_5,3,2394,71.667879,8326.493343,-5.12532,-11.318117,paper02_etcrc_dynamic_graph36_v1,e52b5cdb12d0dfc96b53a36acbcb8050eb543bb001a707469e9437e6cf27fa7a
+qwq-32b,TALE-EP,macro_5,3,2394,73.094074,7595.792465,-3.699125,-3.028129,paper02_etcrc_dynamic_graph36_v1,e52b5cdb12d0dfc96b53a36acbcb8050eb543bb001a707469e9437e6cf27fa7a
+qwq-32b,DEER,macro_5,3,2394,73.060135,7000.375913,-3.733064,6.389643,paper02_etcrc_dynamic_graph36_v1,e52b5cdb12d0dfc96b53a36acbcb8050eb543bb001a707469e9437e6cf27fa7a
+qwq-32b,CGRS,macro_5,3,2394,75.177441,9768.097399,-1.615758,-31.47425,paper02_etcrc_dynamic_graph36_v1,e52b5cdb12d0dfc96b53a36acbcb8050eb543bb001a707469e9437e6cf27fa7a
+qwq-32b,ETCRC,macro_5,3,2394,72.200269,6270.635446,-4.592929,16.279792,paper02_etcrc_dynamic_graph36_v1,e52b5cdb12d0dfc96b53a36acbcb8050eb543bb001a707469e9437e6cf27fa7a
