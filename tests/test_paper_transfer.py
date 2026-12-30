@@ -119,7 +119,10 @@ class DeliveryTests(unittest.TestCase):
     def test_selected_dependency_closure(self):
         from unittest.mock import patch
         from runner.paper_store import resolve_config,matrix_path,put,digest,file_hash
-        row=resolve_config('qwen3-8b','tree','pca32_hidden',3)
+        # Exercise archived PCA dependencies without scheduling a retired configuration.
+        base=resolve_config('qwen3-8b','tree')
+        row=dict(base,feature_family='pca32_hidden',
+                 controller_dir=base['controller_dir'].replace('full_hidden','pca32_hidden'))
         arch=matrix_path(self.src,row['train_archive'])
         fit=matrix_path(self.src,row['controller_dir'])/'fit'
         ids=['q']
@@ -170,7 +173,8 @@ class DeliveryTests(unittest.TestCase):
         entry=str((fit/'selected.json').relative_to(self.src))
         spec=dict(panels=dict(train_ids_sha256=digest(ids),train_rows_sha256=col['panel_sha256']),
                   training=dict(seed=5,controller_method=recipe()['method'],utility_length_denominator=40960))
-        with patch('runner.paper_store.contract',return_value=spec):
+        with patch('runner.paper_store.contract',return_value=spec),patch(
+                'runner.paper_store.csv_rows',return_value=[row]):
             manifest=export_bundle(self.src,self.bundle,[entry],**self.identity)
             for required in [receipt,view,orig,transform,transforms/'identity.json',arch/'manifest.json',fit/'prep.npz',self.src/seal]:
                 self.assertIn(str(required.relative_to(self.src)),manifest['objects'])

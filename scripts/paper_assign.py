@@ -8,11 +8,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src'))
 from runner.paper_store import canonical, contract, csv_rows, digest, file_hash, lock, once, safe_id
 from runner.paper_repeats import REPEATS
+from runner.paper_campaign import SIZES
 from runner.profiles import PAPER_MODELS
 
 CLI_METHOD = {'ETCRC':'tree','AlwaysSuppress':'as','RandomSuppress-0.5':'random','Vanilla':'vanilla',
               'TALE-EP':'tale','DEER':'deer','CGRS':'cgrs','NoThinking':'nothinking'}
-DATASETS = ('MATH500','AMC23','AIME24','AIME25','GPQA_D')
+DATASETS = tuple(SIZES)
 
 
 def jobs(stage, model=None):

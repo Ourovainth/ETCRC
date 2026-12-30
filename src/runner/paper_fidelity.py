@@ -137,7 +137,7 @@ def head_fixtures(cfg):
 
 def author_cases(model,method,tok):
     cases=[]
-    for dataset in ('AIME25','GPQA_D'):
+    for dataset in ('AIME24','GPQA_D'):
         r,calls=author_fixture(model,method,dataset,tok=tok)
         expected=[0,1,0] if method=='DEER' else [0,5,0,0]
         check(r['termination']=='EOS' and [c['probe'] for c in calls]==expected,'Unexpected author states')
@@ -154,19 +154,19 @@ def author_cases(model,method,tok):
         check(sum(len(c['tokens']) for c in calls if c['probe'])==r['G_probe'] and
               sum(len(c['tokens']) for c in calls if not c['probe'])==r['G_main'],'Author ledger mismatch')
         cases.append(dict(case=dataset,requests=calls,observations=r['author_events'],terminal=r['author_terminal']))
-    r,c=author_fixture(model,method,'AIME25',bare_eos=True,tok=tok)
+    r,c=author_fixture(model,method,'AIME24',bare_eos=True,tok=tok)
     check(r['termination']=='EOS' and c[0]['tokens'][-1]==tok.eos_token_id and len(c)==2 and c[1]['phase']=='answer'
           and r['G_main']==sum(len(x['tokens']) for x in c if not x['probe'])
           and r['G_probe']==sum(len(x['tokens']) for x in c if x['probe']), 'Bare EOS interrupted author flow')
     cases.append(dict(case='bare thinking EOS',requests=c,termination=r['termination']))
     if method=='DEER':
-        r,c=author_fixture(model,method,'AIME25',short=True,tok=tok)
+        r,c=author_fixture(model,method,'AIME24',short=True,tok=tok)
         check(r['termination']=='METHOD_CONFIDENCE_FAILURE','Undefined GM should be reported')
         cases.append(dict(case='one-row probe',termination=r['termination']))
-        r,c=author_fixture(model,method,'AIME25',probe_score=.1,low_loops=10,tok=tok)
+        r,c=author_fixture(model,method,'AIME24',probe_score=.1,low_loops=10,tok=tok)
         check(len([x for x in c if x['probe']])==10 and c[-2]['stop']==['</think>'], 'DEER judge boundary')
         cases.append(dict(case='ten judgments',stop_lists=[x['stop'] for x in c],main_tokens=r['G_main'],probe_tokens=r['G_probe']))
-        r,c=author_fixture(model,method,'AIME25',probe_score=.1,near=True,tok=tok)
+        r,c=author_fixture(model,method,'AIME24',probe_score=.1,near=True,tok=tok)
         check(len(c)==4 and len(c[0]['tokens'])>=9780 and c[2]['limit']==9830-len(c[0]['tokens'])
               and c[2]['phase']=='thinking' and r['transition_reason']=='natural', 'Unexpected DEER quota buffer')
         cases.append(dict(case='near quota',retokenized=r['author_terminal'][0]['retokenized_thinking_tokens'],

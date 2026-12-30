@@ -23,11 +23,11 @@ class FrozenOptions(unittest.TestCase):
         self.assertEqual(rows['GPQA-D:DEER:168']['new_option_order'][3],3)
         self.assertNotEqual(norm('L^2'),norm('l^2'))
     def test_real_roundtrip_and_tampering(self):
-        src=ROOT/'data/evaluation.jsonl'
-        if not src.is_file():self.skipTest('Install legacy panel to run full-source check')
+        src=ROOT/'data'/self.rev['legacy_evaluation_file']
+        if not src.is_file():self.skipTest('Install paper panel to run full-source check')
         raw=src.read_bytes();new=rebuild(raw,self.manifest)
         oldq=list(map(json.loads,raw.splitlines()));newq=list(map(json.loads,new.splitlines()))
-        self.assertEqual(len(newq),798);self.assertEqual([x['question_id'] for x in oldq],[x['question_id'] for x in newq])
+        self.assertEqual(len(newq),768);self.assertEqual([x['question_id'] for x in oldq],[x['question_id'] for x in newq])
         for a,b,lo,ln in zip(oldq,newq,raw.splitlines(keepends=True),new.splitlines(keepends=True),strict=True):
             if a['dataset']!='gpqa':
                 self.assertEqual(lo,ln);continue
@@ -41,6 +41,21 @@ class FrozenOptions(unittest.TestCase):
             out.write_bytes(b'other')
             with self.assertRaises(ValueError):materialize(tmp,PAPER_DIR,self.panels)
             self.assertEqual(out.read_bytes(),b'other')
+        # An older installation needs no downloads or writes to evaluate the retained rows.
+        from runner.paper_gpqa import evaluation_rows
+        with tempfile.TemporaryDirectory() as tmp:
+            spec=contract()
+            previous=Path(tmp)/'evaluation.jsonl'
+            installed=Path(tmp)/'evaluation.gpqa-options-v2.jsonl'
+            extra=b'{"dataset":"aime25","question_id":"retired"}\n'
+            previous.write_bytes(raw+extra)
+            installed.write_bytes(new+extra)
+            self.assertEqual(evaluation_rows(tmp,PAPER_DIR,spec),newq)
+            self.assertEqual(set(Path(tmp).iterdir()),{previous,installed})
+            self.assertEqual(previous.read_bytes(),raw+extra)
+            self.assertEqual(installed.read_bytes(),new+extra)
+            installed.write_bytes(extra+new.split(b'\n',1)[1])
+            with self.assertRaises(ValueError):evaluation_rows(tmp,PAPER_DIR,spec)
         m=deepcopy(self.manifest); row=next(iter(m['rows'].values()))
         row['new_reference']=LETTERS[(LETTERS.index(row['new_reference'])+1)%4]
         with self.assertRaises(ValueError):rebuild(raw,m)

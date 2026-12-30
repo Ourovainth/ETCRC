@@ -45,6 +45,37 @@ def obtain(path,url,digest,offline):
             temp.unlink(missing_ok=True)
 
 
+def prepare_evaluation(data, sources, inventory, cfg, offline, check):
+    """Build only the frozen paper rows. Never fetch or overwrite historical panels."""
+    from runner.paper_gpqa import retained_rows
+    from runner.paper_store import atomic, json_rows
+    rev = cfg['panels']['gpqa_options_revision']
+    path = data/rev['legacy_evaluation_file']
+    if not check and not path.exists():
+        previous = data/'evaluation.jsonl'
+        if previous.is_file():
+            raw = retained_rows(previous, cfg['dataset_aliases'])
+        else:
+            loaded = {}
+            lines = []
+            for name, index, meta in inventory['rows']['evaluation']:
+                if meta['dataset'] not in cfg['dataset_aliases']:
+                    continue
+                if name not in loaded:
+                    item = inventory['sources'][name]
+                    obtain(sources/name, item['url'], item['sha256'], offline)
+                    loaded[name] = json_rows(sources/name)
+                row = loaded[name][index]
+                q = dict(question_id=meta['question_id'], question=row['problem'],
+                         reference=str(row['answer']), dataset=meta['dataset'])
+                lines.append(json.dumps(q, ensure_ascii=False)+'\n')
+            raw = ''.join(lines).encode()
+        if hashlib.sha256(raw).hexdigest() != rev['legacy_evaluation_sha256']:
+            raise ValueError('Paper evaluation source differs from the frozen four benchmarks')
+        atomic(path, raw)
+    verify(path, rev['legacy_evaluation_sha256'])
+
+
 def data_assets(data,sources,offline,check):
     cfg=read(PAPER_DIR/'protocol.json')
     for name,digest in cfg['artifacts'].items():
@@ -52,15 +83,9 @@ def data_assets(data,sources,offline,check):
     for key in ('e5_candidate_pool','e6_timing'):
         item=cfg['panels'][key]
         verify(PAPER_DIR/item['file'],item['sha256'])
-    refs=read(ROOT/'configs/data_sources.json')['sources']
-    panels=read(ROOT/'configs/panels.json')
-    valid=all((data/n).is_file() and checksum(data/n)==d for n,d in panels.items())
-    if not valid and not check:
-        if offline:
-            for name,v in refs.items(): verify(sources/name,v['sha256'])
-        from prepare_downloads import prepare_data
-        prepare_data(sources,data)
-    for name,digest in panels.items(): verify(data/name,digest)
+    inventory=read(ROOT/'configs/data_sources.json')
+    refs=inventory['sources']
+    prepare_evaluation(data,sources,inventory,cfg,offline,check)
     from runner.paper_gpqa import materialize
     paper_panel=materialize(data,PAPER_DIR,cfg['panels'],check=check)
     from runner.paper_audits import verify_indices

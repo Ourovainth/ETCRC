@@ -3,5 +3,16 @@
   "base_source_digest": "657312f45e027fcd99646a3bd2c592e3eb3cfce67a7bca9efd67dd5d799ed11c",
   "reduced_source_digest": "f832f72009bcb68949602e7e60a9f8fd8bd86a8918cb38cddfae54d01450e563",
   "reduced_commit": "5842937594b9141d19ff962ffd1825a3140fcc5c",
-  "stream_source_digest": "b1763aee133b8aea2da217c55f6bcaf7e1fdbac84b86ac3ffe1723558519b7ae"
+  "stream_source_digest": "b1763aee133b8aea2da217c55f6bcaf7e1fdbac84b86ac3ffe1723558519b7ae",
+  "four_benchmarks": {
+    "base_commit": "97dc6c3afd184fbd551102c7800ee17c6ca54f53",
+    "base_source_digest": "1889867e0a6780343da6f005f631f4660284bfe11ec1ed3a568a7c7a2a71b515",
+    "source_digest": "94ccecd8ddcf6a3d429eb78de32d1e89449e5042a7162769aab0e54fe210407f",
+    "base_fidelity_environment": {
+      "numpy": "2.2.6",
+      "python": "3.11.18",
+      "torch": "2.8.0+cu128",
+      "transformers": "4.55.4"
+    }
+  }
 }

@@ -34,7 +34,7 @@ def summarize(root):
         c = configs[cfg]
         if row['method'] != c['method'] or row['model_key'] != c['model_key']:
             raise ValueError('Inconsistent baseline identity')
-        if c['method'] not in BASELINES or r == 4:
+        if c['method'] not in BASELINES or r == 4 or ds not in SIZES:
             continue
         n = SIZES[ds]
         bucket = groups[cfg, ds]

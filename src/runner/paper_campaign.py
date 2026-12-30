@@ -23,8 +23,8 @@ from .profiles import PAPER_DIR,PAPER_MODELS,ROOT,paper_config
 
 METHODS=('tree','vanilla','as','random','nothinking','tale','deer','cgrs')
 TOOLS=('plan','doctor','collect','fit','validate','select','e5','e6','status','report','export','import','fidelity','review')
-FAMILIES=('full_hidden','cheap','pca32_hidden','pca32_hidden_plus_cheap')
-SIZES={'MATH500':500,'AMC23':40,'AIME24':30,'AIME25':30,'GPQA_D':198}
+FAMILIES=('full_hidden',)
+SIZES={'MATH500':500,'AMC23':40,'AIME24':30,'GPQA_D':198}
 
 
 def _indices(value):
@@ -70,12 +70,12 @@ def options():
 
 def panels(data,spec):
     from collections import Counter
-    from .paper_gpqa import materialize
+    from .paper_gpqa import evaluation_rows
     from .paper_panels import check_splits
-    paths=[Path(data)/spec['panels']['collection_file'],materialize(data,PAPER_DIR,spec['panels'],check=True)]
-    if [file_hash(p) for p in paths]!=[spec['panels'][k+'_sha256'] for k in ('collection','evaluation')]:
+    collection=Path(data)/spec['panels']['collection_file']
+    if file_hash(collection)!=spec['panels']['collection_sha256']:
         raise ValueError('Wrong question panel bytes')
-    c,e=[json_rows(p) for p in paths]
+    c,e=json_rows(collection),evaluation_rows(data,PAPER_DIR,spec)
     check_splits(c,e,spec['panels'])
     train=[x for x in c if x['partition']=='train']
     valid=[dict(x,dataset='math') for x in c if x['partition']=='validation']
@@ -307,7 +307,7 @@ def generate_cells(a,root,row,lock,rt,valid,tests,validation=False,all_options=F
 
 def _tree_row(a):
     # A collection lease names the physical archive, which can be deeper
-    # than the E1 training view (Qwen3-8B still collects K4 for E1/E3).
+    # than the E1 training view (Qwen3-8B still collects K4 for E1).
     if a.command=='collect' and not a.e4 and a.feature=='full_hidden' and a.depth!=3:
         main=resolve_config(a.model,'tree')
         if main['train_archive'].endswith(f'/k{a.depth}'):
@@ -320,8 +320,8 @@ def run(a):
     if a.command in ('plan','status'):
         # Historical campaigns may still contain results for retired configurations.
         rows=csv_rows('RUN_MATRIX.csv')
-        completed=sum(1 for row in rows for r in REPEATS
-                      for _ in matrix_path(root,row['output_dir']).glob(f'*/r{r:02d}/shards/*/COMPLETE.json'))
+        completed=sum(1 for row in rows for ds in SIZES for r in REPEATS
+                      for _ in test_folder(root,row,ds,r).glob('shards/*/COMPLETE.json'))
         info=dict(campaign=str(root),expected=spec['expected'],repeat_ids=list(REPEATS),
                   engine_seeds=list(SEEDS),complete_test_shards=completed)
         if a.command=='status':
@@ -387,7 +387,7 @@ def run(a):
         from .paper_tree import collect,fit
         cd=controller(root,row); col=matrix_path(root,row['train_archive'])
         # Fitting verifies the physical inputs. Validation verifies the sealed fit.
-        # A resume or a new feature arm need not rescan the same carriers first.
+        # A resume need not rescan the same carriers first.
         needs_fit=a.command=='tree' and not (cd/'fit'/'models.json').is_file()
         if a.command=='collect' or (needs_fit and any(not (col/f'{i:04d}'/'result.json').is_file() for i in range(len(train)))):
             cfg=paper_config(rt,a.model,'collect_ratio06_b16384')

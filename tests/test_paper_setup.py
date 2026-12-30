@@ -13,6 +13,33 @@ spec.loader.exec_module(assets)
 
 
 class SetupTest(unittest.TestCase):
+    def test_paper_panel_fetches_only_active_sources_and_preserves_previous_panel(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)
+            raw=root/'active.jsonl'
+            raw.write_text('{"problem":"1+1","answer":2}\n')
+            keep={'question_id':'a','dataset':'aime'}
+            other={'question_id':'b','dataset':'aime25'}
+            rows=[('unavailable.jsonl',0,other),(raw.name,0,keep)]
+            inventory=dict(rows=dict(evaluation=rows),sources={raw.name:dict(url='',sha256=assets.checksum(raw))})
+            expected=(json.dumps(dict(question_id='a',question='1+1',reference='2',dataset='aime'))+'\n').encode()
+            panel=root/'four.jsonl'
+            revision=dict(legacy_evaluation_file=panel.name,legacy_evaluation_sha256=hashlib.sha256(expected).hexdigest())
+            cfg=dict(dataset_aliases={'aime':'AIME24'},panels=dict(gpqa_options_revision=revision))
+            assets.prepare_evaluation(root,root,inventory,cfg,offline=True,check=False)
+            self.assertEqual(panel.read_bytes(),expected)
+            panel.unlink()
+            previous=root/'evaluation.jsonl'
+            frozen=json.dumps(other).encode()+b'\n'+expected
+            previous.write_bytes(frozen)
+            assets.prepare_evaluation(root,root,{},cfg,offline=True,check=False)
+            self.assertEqual(panel.read_bytes(),expected)
+            self.assertEqual(previous.read_bytes(),frozen)
+            panel.unlink()
+            previous.write_bytes(frozen.replace(b'1+1',b'1+2'))
+            with self.assertRaises(ValueError):assets.prepare_evaluation(root,root,{},cfg,offline=True,check=False)
+            self.assertFalse(panel.exists())
+
     def test_verified_shards_reject_mismatched_tensor_index_and_corruption(self):
         with tempfile.TemporaryDirectory() as td:
             root=Path(td)

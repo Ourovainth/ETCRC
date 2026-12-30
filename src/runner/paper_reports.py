@@ -146,12 +146,12 @@ def comparisons(cell,baseline,name):
 
 
 def macro_average(bydataset):
-    if set(bydataset)!=set(SIZES):raise ValueError('five completed datasets required')
+    if set(bydataset)!=set(SIZES):raise ValueError(f'All {len(SIZES)} completed datasets required')
     values=list(bydataset.values())
     keys=['accuracy_pct','total_tokens_per_question','utility','truncation_rate',*(k+'_per_question' for k in COSTS)]
     keys+=[k for k in ESTIMATE_RATES if k in values[0]]
     keys+=[k for k in values[0] if k.endswith(('_delta_pp','_saved_pct')) or k=='compression_rate_pct']
-    out={k:sum(v[k] for v in values)/5 if all(v.get(k) is not None for v in values) else None for k in keys}
+    out={k:sum(v[k] for v in values)/len(values) if all(v.get(k) is not None for v in values) else None for k in keys}
     for k in ('legal_events','actual_S','requested_S','no_event_questions','questions'):
         out[k]=sum(v[k] for v in values)
     for name in (*ESTIMATE_COUNTS, *('transition_'+v for v in TRANSITIONS)):
@@ -335,7 +335,7 @@ def _build(root,campaign,lock,evaluation_rows,valid=None):
                 rounds.append(data);record['raw'].append(data)
             if len(rounds)==N_REPEATS:dsdata[cfg,ds]=summarize_dataset(rounds)
     stages={}
-    for stage in ('E1','E2','E3','E4'):
+    for stage in ('E1','E2','E4'):
         path=root/'reports'/stage
         path.mkdir(parents=True,exist_ok=True)
         refs=[];raw=[];datasets=[];macros=[];missing=[];selection_rows=[]
@@ -355,10 +355,9 @@ def _build(root,campaign,lock,evaluation_rows,valid=None):
                 cell=dict(dsdata[cfg,ds])
                 vanilla=owners.get(('E1',row['model_key'],'Vanilla','none',''))
                 comparisons(cell,dsdata.get((vanilla,ds)),'vanilla')
-                if stage in ('E3','E4'):
+                if stage=='E4':
                     # Only the E4 K3 controller is fitted to the shared depth-ablation archive.
-                    main_owner='E4' if stage=='E4' else 'E1'
-                    main=owners.get((main_owner,row['model_key'],'ETCRC','full_hidden','3'))
+                    main=owners.get(('E4',row['model_key'],'ETCRC','full_hidden','3'))
                     comparisons(cell,dsdata.get((main,ds)),'full_hidden_k3')
                 complete[ds]=cell;datasets.append(dict(info,dataset=ds,**cell))
             if set(complete)==set(SIZES):macros.append(dict(info,**macro_average(complete)))
@@ -381,7 +380,7 @@ def _build(root,campaign,lock,evaluation_rows,valid=None):
                   complete_rounds=len(raw),gaps=len(missing),accuracy_units='percent',token_units='generated tokens per question',
                   utility=f'accuracy_pct / 100 - total_tokens_per_question / {PAPER_DEN}',
                   compression_rate_pct='100 * mean tokens / Vanilla mean tokens within each dataset',
-                  savings='equal-weight average of within-dataset percentages',macro='equal weights across five datasets',
+                  savings='equal-weight average of within-dataset percentages',macro=f'equal weights across {len(SIZES)} datasets',datasets=list(SIZES),
                   command=f'python paper.py report --campaign {campaign}')
         put(path/'summary.json',meta)
         stages[stage]=meta

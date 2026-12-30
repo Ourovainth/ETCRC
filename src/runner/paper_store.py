@@ -141,8 +141,6 @@ def release(root):
     obj=dict(schema='etcrc-paper-release-v2',source_digest=digest(sources),inputs=sources,protocol_version=spec['schema_version'])
     path=Path(root)/'release'/'lock.json'
     if path.is_file() and (prior:=read(path)) != obj:
-        # E1--E5 retain the exact scientific keys of both approved DEER releases.
-        # Keep the old lock (and prior scope record) usable by live old workers.
         scope = read(ROOT/'release'/'paper-scope.json')
         base, reduced = scope['base_source_digest'], scope['reduced_source_digest']
 
@@ -151,6 +149,14 @@ def release(root):
                 return False
             actual = digest(record['inputs'])
             return actual in allowed and record == dict(obj, source_digest=actual, inputs=record['inputs'])
+
+        # A pure panel reduction keeps all retained question slices and IDs unchanged.
+        # Bind both code versions exactly, and never rewrite an existing campaign lock.
+        four = scope.get('four_benchmarks')
+        if (four and obj['source_digest']==four['source_digest']
+                and matches(prior, (four['base_source_digest'],))):
+            once(path.with_name('four-benchmarks.json'), obj)
+            return prior['source_digest']
 
         if obj['source_digest'] == scope['stream_source_digest'] and matches(prior, (base, reduced)):
             previous = path.with_name('scope.json')

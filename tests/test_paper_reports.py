@@ -18,9 +18,9 @@ class ReportTests(unittest.TestCase):
                 op('other', 5, 3), dict(elapsed_seconds=7, execution=dict(tp=1))]
         self.assertAlmostEqual(reports._attempt_gpu_hours(rows)*3600, 14+4+3+7)
 
-    def test_three_rounds_five_datasets_shared_refs(self):
-        sizes={'MATH500':2,'AMC23':1,'AIME24':1,'AIME25':1,'GPQA_D':1}
-        alias=dict(zip(('math','amc','aime','aime25','gpqa'),sizes))
+    def test_three_rounds_four_datasets_shared_refs(self):
+        sizes={'MATH500':2,'AMC23':1,'AIME24':1,'GPQA_D':1}
+        alias=dict(zip(('math','amc','aime','gpqa'),sizes))
         panel=[dict(dataset=d,question_id=f'{d}/{i}') for d,k in alias.items() for i in range(sizes[k])]
         vanilla=next(r for r in csv_rows('RUN_MATRIX.csv') if r['model_key']=='qwen3-4b' and r['method']=='Vanilla')
         suppress=next(r for r in csv_rows('RUN_MATRIX.csv') if r['model_key']=='qwen3-4b' and r['method']=='AlwaysSuppress')
@@ -46,22 +46,26 @@ class ReportTests(unittest.TestCase):
             import shutil
             source=folder(root,vanilla,'MATH500',3)
             shutil.copytree(source,source.with_name('r04'))
+            shutil.copytree(source,folder(root,vanilla,'AIME25',3))
             out=reports.build(root,'campaign','lock',panel)
+            self.assertEqual(set(out['stages']),{'E1','E2','E4'})
+            self.assertFalse((root/'reports/E3').exists())
+            self.assertEqual(out['stages']['E1']['datasets'],list(sizes))
             e1=json_rows(root/'reports/E1/macro.jsonl')[0]
-            self.assertEqual(e1['accuracy_pct'],20)
-            self.assertAlmostEqual(e1['total_tokens_per_question'],3.6)
-            self.assertAlmostEqual(e1['utility'],.2-3.6/40960)
+            self.assertEqual(e1['accuracy_pct'],25)
+            self.assertAlmostEqual(e1['total_tokens_per_question'],4)
+            self.assertAlmostEqual(e1['utility'],.25-4/40960)
             for level in ('rounds','datasets'):
                 for rec in json_rows(root/f'reports/E1/{level}.jsonl'):
                     self.assertAlmostEqual(rec['utility'],rec['accuracy_pct']/100-rec['total_tokens_per_question']/40960)
-            self.assertEqual(out['unique_answers_in_complete_rounds'],36)
-            self.assertEqual(out['unique_complete_rounds'],30)
-            self.assertEqual(e1['questions'],18)
+            self.assertEqual(out['unique_answers_in_complete_rounds'],30)
+            self.assertEqual(out['unique_complete_rounds'],24)
+            self.assertEqual(e1['questions'],15)
             self.assertEqual(json_rows(root/'reports/E2/missing.jsonl'),[])
             e2=json_rows(root/'reports/E2/macro.jsonl')[1]
-            self.assertEqual(e2['vanilla_tokens_saved_pct'],58)
+            self.assertEqual(e2['vanilla_tokens_saved_pct'],60)
             self.assertEqual(e1['compression_rate_pct'],100)
-            self.assertEqual(e2['compression_rate_pct'],42)
+            self.assertEqual(e2['compression_rate_pct'],40)
             math = next(x for x in json_rows(root/'reports/E2/datasets.jsonl')
                         if x['method']=='AlwaysSuppress' and x['dataset']=='MATH500')
             self.assertEqual(math['compression_rate_pct'],10)
@@ -71,15 +75,15 @@ class ReportTests(unittest.TestCase):
             self.assertEqual(e2['suppression_rate'],1)
             e1refs=json_rows(root/'reports/E1/refs.jsonl')
             e2refs=json_rows(root/'reports/E2/refs.jsonl')
-            self.assertEqual(len(e1refs),15)
-            self.assertEqual(len(e2refs),30)
+            self.assertEqual(len(e1refs),12)
+            self.assertEqual(len(e2refs),24)
             self.assertFalse(any('/r04/' in r['path'] for r in e2refs))
             self.assertEqual(e1refs,[r for r in e2refs if r['generation_owner']=='E1'])
             from runner.paper_store import put
             put(root/'conflicts/test.json',dict(conflicts=[str((folder(root,suppress,'AIME24',1)/'shards/s0000/grades.jsonl').relative_to(root))]))
             out=reports.build(root,'campaign','lock',panel)
             self.assertEqual(out['stages']['E2']['macro_cells'],1)
-            self.assertEqual(out['stages']['E2']['dataset_cells'],9)
+            self.assertEqual(out['stages']['E2']['dataset_cells'],7)
             gaps=json_rows(root/'reports/E2/missing.jsonl')
             self.assertEqual([(r['dataset'],r['repeat']) for r in gaps],[('AIME24',1)])
 
@@ -94,7 +98,7 @@ class ReportTests(unittest.TestCase):
         from runner.paper_store import file_hash,put
         model='deepseek-r1-distill-qwen-7b'
         rows=[r for r in csv_rows('RUN_MATRIX.csv') if r['model_key']==model and
-              r['feature_family'] in ('full_hidden','cheap')]
+              r['feature_family']=='full_hidden']
         sizes={ds:1 for ds in reports.SIZES}
         panel=[dict(dataset=d,question_id=d) for d in reports.contract()['dataset_aliases']]
         def verify(root,row,*args):
@@ -118,12 +122,11 @@ class ReportTests(unittest.TestCase):
                 owner=row['experiment_owner'];depth=int(row['train_depth'])
                 fit=fits[owner,depth]=reports.controller(root,row)/'fit'
                 for name in ('chosen.pt','selected.json','models.json'):put(fit/name,row['config_id'])
-                scores[row['config_id']]={'E1':(1,10),'E3':(0,2),'E4':(int(depth!=3),depth+1)}[owner]
+                scores[row['config_id']]={'E1':(1,10),'E4':(int(depth!=3),depth+1)}[owner]
             reports.build(root,'campaign','lock',panel)
             def macro(stage):return json_rows(root/f'reports/{stage}/macro.jsonl')
             self.assertEqual([r['generation_owner'] for r in macro('E1')],['E1'])
-            cheap=next(r for r in macro('E3') if r['feature_family']=='cheap')
-            self.assertEqual((cheap['full_hidden_k3_accuracy_delta_pp'],cheap['full_hidden_k3_tokens_saved_pct']),(-100,80))
+            self.assertFalse((root/'reports/E3').exists())
             depth={int(r['train_depth']):r for r in macro('E4')}
             self.assertEqual(set(depth),{1,2,3,4,5})
             self.assertTrue(all(r['generation_owner']=='E4' for r in depth.values()))
@@ -137,13 +140,12 @@ class ReportTests(unittest.TestCase):
             reports.build(root,'campaign','lock',panel)
             self.assertEqual(len(macro('E4')),4)
             self.assertTrue(all(r['full_hidden_k3_accuracy_delta_pp'] is None for r in macro('E4')))
-            self.assertEqual(len(macro('E3')),2)
-            # An E4-only campaign must not supply an E1 controller to E3, E5 or E6.
+            # An E4-only campaign must not supply an E1 controller to E5 or E6.
             put(fits['E4',3]/'selected.json',{})
             (fits['E1',3]/'selected.json').unlink()
             reports.build(root,'campaign','lock',panel)
             self.assertEqual(len(macro('E4')),5)
-            self.assertIsNone(macro('E3')[0]['full_hidden_k3_tokens_saved_pct'])
+            self.assertEqual(macro('E1'),[])
             self.assertNotIn(model,audits.call_args.kwargs['checkpoints'])
             self.assertEqual(offline.call_count,2)
 
@@ -255,6 +257,7 @@ class PreviousReportTests(unittest.TestCase):
                   truncation_rate=0,legal_events=0,requested_S=0,actual_S=0,no_event_questions=n,
                   main_budget_truncations=0,main_calls=n,probe_calls=0,estimate_calls=0)
              for d,n in old.SIZES.items() for r in (1,2,3,4)]
+        raw.append(dict(raw[0],dataset='AIME25'))
         raw.append(dict(raw[0],model_key='deepseek-r1-distill-qwen-14b',
                         config_id='DeepSeek-R1-Distill-Qwen-14B__Vanilla'))
         with tempfile.TemporaryDirectory() as t,patch.object(old,'digest',return_value=old.PREVIOUS):

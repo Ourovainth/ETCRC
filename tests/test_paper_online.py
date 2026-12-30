@@ -48,7 +48,7 @@ class OnlineTests(unittest.TestCase):
         for model in ('qwen3-8b','deepseek-r1-distill-llama-8b'):
             for method in ('DEER','CGRS'):
                 with self.subTest(model=model,method=method):
-                    result,calls=author_fixture(model,method,'AIME25',bare_eos=True)
+                    result,calls=author_fixture(model,method,'AIME24',bare_eos=True)
                     self.assertEqual(calls[0]['tokens'],Tokens().encode('x[EOS]'))
                     self.assertEqual([c['phase'] for c in calls], ['thinking','answer'])
                     self.assertEqual(result['transition_reason'],'thinking_eos')
@@ -61,7 +61,7 @@ class OnlineTests(unittest.TestCase):
                                     ('CGRS','baseline58.cgrs_complete_v3.checked_certainty',MemoryError)]:
             with self.subTest(method=method),patch(target,side_effect=error('test failure')):
                 with self.assertRaisesRegex(RuntimeError,'test failure'):
-                    author_fixture('qwen3-8b',method,'AIME25')
+                    author_fixture('qwen3-8b',method,'AIME24')
 
     def test_warmed_author_avoids_source_reads_compilation_and_output_directories(self):
         for method in ('DEER','CGRS'):
@@ -86,7 +86,7 @@ class OnlineTests(unittest.TestCase):
     def test_deer_both_author_programs_and_datasets(self):
         for model in ["qwen3-8b","r1-distill-llama-8b"]:
             if model not in PAPER_MODELS: model=next(k for k in PAPER_MODELS if "llama" in k)
-            for dataset in ["AIME25","GPQA_D"]:
+            for dataset in ["AIME24","GPQA_D"]:
                 with self.subTest(model=model,dataset=dataset):
                     r,calls=author_fixture(model,"DEER",dataset)
                     self.assertEqual(r['termination'],'EOS')
@@ -100,12 +100,12 @@ class OnlineTests(unittest.TestCase):
         r,c=author_fixture('qwen3-4b','DEER','GPQA_D',marker=False)
         self.assertEqual([e['value'] for e in r['author_events'] if e['kind']=='deer_confidence'],[0.])
         self.assertEqual([x['probe'] for x in c],[0,1,0,0])
-        r,_=author_fixture('qwen3-4b','DEER','AIME25',short=True)
+        r,_=author_fixture('qwen3-4b','DEER','AIME24',short=True)
         self.assertEqual(r['termination'],'METHOD_CONFIDENCE_FAILURE')
 
     def test_cgrs_authors_gate_thinking_and_answer(self):
         for model in ['qwen3-8b',next(k for k in PAPER_MODELS if 'llama' in k)]:
-            for dataset in ('GPQA_D','AIME25'):
+            for dataset in ('GPQA_D','AIME24'):
                 r,c=author_fixture(model,'CGRS',dataset)
                 self.assertEqual(r['termination'],'EOS')
                 self.assertEqual([x['probe'] for x in c],[0,5,0,0])
@@ -126,7 +126,7 @@ class DispatchTests(unittest.TestCase):
             def apply_chat_template(self,msgs,**kw):
                 return self.encode(msgs[-1]['content']+'<|im_start|>assistant\n')
         tok=T()
-        jobs=[dict(question_id=str(i),question='sum '+str(i),dataset='AIME25') for i in range(7)]
+        jobs=[dict(question_id=str(i),question='sum '+str(i),dataset='AIME24') for i in range(7)]
         class Engine:
             def __init__(self):
                 self.pending={}

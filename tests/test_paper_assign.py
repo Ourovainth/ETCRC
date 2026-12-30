@@ -11,7 +11,7 @@ from runner.paper_campaign import options, main, _tree_row
 class StaticAssignments(unittest.TestCase):
     def test_disjoint_complete_matrix_and_retry(self):
         parser=options()
-        for stage,n,total in [('test',6120,143640),('validation',756,18900),('collect',160,4000)]:
+        for stage,n,total in [('test',4896,117504),('validation',432,10800),('collect',160,4000)]:
             first=list(assign('example',['b','a'],stage))
             retry=list(assign('example',['a','b'],stage,attempt=2))
             self.assertEqual((len(first),sum(r['expected_questions'] for r in first)),(n,total))
@@ -41,7 +41,7 @@ class StaticAssignments(unittest.TestCase):
                     self.assertTrue(r['train_archive'].endswith('/collection/'+'/'.join(pair)))
                 else:
                     self.assertEqual(r['config_id'],key['config_id'])
-            self.assertEqual(len(seen),8 if stage=='collect' else 21)
+            self.assertEqual(len(seen),8 if stage=='collect' else 12)
 
     def test_subset_rejects_duplicates_and_invalid_panels(self):
         for opts in (['--shards','0,0'], ['--shards','-1,0'], ['--shards','0,,2'],

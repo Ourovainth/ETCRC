@@ -54,7 +54,7 @@ class Session:
             spec.update(prefix_length=len(point["prefix_ids"]),expected_candidate=point["candidate"],
                         source_alternative=point["source_alternative"])
         if stream:
-            identity=["etcrc-paper-v0.2",self.seed,self.model_key,self.method,self.stage,self.q.get("paper_dataset") or {"gpqa":"GPQA_D","amc":"AMC23","aime":"AIME24","aime25":"AIME25","math":"MATH500"}.get(self.q["dataset"],self.q["dataset"]),self.q["question_id"],stream]
+            identity=["etcrc-paper-v0.2",self.seed,self.model_key,self.method,self.stage,self.q.get("paper_dataset") or {"gpqa":"GPQA_D","amc":"AMC23","aime":"AIME24","math":"MATH500"}.get(self.q["dataset"],self.q["dataset"]),self.q["question_id"],stream]
             cursor=self.cursors.get(stream,0)
             spec.update(identity=identity,cursor=cursor)
             if not cursor:

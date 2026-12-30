@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 import uuid
 
-from .paper_store import atomic, check_host, csv_rows, file_hash, lock, put, read
+from .paper_store import atomic, canonical, check_host, csv_rows, digest, file_hash, lock, put, read
 from .profiles import PAPER_MODELS, ROOT
 
 BASELINES = frozenset(('Vanilla', 'NoThinking', 'TALE-EP', 'DEER', 'CGRS'))
@@ -30,7 +30,26 @@ def _checked_record(folder):
     return json.loads(raw), {'record.json':h, 'SHA256SUMS':hashlib.sha256(sums).hexdigest()}
 
 
-def _validate_record(folder,reference,host_record,host,model,method,release):
+def _matches_fixture(root, live, reference, release):
+    # Runtime/package evidence is checked separately against the actual producer.
+    fixture = {k:v for k,v in live.items() if k not in ('release_digest','host_digest')}
+    fixture['environment'] = reference['environment']
+    if fixture == reference:
+        return True
+    # Sealed runs may contain the preceding release's adapter hashes and toy label.
+    # Require its entire original reference, byte for byte, from the approved lock.
+    scope = read(ROOT/'release/paper-scope.json').get('four_benchmarks')
+    if not scope or release != scope['base_source_digest']:
+        return False
+    prior = read(Path(root)/'release/lock.json')
+    if prior.get('source_digest') != release or digest(prior['inputs']) != release:
+        return False
+    fixture['environment'] = scope['base_fidelity_environment']
+    name = f"release/fidelity/{reference['model_key']}/{reference['method']}/record.json"
+    return hashlib.sha256(canonical(fixture)+b'\n').hexdigest() == prior['inputs'].get(name)
+
+
+def _validate_record(root,folder,reference,host_record,host,model,method,release):
     live,hashes=_checked_record(folder)
     profile=PAPER_MODELS[model]
     if (live.get('release_digest')!=release or live.get('host_digest')!=host or live.get('status')!='passed_cpu_fixtures'
@@ -39,8 +58,7 @@ def _validate_record(folder,reference,host_record,host,model,method,release):
             or not live.get('golden_fixtures') or not live.get('adapter_sha256')
             or not isinstance(live.get('environment'),dict)
             or not all(isinstance(live['environment'].get(k),str) and live['environment'][k] for k in reference['environment'])
-            or {k:v for k,v in live.items() if k not in ('environment','release_digest','host_digest')}
-            !={k:v for k,v in reference.items() if k!='environment'}):
+            or not _matches_fixture(root,live,reference,release)):
         raise ValueError(f'Failed or incompatible live fidelity record for {model} {method}')
     env=host_record.get('environment',{})
     for pkg,version in dict(env.get('packages',{}),python=env.get('python')).items():
@@ -70,7 +88,7 @@ def live_fidelity(root,model,method,release,hosts):
     out={}
     for host in sorted(hosts):
         host_record=check_host(root,host,release,model)
-        hashes=_validate_record(Path(root)/rel/host,reference,host_record,host,model,method,release)
+        hashes=_validate_record(root,Path(root)/rel/host,reference,host_record,host,model,method,release)
         out.update({str(rel/host/k):v for k,v in hashes.items()})
     return out
 
@@ -93,7 +111,7 @@ def ensure_fidelity(root,runtime,model,method,release):
     with lock(folder.parent/(host+'.lock')):
         reference=_reference(rel)
         if folder.exists():
-            _validate_record(folder,reference,host_record,host,model,method,release)
+            _validate_record(root,folder,reference,host_record,host,model,method,release)
         else:
             from .paper_fidelity import report
             with tempfile.TemporaryDirectory(dir=folder.parent) as tmp:
@@ -103,7 +121,7 @@ def ensure_fidelity(root,runtime,model,method,release):
                     rec,_=_checked_record(source)
                     put(source/'record.json',dict(rec,release_digest=release,host_digest=host))
                     atomic(source/'SHA256SUMS',(file_hash(source/'record.json')+'  record.json\n').encode())
-                    _validate_record(source,reference,host_record,host,model,method,release)
+                    _validate_record(root,source,reference,host_record,host,model,method,release)
                 except Exception:
                     if source.exists():
                         failed=folder.parent/'failures'/host

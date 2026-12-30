@@ -1,18 +1,18 @@
 # ETCRC · 论文实验与动态阈值控制器
 
-在新的 Linux GPU 主机上，用 `paper.py` 运行 **When Should a Reasoning Model Reconsider? Event-Triggered Counterfactual Reflection Control** 的实验。主方法用同一基础模型采集反事实树，从完整叶路径的效用训练一个读取全维 Hidden 的两层 MLP 和动态阈值，冻结后在五个数据集上评测。五集评测的每个配置运行三轮。
+在新的 Linux GPU 主机上，用 `paper.py` 运行 **When Should a Reasoning Model Reconsider? Event-Triggered Counterfactual Reflection Control** 的实验。主方法用同一基础模型采集反事实树，从完整叶路径的效用训练一个读取全维 Hidden 的两层 MLP 和动态阈值，冻结后在四个数据集上评测，每个配置运行三轮。
 
 **为新控制器使用独立实验目录。** 沿用 optimization-v1 的模型、提示、训练和验证题单、解码预算和基线。E2 仅覆盖 Qwen3-4B 和 Qwen3-8B。下方示例显式设置新 campaign `paper02_etcrc_dynamic_v1`，避免与原有实验混用。已有模型权重和原始题库可以复用。
 
-**统一判分**　训练树叶、验证选轮、五集测试、E5 的 S 续写和 E6 都通过同一个 [DEER 判分入口](src/runner/paper_grade.py) 调用独立的 `.venv-grade` 环境。E5 的 A 直接沿用本版 E1 的评分。训练按 MATH 规则读取完整可见作答，直接用判分结果作为路径奖励中的正确性标签。
+**统一判分**　训练树叶、验证选轮、四集测试、E5 的 S 续写和 E6 都通过同一个 [DEER 判分入口](src/runner/paper_grade.py) 调用独立的 `.venv-grade` 环境。E5 的 A 直接沿用本版 E1 的评分。训练按 MATH 规则读取完整可见作答，直接用判分结果作为路径奖励中的正确性标签。
 
-**三轮平均**　验证选轮、五集测试、E5 配对和 E6 计时共用第 1、2、3 轮，引擎种子依次为 `2026103005`、`2026103006`、`2026103007`。默认命令自动跑齐三轮，单独指定 `--repeat` 时只可选 1、2、3（E5 和 E6 自动执行全部三轮，不接受 `--repeat`）。逐集平均要求三轮齐全，五集平均给每个数据集相同权重。采树和拟合次数不变。
+**三轮平均**　验证选轮、四集测试、E5 配对和 E6 计时共用第 1、2、3 轮，引擎种子依次为 `2026103005`、`2026103006`、`2026103007`。默认命令自动跑齐三轮，单独指定 `--repeat` 时只可选 1、2、3（E5 和 E6 自动执行全部三轮，不接受 `--repeat`）。逐集平均要求三轮齐全，四集平均给每个数据集相同权重。采树和拟合次数不变。
 
-**[新终端与续跑](#paper-shell)** · **[63 条生成命令](#paper-commands)** · [E5 只补跑抑制分支](#paper-e5) · [E6 独立计时](#paper-e6) · [旧任务如何续跑](#paper-resume)
+**[新终端与续跑](#paper-shell)** · **[54 条生成命令](#paper-commands)** · [E5 只补跑抑制分支](#paper-e5) · [E6 独立计时](#paper-e6) · [旧任务如何续跑](#paper-resume)
 
-**先跑常规实验，空卡时单独测 E6。** 选轮、E1–E4 和 E5 的 S 续写默认跨分片连续调度。同一配置、同一数据集和同一轮内，一题完成即从剩余题目中补位。例如第 1 题还在生成时，第 26 题就能开始。DeepSeek-R1-Distill-Qwen-7B 的主实验和其他模型一样可以并发。只有 E6 需要独占一张卡逐题计时。
+**先跑常规实验，空卡时单独测 E6。** 选轮、E1、E2、E4 和 E5 的 S 续写默认跨分片连续调度。同一配置、同一数据集和同一轮内，一题完成即从剩余题目中补位。例如第 1 题还在生成时，第 26 题就能开始。DeepSeek-R1-Distill-Qwen-7B 的主实验和其他模型一样可以并发。只有 E6 需要独占一张卡逐题计时。
 
-**论文题单修订。** 本版保留旧的 `data/evaluation.jsonl`，论文入口使用 `data/evaluation.gpqa-options-v2.jsonl`。安装命令自动重建两版。GPQA-D 的 198 个正确选项已逐题核对官方文本，重新排列后 A/B/C/D 分别是 50/50/49/49。其余 600 道测试题逐字节保持不变。如原机尚未生成这版 GPQA-D 题单，下方 setup 会自动补齐。[GPQA-D 题单的历史修订记录](docs/PAPER_V02_AUDIT_FIXES.md)
+**论文题单**　仅使用 MATH500、AMC23、AIME24 和 GPQA_D，共 768 题。正式实验保留 E1、E2、E4、E5、E6 的编号。安装时只下载这四个测试集所需的题源，在 `data/evaluation.four.jsonl` 的基础上按冻结选项表生成 `data/evaluation.gpqa-options-v2.four.jsonl`。GPQA-D 的 198 个正确选项按 A/B/C/D 分布为 50/50/49/49。四集的题目、答案和顺序与上一版逐字节一致。[GPQA-D 题单的历史修订记录](docs/PAPER_V02_AUDIT_FIXES.md)
 
 ## 在新主机上开始
 
@@ -53,7 +53,7 @@ bash setup_paper.sh --model qwq-32b --gpu 0
 
 </details>
 
-`tree` 依次完成采集、CPU 训练、在线选轮、冻结和五集测试。主方法默认 K3。Qwen3-8B 仍从 K4 物理归档取 K3 视图。DeepSeek-R1-Distill-Qwen-7B 的 E4 单独采集 K5，不影响 E1、E3 的 K3 归档。
+`tree` 依次完成采集、CPU 训练、在线选轮、冻结和四集测试。主方法默认 K3。Qwen3-8B 仍从 K4 物理归档取 K3 视图。DeepSeek-R1-Distill-Qwen-7B 的 E4 单独采集 K5，不影响 E1 的 K3 归档。
 
 - **训练。** 在固定的 500 道 MATH 训练题上采树。无触发题保留采集记录，只有有根的题进入目标。每条叶路径的效用为 `U = R − L_remaining / 40960`，其中 R 为 0 或 1。按路径概率求期望，再在题内对根、在题间对有效题等权平均。对事件发生前的全维 Hidden 做训练集逐维标准化，用 `Linear(d, 16) → Tanh → Linear(16, 1)` 输出分数 s。
 - **动态阈值。** 以题为单位做五折交叉拟合，种子为 `2026110401`。同题的所有节点和路径归在同一折。每个候选都用该轮的折外分数与训练路径效用拟合自己的阈值，阈值参数用 AdamW 更新 160 步。输入包括已生成步数除以 9830、候选与最佳非 SR18 替代词的 logit 差及前 128 个位置的触发次数（后二者取 log1p），以及四维触发词族独热编码。七维输入按训练统计量标准化并截断到 [−4, 4] 得到 z。阈值偏移 `t = 2 tanh((w·z + b) / 2)`，损失对 t 的均方加入权重为 `0.0001` 的惩罚。
@@ -97,7 +97,7 @@ python3.11 paper.py fidelity --model qwen3-8b --method deer --gpu 0
 | 训练 | 50 | 50 | 100 | 125 | 175 | 500 |
 | 验证 | 10 | 10 | 20 | 25 | 35 | 100 |
 
-`setup_paper.sh` 在 `data/collection.optimization-v1.jsonl` 生成独立题单。先排除五集测试中的题目，再在训练和验证之间去重。安装和运行时都检查 ID、规范化题干、各档数量及题单校验和。规范化处理常见数学排版、空白与标点，范围见[抽样代码](src/runner/paper_panels.py)。校验不依赖同一道题在不同来源中的 ID 相同。测试题只用于排重和最终评测。
+`setup_paper.sh` 在 `data/collection.optimization-v1.jsonl` 生成独立题单。先排除四集测试中的题目，再在训练和验证之间去重。安装和运行时都检查 ID、规范化题干、各档数量及题单校验和。规范化处理常见数学排版、空白与标点，范围见[抽样代码](src/runner/paper_panels.py)。校验不依赖同一道题在不同来源中的 ID 相同。测试题只用于排重和最终评测。
 
 ### 模型与推理
 
@@ -109,7 +109,7 @@ python3.11 paper.py fidelity --model qwen3-8b --method deer --gpu 0
 | DeepSeek-R1-Distill-Qwen | `deepseek-r1-distill-qwen-7b` |
 | DeepSeek-R1-Distill-Llama、QwQ | `deepseek-r1-distill-llama-8b`、`qwq-32b` |
 
-所有主序列均使用 vLLM、BF16 和贪心解码，最大上下文为 32,768。训练树的主干、分支及尾续写，验证选轮和 E1–E6 均遵循[同一转回答规则](src/runner/paper_transition.py)。
+所有主序列均使用 vLLM、BF16 和贪心解码，最大上下文为 32,768。训练树的主干、分支及尾续写，验证选轮和 E1、E2、E4、E5、E6 均遵循[同一转回答规则](src/runner/paper_transition.py)。
 
 1. **思考**。主生成上限为 16,384，思考最多占 9,830 个实际生成的 Token。树分支和 E5 的继承前缀占用原有额度。ETCRC、AS 和 Random 只在思考段检测 SR18。Suppress 在提交前屏蔽整个集合再选剩余最高 logit，Random 在每个合法事件独立以 0.5 概率请求抑制。
 2. **转回答**。自然产生 `</think>`、思考中遇到 EOS、用完思考预算或 DEER 达到提前退出条件后，保留原提示和思考内容，统一用 `\n</think>\n\n` 收尾，启动一次回答请求。去掉末尾重复换行，不追加引导语。思考中遇到 EOS 仍会作答，覆盖 QwQ-32B 等全部骨干。
@@ -123,7 +123,6 @@ python3.11 paper.py fidelity --model qwen3-8b --method deer --gpu 0
 |---|---|---|
 | E1 主实验 | 7 个模型各运行 `tree`、`vanilla`、`nothinking`、`tale`、`deer`、`cgrs` | `E1_main/` |
 | E2 动作消融 | Qwen3-4B、Qwen3-8B 各运行 `as` 和 `random`。Vanilla 与主方法引用 E1 | `E2_actions/` |
-| E3 输入消融 | Qwen3-8B、Distill-Qwen-7B、Distill-Llama-8B。分别运行 `tree --feature cheap`、`pca32_hidden`、`pca32_hidden_plus_cheap`；全维 Hidden 引用 E1 | `E3_features/` |
 | E4 训练深度 | DeepSeek-R1-Distill-Qwen-7B，`tree --e4 --depth 1` 至 `5`。五组均使用全维 Hidden，无 h 输入，在线决策次数不限 | `E4_depth/` |
 | E5 单步干预 | R1-Distill-Qwen-7B 和 R1-Distill-Llama-8B 分别检查 MATH500 全部 500 题，每道合格题三轮各取一个前缀，覆盖早、中、晚三段。A 直接沿用 E1 Vanilla，S 只干预一次，随后恢复 Vanilla | `E5_score/`、`reports/E5/` |
 | E6 推理效率 | DeepSeek-R1-Distill-Qwen-7B 的 Vanilla、ETCRC 在同一张独占卡上各跑全部 30 道 AIME24 和 40 道 AMC23，共三轮取平均 | `E6_timing/`、`reports/E6/standalone/` |
@@ -159,16 +158,16 @@ python3.11 paper.py status --campaign paper02_etcrc_dynamic_v1
 
 ## 全部正式实验命令
 
-下列 **63 条**生成命令覆盖 60 个五集配置、两个 E5 模型和一项独立 E6 计时。E1–E4 每条命令完成五集三轮。E5 每条命令最多新增 1,500 条 S 续写。E6 新增 420 条计时作答。请先在[当前终端设置同一组实验的 `ETCRC_CAMPAIGN`](#paper-shell)，再按分工复制对应行。示例中的 `--gpu` 可替换成实际卡号。同一卡上逐条执行。
+下列 **54 条**生成命令覆盖 51 个四集配置、两个 E5 模型和一项独立 E6 计时。E1、E2、E4 的每条命令完成四集三轮。E5 每条命令最多新增 1,500 条 S 续写。E6 新增 420 条计时作答。请先在[当前终端设置同一组实验的 `ETCRC_CAMPAIGN`](#paper-shell)，再按分工复制对应行。示例中的 `--gpu` 可替换成实际卡号。同一卡上逐条执行。
 
-[E1 主实验（42）](#paper-e1) · [E2 动作消融（4）](#paper-e2) · [E3 决策前输入消融（9）](#paper-e3) · [E4 训练树深度消融（5）](#paper-e4) · [E5 抑制分数与单步反事实（2）](#paper-e5) · [E6 独立计时（1）](#paper-e6)
+[E1 主实验（42）](#paper-e1) · [E2 动作消融（4）](#paper-e2) · [E4 训练树深度消融（5）](#paper-e4) · [E5 抑制分数与单步反事实（2）](#paper-e5) · [E6 独立计时（1）](#paper-e6)
 
 <a name="paper-e1"></a>
 
 ### E1　主实验（42 条）
 
 每个模型有六条独立命令。
-`tree` 负责该模型的全维 Hidden K3 主策略，包含采集、训练、候选验证、冻结和五集评测。其余五种方法直接评测。所有方法均按普通并发运行，可以按模型、方法、数据集、轮次或分片分工。
+`tree` 负责该模型的全维 Hidden K3 主策略，包含采集、训练、候选验证、冻结和四集评测。其余五种方法直接评测。所有方法均按普通并发运行，可以按模型、方法、数据集、轮次或分片分工。
 
 ```bash
 # Qwen3-4B
@@ -244,36 +243,13 @@ python3.11 paper.py as --model qwen3-8b --gpu 0
 python3.11 paper.py random --model qwen3-8b --gpu 0
 ```
 
-<a name="paper-e3"></a>
-
-### E3　决策前输入消融（9 条）
-
-三个指定骨干各运行 Cheap、PCA-32 Hidden 和 PCA-32 Hidden + Cheap。全维 Hidden 的参照取自 E1。各组只替换 MLP 的输入特征，使用相同的动态阈值特征和学习规则。建议先完成同骨干的 E1 采树，这三条命令可共用其归档，各自训练、选轮并评测。 每个骨干先启动的 PCA32 拟合任务会生成采树目录下的 `transforms/k3/pca32.npz` 和 `identity.json`。两臂读取同一份中心、投影基和尺度，允许任意启动顺序。跨机时需传送此目录。正式评测、E5 和 E6 在装入控制器前会重验训练清单、对应深度的视图及其逐题收据，并回放全部候选的验证评分。
-
-```bash
-# Qwen3-8B
-python3.11 paper.py tree --model qwen3-8b --feature cheap --gpu 0
-python3.11 paper.py tree --model qwen3-8b --feature pca32_hidden --gpu 0
-python3.11 paper.py tree --model qwen3-8b --feature pca32_hidden_plus_cheap --gpu 0
-
-# DeepSeek-R1-Distill-Qwen-7B
-python3.11 paper.py tree --model deepseek-r1-distill-qwen-7b --feature cheap --gpu 0
-python3.11 paper.py tree --model deepseek-r1-distill-qwen-7b --feature pca32_hidden --gpu 0
-python3.11 paper.py tree --model deepseek-r1-distill-qwen-7b --feature pca32_hidden_plus_cheap --gpu 0
-
-# DeepSeek-R1-Distill-Llama-8B
-python3.11 paper.py tree --model deepseek-r1-distill-llama-8b --feature cheap --gpu 0
-python3.11 paper.py tree --model deepseek-r1-distill-llama-8b --feature pca32_hidden --gpu 0
-python3.11 paper.py tree --model deepseek-r1-distill-llama-8b --feature pca32_hidden_plus_cheap --gpu 0
-```
-
 <a name="paper-e4"></a>
 
 ### E4　训练树深度消融（5 条）
 
-仅在 DeepSeek-R1-Distill-Qwen-7B 上比较 K1–K5。五组共用 `collection/deepseek-r1-distill-qwen-7b/k5` 下的 500 题训练树，每组提取对应深度的视图，独立训练、验证选轮并评测五集三轮。控制器、效用、解码预算和题单与 E1 相同，在线决策次数不限。
+仅在 DeepSeek-R1-Distill-Qwen-7B 上比较 K1–K5。五组共用 `collection/deepseek-r1-distill-qwen-7b/k5` 下的 500 题训练树，每组提取对应深度的视图，独立训练、验证选轮并评测四集三轮。控制器、效用、解码预算和题单与 E1 相同，在线决策次数不限。
 
-**E4 的 K3 也要带 `--e4`。** 省略该标记的默认 K3 仍指向 E1。E4 以自己的 K3 为对照，控制器和结果单独保存。新版本请使用新的 campaign，五条命令共用该名称。首次运行会采集 K5，建议在采集完成后再并行运行不同深度。
+**E4 的 K3 也要带 `--e4`。** 省略该标记的默认 K3 仍指向 E1。E4 以自己的 K3 为对照，控制器和结果单独保存。五条命令共用同一个 campaign。首次运行会采集 K5，建议在采集完成后再并行运行不同深度。
 
 ```bash
 python3.11 paper.py tree --model deepseek-r1-distill-qwen-7b --e4 --depth 1 --gpu 0
@@ -309,7 +285,7 @@ python3.11 paper.py e5 --model deepseek-r1-distill-llama-8b --gpu 0
 
 ### E6　推理效率（独立运行 1 条）
 
-先在同一版本的 campaign 中冻结 DeepSeek-R1-Distill-Qwen-7B 的 E1 `full_hidden` K3 主控制器，随后选择一张空闲 GPU。无需等 E1 五集测试完成。Vanilla、ETCRC 使用相同的[固定题单](configs/paper/panels/e6_timing.csv)，按 E1 冻结题序先跑全部 30 道 AIME24，再跑全部 40 道 AMC23。一条命令自动跑完三轮，依次使用 E1 引擎种子 `2026103005`、`2026103006`、`2026103007`。每轮先跑 Vanilla，再跑 ETCRC，三轮共用同一份冻结控制器。共 `(30 + 40) × 2 × 3 = 420` 条计时作答，不含预热题。
+先在同一版本的 campaign 中冻结 DeepSeek-R1-Distill-Qwen-7B 的 E1 `full_hidden` K3 主控制器，随后选择一张空闲 GPU。无需等 E1 四集测试完成。Vanilla、ETCRC 使用相同的[固定题单](configs/paper/panels/e6_timing.csv)，按 E1 冻结题序先跑全部 30 道 AIME24，再跑全部 40 道 AMC23。一条命令自动跑完三轮，依次使用 E1 引擎种子 `2026103005`、`2026103006`、`2026103007`。每轮先跑 Vanilla，再跑 ETCRC，三轮共用同一份冻结控制器。共 `(30 + 40) × 2 × 3 = 420` 条计时作答，不含预热题。
 
 ```bash
 # 仅在 GPU 4 空闲且可独占时运行。中断后在原主机、原物理卡上重复该命令
@@ -329,24 +305,26 @@ python3.11 scripts/plot_inference_efficiency.py --report "${ETCRC_WORKSPACE:-.}/
 
 ### 汇总结果
 
-将各站点的分片归集到同一 campaign 后，在协调主机执行以下命令。第一条查看进度，第二条核对分片并重建 E1–E5 报告及离线开销记录。E6 未开始或尚未完成都不会阻塞此步骤。
+将各站点的分片归集到同一 campaign 后，在协调主机执行以下命令。第一条查看进度，第二条核对分片并重建 E1、E2、E4、E5 报告及离线开销记录。E6 未开始或尚未完成都不会阻塞此步骤。
 
 ```bash
 python3.11 paper.py status
 python3.11 paper.py report
 ```
 
-E1–E4 的 `rounds.jsonl`、`datasets.jsonl` 和 `macro.jsonl` 均提供 `utility`。逐题计算 `U = R − L / 40960`，L 计入主生成、试答和预算估算的全部生成 Token。等价地，按 `accuracy_pct / 100 − total_tokens_per_question / 40960` 计算各组平均效用，五个数据集等权。
+E1、E2、E4 的 `rounds.jsonl`、`datasets.jsonl` 和 `macro.jsonl` 均提供 `utility`。逐题计算 `U = R − L / 40960`，L 计入主生成、试答和预算估算的全部生成 Token。等价地，按 `accuracy_pct / 100 − total_tokens_per_question / 40960` 计算各组平均效用，四个数据集等权。
 
-E1–E4 的 `datasets.jsonl` 和 `macro.jsonl` 直接提供论文的 `compression_rate_pct`。逐集 CR 为 100 × 方法平均生成量 / 同骨干 Vanilla 平均生成量，宏平均对五个数据集的 CR 取等权平均。原有 `vanilla_tokens_saved_pct` 表示节省百分比。例如从 10,000 缩短到 6,000 时，CR 为 60%，节省 40%。缺少完整 Vanilla 对照时两项都为 `null`。
+E1、E2、E4 的 `datasets.jsonl` 和 `macro.jsonl` 直接提供论文的 `compression_rate_pct`。逐集 CR 为 100 × 方法平均生成量 / 同骨干 Vanilla 平均生成量，宏平均对四个数据集的 CR 取等权平均。原有 `vanilla_tokens_saved_pct` 表示节省百分比。例如从 10,000 缩短到 6,000 时，CR 为 60%，节省 40%。缺少完整 Vanilla 对照时两项都为 `null`。
 
 <a name="paper-resume"></a>
 
 ### 已经在旧版运行的任务
 
-让原进程和排队脚本在原检出、原版本锁和原 campaign 下继续。为动态阈值控制器另建目录并显式设置新的 `ETCRC_CAMPAIGN`。如已设置 `ETCRC_WORKSPACE` 或 `ETCRC_DATA_DIR`，先确认目标目录和本机环境。
+原进程继续使用原检出和原版本锁。切换前等同一任务的旧租约结束，按四集矩阵重新生成分工清单。请保留原始分片、控制器和 `release/lock.json`。
 
-新协议会核验归档效用分母、模型结构、动态阈值和全部候选验证记录。旧控制器、旧树标签和旧版本锁不能直接混用。相同版本和 campaign 内可按原命令断点续跑，程序自动跳过已核验分片并恢复逐题缓存。分发到不同机器时使用同一提交、同一新版 campaign，重新生成任务清单。
+从 `97dc6c3` 的完整版本锁升级时，保留原来的 `ETCRC_CAMPAIGN`、工作目录和数据目录。程序只读取保留题目，校验题单与版本后复用原分片，在 `release/four-benchmarks.json` 记录本次变更。运行 `python3.11 paper.py report` 重算四集平均值，已停用的配置和数据集不会计入新报告。旧目录不需要清理。若要保留旧汇总文件，请先备份 `reports/`。E6 的独立计时仍用 `python3.11 paper.py e6` 复核。
+
+其他未核验版本请另建 campaign。新协议会核验归档效用分母、模型结构、动态阈值和全部候选验证记录。分发到不同机器时使用相同的提交与 campaign。
 
 ## 分片、回传与汇总
 
@@ -362,17 +340,17 @@ python3.11 paper.py select --model qwen3-8b
 python3.11 paper.py tree --test-only --model qwen3-8b --gpu 0 --dataset MATH500 --repeat 1 --shards 0,2,4
 ```
 
-多站点可生成静态分工清单。`test`、`validation`、`collect` 对应五集测试、验证和采树。清单只列出命令、分片和租约，不会提交任务。E6 单独排期，所有普通分片均可按站点分配。
+多站点可生成静态分工清单。`test`、`validation`、`collect` 对应四集测试、验证和采树。清单只列出命令、分片和租约，不会提交任务。E6 单独排期，所有普通分片均可按站点分配。
 
 ```bash
 python3.11 scripts/paper_assign.py --campaign "${ETCRC_CAMPAIGN:?请先设置 ETCRC_CAMPAIGN}" --sites site_a,site_b --stage test --output /tmp/etcrc-assign
 ```
 
-示例在 `$ETCRC_CAMPAIGN/test/all-models/attempt-0001/` 下同时生成逐片清单 `site_a.jsonl` 和合并清单 `streams/site_a.jsonl`。推荐执行后者的 `argv`，按本机资源指定 `--gpu` 和 `--batch-size`。每行只包含本站同一任务的分片及对应的 `lease_ids`。两份清单覆盖同一批题，**只执行其中一份**。旧清单继续按原站点分工执行。重新分配前先确认原租约已结束，使用新的 `--attempt` 编号，避免覆盖旧清单。
+示例在 `$ETCRC_CAMPAIGN/test/all-models/attempt-0001/` 下同时生成逐片清单 `site_a.jsonl` 和合并清单 `streams/site_a.jsonl`。推荐执行后者的 `argv`，按本机资源指定 `--gpu` 和 `--batch-size`。每行只包含本站同一任务的分片及对应的 `lease_ids`。两份清单覆盖同一批题，**只执行其中一份**。重新分配前先确认原租约已结束，使用新的 `--attempt` 编号，避免覆盖旧清单。
 
-五集规模依次为 MATH500 500、AMC23 40、AIME24 30、AIME25 30、GPQA_D 198。验收目标是 60 个唯一配置，正式五集共 143,640 条作答，另有 18,900 条验证作答。E2、E3 的引用不增加作答数。E5 最多另生成 3,000 条续写，E6 另生成 420 条计时作答。
+四集规模依次为 MATH500 500、AMC23 40、AIME24 30、GPQA_D 198。验收目标是 51 个唯一配置 × 4 个数据集 × 3 轮，共 612 个评测单元、4,896 个分片和 117,504 条作答。12 个控制器另有 10,800 条验证作答。E2 的 Vanilla 和 ETCRC 复用 E1 作答，另两种策略的 4 个新配置已计入上述 51 个配置。E5 最多另生成 3,000 条续写，E6 另生成 420 条计时作答。
 
-外机将已封存分片导出成目录，保留原样传到获授权的存储。下面的例子使用 Vanilla 的 MATH500 第一片。多片可重复传入 `--include`。程序自动携带该分片实际使用的引擎与基线现场验收凭据。来自多台机器的分片可在同一 campaign 内按来源核验。交付一个获选控制器时可单独指定矩阵中的 `<controller_dir>/fit/selected.json`（路径相对 campaign 根目录）。导出会按训练矩阵补齐 500 题的训练视图、采树回执及所引用的原始轨迹与 Hidden，并包含权重、预处理、共享 PCA 变换（如适用）和验证分片。包可能接近整份物理采树归档。建议同一归档的多个控制器在同一包中导出，避免跨包重复复制。不要用 `git add -f results` 公开上传题面、参考答案或模型轨迹。
+外机将已封存分片导出成目录，保留原样传到获授权的存储。下面的例子使用 Vanilla 的 MATH500 第一片。多片可重复传入 `--include`。程序自动携带该分片实际使用的引擎与基线现场验收凭据。来自多台机器的分片可在同一 campaign 内按来源核验。交付一个获选控制器时可单独指定矩阵中的 `<controller_dir>/fit/selected.json`（路径相对 campaign 根目录）。导出会按训练矩阵补齐 500 题的训练视图、采树回执及所引用的原始轨迹与 Hidden，并包含权重、预处理和验证分片。包可能接近整份物理采树归档。建议同一归档的多个控制器在同一包中导出，避免跨包重复复制。不要用 `git add -f results` 公开上传题面、参考答案或模型轨迹。
 
 ```bash
 python3.11 paper.py export --bundle /tmp/etcrc-part-001 \
@@ -382,7 +360,7 @@ python3.11 paper.py import --bundle /path/to/etcrc-part-001
 python3.11 paper.py report
 ```
 
-`reports/E1/` 至 `reports/E6/` 保存结果与来源。E1–E4 的 `rounds.jsonl`、`datasets.jsonl`、`macro.jsonl` 分别记录逐轮、三轮均值和五集等权均值；`missing.jsonl` 指明未齐的配置，`refs.jsonl` 指回实际产物。调用账本中的重复输入以前缀长度及后缀无损存储，`runner.paper_cells.restore_calls` 可逐调用恢复完整输入、输出 ID 并核对摘要。[E5、E6 与外机交接细则](docs/paper-audits-and-delivery.md)说明断线恢复和冲突处理。
+`reports/` 下的 E1、E2、E4、E5、E6 子目录保存结果与来源。E1、E2、E4 的 `rounds.jsonl`、`datasets.jsonl`、`macro.jsonl` 分别记录逐轮、三轮均值和四集等权均值；`missing.jsonl` 指明未齐的配置，`refs.jsonl` 指回实际产物。调用账本中的重复输入以前缀长度及后缀无损存储，`runner.paper_cells.restore_calls` 可逐调用恢复完整输入、输出 ID 并核对摘要。[E5、E6 与外机交接细则](docs/paper-audits-and-delivery.md)说明断线恢复和冲突处理。
 
 逐题记录的 `transition_reason` 分为自然结束 `natural`、思考中遇到 EOS 的 `thinking_eos`、预算用尽 `budget` 和 DEER 提前退出 `early_exit`。`thinking_tokens` 与 `answer_tokens` 记录两段的实际生成量。E5 的 `thinking_tokens` 包含继承前缀，`G_main` 只收取新增部分。TALE-EP 汇总另列 `estimate_parse_success_rate`、`estimate_parse_failure_rate`、`estimate_limit_hit_rate` 和 `G_estimate`，达到上限且未产生 EOS 记为触顶。
 

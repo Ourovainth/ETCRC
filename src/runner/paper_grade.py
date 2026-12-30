@@ -11,7 +11,7 @@ from .profiles import ROOT
 
 GUARD = re.compile(r"""__|[\x00;'"\x60]|\b(import|eval|exec|compile|open|lambda|globals|locals|getattr|setattr|builtins|subprocess|os|sys)\b""")
 GRADER_VERSION = 'deer-visible-v1'
-DATASETS = {'math','amc','aime','aime25','gpqa'}
+DATASETS = {'math','amc','aime','gpqa'}
 
 
 def visible_text(tokenizer, text):

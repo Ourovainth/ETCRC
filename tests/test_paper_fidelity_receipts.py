@@ -47,6 +47,30 @@ class GradeRecovery(unittest.TestCase):
 
 
 class BaselineDelivery(unittest.TestCase):
+    def test_previous_fixture_must_match_the_locked_reference(self):
+        from runner.paper_fidelity_receipt import _matches_fixture
+        from runner.profiles import ROOT
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)
+            key='release/fidelity/qwen3-4b/Vanilla/record.json'
+            prior=dict(model_key='qwen3-4b',method='Vanilla',golden_fixtures=['prior'],environment={'torch':'old'})
+            put(root/key,prior)
+            inputs={key:file_hash(root/key)}
+            lock=dict(source_digest=digest(inputs),inputs=inputs)
+            put(root/'release/lock.json',lock)
+            scope=dict(four_benchmarks=dict(base_source_digest=digest(inputs),base_fidelity_environment=prior['environment']))
+            live=dict(prior,host_digest='host',release_digest=digest(inputs),environment={'torch':'local'})
+            current=dict(prior,golden_fixtures=['new'])
+            def lookup(p):
+                return scope if p==ROOT/'release/paper-scope.json' else read(p)
+            with patch('runner.paper_fidelity_receipt.read',side_effect=lookup):
+                self.assertTrue(_matches_fixture(root,live,current,digest(inputs)))
+                self.assertFalse(_matches_fixture(root,live,current,'unrelated'))
+                altered=dict(live,golden_fixtures=['unknown'])
+                self.assertFalse(_matches_fixture(root,altered,current,digest(inputs)))
+                put(root/'release/lock.json',dict(lock,inputs={}))
+                self.assertFalse(_matches_fixture(root,live,current,digest(inputs)))
+
     def test_live_evidence_copied_verified_and_used_by_reports(self):
         from runner import paper_reports as reports
         row=resolve_config('qwen3-4b','vanilla')

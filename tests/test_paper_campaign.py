@@ -16,13 +16,23 @@ class Paper(unittest.TestCase):
     def test_contract_coverage(self):
         spec=contract();rows=csv_rows('RUN_MATRIX.csv')
         expected=spec['expected']
-        self.assertEqual(len(rows),60)
+        self.assertEqual(len(rows),51)
+        self.assertEqual(SIZES,{'MATH500':500,'AMC23':40,'AIME24':30,'GPQA_D':198})
+        self.assertEqual(tuple(spec['dataset_aliases'].values()),tuple(SIZES))
+        self.assertEqual(set(spec['experiment_dirs']),{'E1','E2','E4','E5','E6'})
+        self.assertEqual({r['experiment_owner'] for r in rows},{'E1','E2','E4'})
+        self.assertEqual({s for r in rows for s in r['used_in'].split('|')},{'E1','E2','E4'})
+        self.assertEqual({r['feature_family'] for r in rows if r['controller_dir']},{'full_hidden'})
+        for row in rows:
+            self.assertNotIn('AIME25',row)
+            self.assertEqual({ds:int(row[ds]) for ds in SIZES},SIZES)
+            self.assertEqual(int(row['expected_test_answers']),3*sum(SIZES.values()))
         self.assertEqual(expected['official_configs'],len(rows))
         self.assertEqual(expected['official_cells'],len(rows)*len(SIZES)*len(spec['repeats']['ids']))
-        self.assertEqual(expected['official_answers'],143640)
+        self.assertEqual(expected['official_answers'],117504)
         self.assertEqual(sum(int(r['expected_test_answers']) for r in rows),expected['official_answers'])
         self.assertEqual(len({r['config_id'] for r in rows}),len(rows))
-        self.assertEqual(sum(r['train_or_direct']=='train_select_freeze' for r in rows),21)
+        self.assertEqual(sum(r['train_or_direct']=='train_select_freeze' for r in rows),12)
         aux=csv_rows('AUXILIARY_MATRIX.csv')
         self.assertEqual(sum(r['task_kind']=='fit_freeze' for r in aux),expected['controllers'])
         self.assertEqual(sum(int(r['planned_units']) for r in aux if r['task_kind']=='validate'),
@@ -93,6 +103,18 @@ class Paper(unittest.TestCase):
                 with self.assertRaises(SystemExit):main(['tree','--background',*flags])
             spawn.assert_not_called()
 
+    def test_retired_jobs_fail_before_starting_a_worker(self):
+        from runner.paper_campaign import main
+        with patch('runner.paper_campaign.subprocess.Popen') as spawn, redirect_stderr(io.StringIO()):
+            for feature in ('cheap','pca32_hidden','pca32_hidden_plus_cheap'):
+                with self.assertRaises(ValueError):
+                    resolve_config('qwen3-8b','tree',feature)
+                with self.assertRaises(SystemExit):
+                    main(['tree','--model','qwen3-8b','--feature',feature,'--background'])
+            with self.assertRaises(SystemExit):
+                main(['vanilla','--model','qwen3-8b','--dataset','AIME25','--background'])
+            spawn.assert_not_called()
+
     def test_repeat_schedule_cli_and_receipt_count(self):
         parser=options()
         with redirect_stderr(io.StringIO()),self.assertRaises(SystemExit):
@@ -105,6 +127,9 @@ class Paper(unittest.TestCase):
                 put(cell_folder(root,active,'AMC23',r)/'shards/s0000/COMPLETE.json',{})
             put(root/'E2_actions/qwen3-8b/Qwen3-8B__AlwaysSuppress/test/AMC23/r01/shards/s0000/COMPLETE.json',{})
             put(root/'E2_actions/qwen3-14b/Qwen3-14B__AlwaysSuppress/test/AMC23/r01/shards/s0000/COMPLETE.json',{})
+            put(cell_folder(root,active,'AIME25',1)/'shards/s0000/COMPLETE.json',{})
+            put(root/'E3_features/qwen3-8b/Qwen3-8B__ETCRC__cheap__k3/test/AMC23/r01/shards/s0000/COMPLETE.json',{})
+            put(root/'controllers/qwen3-8b/Qwen3-8B__ETCRC__cheap__k3/fit/selected.json',{})
             put(root/'controllers/deepseek-r1-distill-qwen-14b/retired/fit/selected.json',{})
             for cmd in ('plan','status'):
                 info=run(parser.parse_args([cmd,'--workspace',tmp,'--campaign','example']))
@@ -141,8 +166,8 @@ class Paper(unittest.TestCase):
                 self.assertEqual(record['matched_overrides']['rounds'],3)
 
     def test_data_if_installed(self):
-        if not (ROOT/'data/evaluation.jsonl').exists():self.skipTest('Install panels with setup_paper.sh')
-        t,v,e=panels(ROOT/'data',contract());self.assertEqual((len(t),len(v),len(e)),(500,100,798))
+        if not (ROOT/'data'/contract()['panels']['collection_file']).exists():self.skipTest('Install panels with setup_paper.sh')
+        t,v,e=panels(ROOT/'data',contract());self.assertEqual((len(t),len(v),len(e)),(500,100,768))
         self.assertEqual([len(g) for _,g in blocks(e[:30])],[25,5])
     def test_individual_call_prompts_replay(self):
         from runner.paper_cells import pack_calls,restore_calls
@@ -190,6 +215,32 @@ class Paper(unittest.TestCase):
                 with self.assertRaises(ValueError):release(tmp)
                 scope['stream_source_digest']=current
                 for invalid in (prior('unknown'),dict(base,inputs={'paper.py':'changed'})):
+                    put(path,invalid)
+                    with self.assertRaises(ValueError):release(tmp)
+
+    def test_panel_reduction_requires_exact_releases_and_preserves_old_lock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            current=release(tmp)
+            path=Path(tmp)/'release/lock.json'
+            new=read(path)
+            inputs={'paper.py':'prior'}
+            prior=dict(new,inputs=inputs,source_digest=digest(inputs))
+            scope=read(ROOT/'release/paper-scope.json')
+            four=scope['four_benchmarks']
+            four.update(source_digest=current,base_source_digest=prior['source_digest'])
+            def lookup(p):
+                return scope if p==ROOT/'release/paper-scope.json' else read(p)
+            with patch('runner.paper_store.read',side_effect=lookup):
+                put(path,prior)
+                for _ in range(2):
+                    self.assertEqual(release(tmp),prior['source_digest'])
+                    self.assertEqual(read(path),prior)
+                    self.assertEqual(read(path.with_name('four-benchmarks.json')),new)
+                four['source_digest']='unapproved'
+                with self.assertRaises(ValueError):release(tmp)
+                four['source_digest']=current
+                for invalid in (dict(prior,inputs={}),dict(prior,source_digest='unknown'),
+                                dict(prior,protocol_version='other')):
                     put(path,invalid)
                     with self.assertRaises(ValueError):release(tmp)
 
