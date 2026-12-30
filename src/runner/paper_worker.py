@@ -138,9 +138,15 @@ class PaperWorker:
                     # thinking boundary and force S exactly once, even for p<=.5.
                     absolute_step += spec["prefix_length"]
                     if step == 0:
-                        if (top != spec["expected_candidate"] or top not in triggers or top in ends or
-                                absolute_step >= int(cfg["formal_main_budget"] * cfg["think_ratio"])):
-                            raise ValueError("E5 precommit candidate drift or invalid decision")
+                        # Bind the intervention to the recorded E1 action pair. Re-prefill
+                        # can change the greedy ranking, so log both fresh argmaxes first.
+                        candidate, alt = spec["expected_candidate"], spec["source_alternative"]
+                        if (type(candidate) is not int or candidate not in triggers or candidate in ends or
+                                type(alt) is not int or not 0 <= alt < raw.numel() or alt in triggers or
+                                not 0 <= absolute_step < int(cfg["formal_main_budget"] * cfg["think_ratio"])):
+                            raise ValueError("Invalid E5 source decision")
+                        s["replay_candidate"], s["source_alternative"] = top, alt
+                        top = candidate
                         # The first request is exactly original prompt + Vanilla prefix.
                         # Only the latter contributes to the causal event history.
                         n = spec["prefix_length"]
@@ -189,6 +195,16 @@ class PaperWorker:
                     alternatives[:,triggers] = -float("inf")
                     vals, alts = alternatives.max(1)
                     support, alts = vals.isfinite().tolist(), alts.tolist()
+                if mode=="E5Suppress":
+                    # Score the two original IDs on the unmodified logits. The frozen
+                    # controller applies its usual nonnegative gap transform.
+                    for state, fresh in zip(states, alts, strict=True):
+                        state["replay_alternative"] = fresh
+                    alts = [state["source_alternative"] for state in states]
+                    vals = scores.gather(1, torch.tensor(alts, device=scores.device)[:, None]).flatten()
+                    if not torch.isfinite(vals).all() or not torch.isfinite(
+                            scores.gather(1, torch.tensor(candidates, device=scores.device)[:, None])).all():
+                        raise ValueError("Nonfinite E5 source logits")
                 ps = [float(mode=="AlwaysSuppress") if mode!="RandomSuppress" else .5]*len(indices)
                 audit = None
                 if mode in ("ETCRC","E5Suppress"):
@@ -216,7 +232,12 @@ class PaperWorker:
                         raise ValueError("No legal S alternative at the paired prefix")
                     use=ask and valid
                     token=alt if use else top
-                    if use:
+                    if mode=="E5Suppress":
+                        # Only the first continuation token is forced. The worker
+                        # switches to Vanilla at the very next decoding step.
+                        logits[i].fill_(-float("inf"))
+                        logits[i,alt] = 0
+                    elif use:
                         logits[i,triggers]=-float("inf")
                     s["tokens"].append(token)
                     s["closed"] |= token==close
@@ -225,7 +246,8 @@ class PaperWorker:
                         committed_id=token,fallback=ask and not valid,u=u,draw_index=s["stream"].draws-1 if u is not None else None))
                     if mode=="E5Suppress":
                         # Only audit replay needs the vector for CPU score verification.
-                        s["events"][-1]["precommit_hidden"]=hidden[i].detach().float().cpu().tolist()
+                        s["events"][-1].update(precommit_hidden=hidden[i].detach().float().cpu().tolist(),
+                            replay_candidate=s["replay_candidate"], replay_alternative=s["replay_alternative"])
                     if audit is not None:
                         s["events"][-1].update(audit[j])
                     s["history"].append((positions[j],top))

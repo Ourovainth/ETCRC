@@ -125,7 +125,7 @@ python3.11 paper.py fidelity --model qwen3-8b --method deer --gpu 0
 | E2 动作消融 | Qwen3-4B、Qwen3-8B 各运行 `as` 和 `random`。Vanilla 与主方法引用 E1 | `E2_actions/` |
 | E3 输入消融 | Qwen3-8B、Distill-Qwen-7B、Distill-Llama-8B。分别运行 `tree --feature cheap`、`pca32_hidden`、`pca32_hidden_plus_cheap`；全维 Hidden 引用 E1 | `E3_features/` |
 | E4 训练深度 | DeepSeek-R1-Distill-Qwen-7B，`tree --e4 --depth 1` 至 `5`。五组均使用全维 Hidden，无 h 输入，在线决策次数不限 | `E4_depth/` |
-| E5 单步干预 | R1-Distill-Qwen-7B 和 R1-Distill-Llama-8B 分别检查 MATH500 全部 500 题，每道合格题取一个前缀。A 直接沿用 E1 Vanilla，S 只干预一次，随后恢复 Vanilla | `E5_score/`、`reports/E5/` |
+| E5 单步干预 | R1-Distill-Qwen-7B 和 R1-Distill-Llama-8B 分别检查 MATH500 全部 500 题，每道合格题三轮各取一个前缀，覆盖早、中、晚三段。A 直接沿用 E1 Vanilla，S 只干预一次，随后恢复 Vanilla | `E5_score/`、`reports/E5/` |
 | E6 推理效率 | DeepSeek-R1-Distill-Qwen-7B 的 Vanilla、ETCRC 在同一张独占卡上各跑全部 30 道 AIME24 和 40 道 AMC23，共三轮取平均 | `E6_timing/`、`reports/E6/standalone/` |
 
 采集和事件策略默认最多同时处理 8 题，DEER/CGRS 默认 4 题。可以用 `--batch-size` 调整普通评测。E6 固定并发为 1。分片大小只决定归档和分工粒度，普通任务的并发上限由 `--batch-size` 决定。不同批次可能有浮点差异。公开协议及全部任务组合见[科学配置](configs/paper/protocol.json)、[主矩阵](configs/paper/RUN_MATRIX.csv)、[辅助矩阵](configs/paper/AUXILIARY_MATRIX.csv)。
@@ -293,7 +293,7 @@ python3.11 paper.py tree --model deepseek-r1-distill-qwen-7b --e4 --depth 5 --gp
 
 **前置条件**为本模型冻结的全维 Hidden K3 控制器，以及 MATH500 上三轮完整的 E1 Vanilla 分片和评分。两者齐备后即可启动，不需要等其他基线，也无需另备训练题池。
 
-每个模型按[固定题序](configs/paper/panels/e5_pool.csv)检查 MATH500 全部 500 题，纳入所有合格题。没有三轮共同合法触发位置的题目计入缺口，不做替补。每题用预设种子选一个三轮前缀和候选词均相同的触发位置。选点不看分数或正误。原解答及评分即 A。S 在候选词提交前用冻结控制器打分，强制抑制一次，后续全部允许。两支都受同一个 16,384 总预算和第 9,830 步思考边界约束，前缀不重复计费。
+每个模型按[固定题序](configs/paper/panels/e5_pool.csv)检查 MATH500 全部 500 题。把每轮 Vanilla 思考内容按 Token 位置等分为早、中、晚三段，检查三轮与三段的六种一一分配。仅保留能完整覆盖三段的题。每道合格题的三轮各选一个触发位置，每段恰好一次。用预设种子选择合格分配及段内位置，选点不读取正误或控制器分数。缺少任一阶段的题不做替补。
 
 ```bash
 python3.11 paper.py e5 --model deepseek-r1-distill-qwen-7b --gpu 0
@@ -301,9 +301,9 @@ python3.11 paper.py e5 --model deepseek-r1-distill-qwen-7b --gpu 0
 python3.11 paper.py e5 --model deepseek-r1-distill-llama-8b --gpu 0
 ```
 
-选点时，若 E1 已计算替代词，三轮必须有同一合法替代词，S 首词也必须与之相同。本版 E5 只读取 E1 的 Vanilla。E6 独立计时的 Vanilla 跳过替代词计算，不能作为 E5 的来源。每次重放都从封存前缀还原绝对步数、触发历史和词族，用保存的候选与替代词 logits、Hidden 及冻结控制器复算阈值和分数，绝对误差上限为 `1e-5`。同一前缀三轮的 S 首词和分箱必须一致，分数相对首轮的绝对差不超过 `1e-4`。分箱使用首轮 `p_S`，逐轮实值另存为 `replay_p_S`。检查在作答写入前和汇总时各执行一次。遇到漂移可用原命令加 `--batch-size 1` 重试，保留已通过的作答和原选点。
+每对 A 和 S 使用同一轮 E1 Vanilla 的相同 Token 前缀。A 直接沿用该轮原解答和判分。S 在前缀末端重新预填，冻结控制器使用当前 Hidden 和该轮原候选词、原替代词的新 logits 打分。强制提交 E1 当时屏蔽 SR18 后记录的替代词一次，随后恢复 Vanilla。两支共用 16,384 总预算和第 9,830 步思考边界，前缀不重复计费。重新预填产生的候选词或替代词排名变化会被记录，分数由 CPU 独立复算，绝对误差上限为 `1e-5`。不同轮次的干预位置不同，各对按自己的分数分箱。E6 计时作答不能作为来源。
 
-运行 `paper.py report` 后，`reports/E5/pairs.jsonl` 保存逐轮配对。`summary.json` 按 [0, .25]、(.25, .50]、(.50, .75]、(.75, 1] 统计不同前缀数、仅 A 正确与仅 S 正确的比例、双正确配对数，以及双正确时 A 减 S 的平均续写 token 数。比例字段在 0 到 1 之间，制表时转为百分数。空分箱没有估计值。
+运行 `paper.py report` 后，`reports/E5/pairs.jsonl` 保存逐轮配对、阶段及两种排名漂移。`summary.json` 同时提供总体与分阶段统计，按 [0, .25]、(.25, .50]、(.50, .75]、(.75, 1] 统计不同前缀数、仅 A 正确与仅 S 正确的比例、双正确配对数，以及双正确时 A 减 S 的平均续写 token 数。比例字段在 0 到 1 之间，制表时转为百分数。空分箱没有估计值。
 
 <a name="paper-e6"></a>
 

@@ -54,7 +54,7 @@ class DynamicInferenceTest(unittest.TestCase):
         self.assertTrue(w.preload_paper_actor(path))
         spec = dict(mode=mode, call_key='test', checkpoint=path)
         if mode == 'E5Suppress':
-            spec.update(prefix_length=len(prefix), expected_candidate=0)
+            spec.update(prefix_length=len(prefix), expected_candidate=0, source_alternative=2)
         ids = [1, 0, 9] + list(prefix)
         req = NS(num_tokens=len(ids), prompt_token_ids=ids, sampling_params=NS(extra_args=dict(paper=spec)))
         w.model_runner = NS(input_batch=NS(req_ids=['r']), requests={'r': req}, seq_lens=NS(np=[len(ids)]))
@@ -140,6 +140,20 @@ class DynamicInferenceTest(unittest.TestCase):
         for key, expected in [('test', [(0, 0), (1, 1)]), ('second', [(1, 0)])]:
             events = w.take_paper_trace(key)['events']
             self.assertEqual([(e['decision_step'], e['recent128']) for e in events], expected)
+
+    def test_e5_uses_recorded_pair_even_when_both_prefill_argmaxes_change(self):
+        path = self.checkpoint(bias=-.5)
+        w, step = self.worker(path, 'E5Suppress', [0, 3])
+        # Historical candidate 0 and alternative 2. Re-prefill has a new
+        # maximum at 3 and the historical signed gap is now negative.
+        self.assertEqual(step([1, 2, 4, 6, 0, 0]), 2)
+        self.assertEqual(step([1, 2, 4, 6, 0, 0]), 3)
+        event, = w.take_paper_trace('test')['events']
+        self.assertEqual((event['candidate'], event['alternative_id'], event['logit_gap']), (0, 2, -3))
+        self.assertEqual((event['replay_candidate'], event['replay_alternative']), (3, 3))
+        src = dict(self.cfg['source'], trigger_families={0: 0, 1: 1})
+        point = dict(prefix_ids=[0, 3], step=2, candidate=0)
+        self.assertAlmostEqual(paper_audits._replay_score(Actor(path), point, event, src), event['p_S'])
 
     def test_e5_prefix_restores_absolute_context_and_cpu_audit(self):
         # For step 130, positions 0 and 1 fall outside the last 128, position 2 is included.

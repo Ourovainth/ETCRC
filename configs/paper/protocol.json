@@ -135,10 +135,14 @@
         "deepseek-r1-distill-llama-8b"
       ],
       "source": "E1 Vanilla",
-      "shared_prefix_across_rounds": true,
-      "source_alternative_if_measured": true,
-      "replay_same_bin": true,
-      "replay_score_absolute_tolerance": 0.0001,
+      "selection": "strict-thirds-permutation-v1",
+      "phase_denominator": "thinking_content_tokens",
+      "phases": ["early", "middle", "late"],
+      "require_all_phases": true,
+      "same_prefix_within_pair": true,
+      "source_alternative_required": true,
+      "record_argmax_drift": true,
+      "bin_per_pair": true,
       "hidden_score_absolute_tolerance": 1e-05,
       "only_new_generation": "single S then allow"
     },

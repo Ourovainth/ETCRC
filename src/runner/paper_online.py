@@ -51,7 +51,8 @@ class Session:
                     timing_vanilla=self.method=="Vanilla" and self.q.get("measure_latency",False))
         if mode=="E5Suppress":
             point=self.q["intervention"]
-            spec.update(prefix_length=len(point["prefix_ids"]),expected_candidate=point["candidate"])
+            spec.update(prefix_length=len(point["prefix_ids"]),expected_candidate=point["candidate"],
+                        source_alternative=point["source_alternative"])
         if stream:
             identity=["etcrc-paper-v0.2",self.seed,self.model_key,self.method,self.stage,self.q.get("paper_dataset") or {"gpqa":"GPQA_D","amc":"AMC23","aime":"AIME24","aime25":"AIME25","math":"MATH500"}.get(self.q["dataset"],self.q["dataset"]),self.q["question_id"],stream]
             cursor=self.cursors.get(stream,0)
@@ -158,7 +159,7 @@ class Online:
             point=q["intervention"]
             prefix=point["prefix_ids"]
             budget=self.cfg["formal_main_budget"]
-            if (stage!="E5" or q["prompt"]!=point["prompt_ids"] or len(prefix)!=point["step"]
+            if (stage!="E5" or repeat!=point["repeat"] or q["prompt"]!=point["prompt_ids"] or len(prefix)!=point["step"]
                     or not 0<=len(prefix)<int(budget*self.cfg["think_ratio"])):
                 raise ValueError("E5 requires the exact Vanilla prompt and a pre-boundary prefix")
             # A single prefill recovers the precommit hidden state and logits. The
@@ -167,7 +168,8 @@ class Online:
             call=session.requests[0]
             first=call["events"][0] if call["events"] else {}
             if (first.get("step")!=0 or first.get("candidate")!=point["candidate"] or
-                    first.get("actual_action")!="S" or first.get("alternative_id")!=call["ids"][0]):
+                    first.get("actual_action")!="S" or first.get("alternative_id")!=call["ids"][0] or
+                    call["ids"][0]!=point["source_alternative"]):
                 raise ValueError("E5 candidate or suppression mismatch")
             r.update(checkpoint_key=point["checkpoint_key"],prefix_length=len(prefix),
                      p_S=first["p_S"],candidate=first["candidate"],alternative_id=call["ids"][0])

@@ -120,8 +120,9 @@ class ReuseTests(unittest.TestCase):
             for q in questions:
                 qid = q['question_id']
                 hit = trigger and method == 'Vanilla' and qid == 'a'
-                ids = [6, cue, 8, close, end] if hit else [6, close, end]
-                trace = [dict(event(1, cue, cue, 'A'), alternative_measured=not standalone and source_alt is not None,
+                at = rep-1 if ds == 'MATH500' else 1
+                ids = [6]*at + [cue] + [8]*(2-at) + [close, end] if hit else [6, close, end]
+                trace = [dict(event(at, cue, cue, 'A'), alternative_measured=not standalone and source_alt is not None,
                               alternative_id=None if standalone else source_alt)] if hit else []
                 self.cursor += 20_000_000_000
                 clock = self.cursor
@@ -156,18 +157,20 @@ class ReuseTests(unittest.TestCase):
             self.assertEqual((method, stage, checkpoint), ('E5Suppress', 'E5', self.ck))
             for q in questions:
                 qid, p = q['question_id'], q['intervention']
-                self.assertEqual((qid, p['prefix_ids'], p['candidate']), ('a', [6], CUE))
+                self.assertEqual((qid, p['prefix_ids'], p['candidate']), ('a', [6]*(repeat-1), CUE))
+                self.assertEqual((p['phase'], p['repeat']), (audit.PHASES[repeat-1], repeat))
                 self.assertNotIn('allow', p)
                 generated.append((qid, repeat))
                 prob, alt = scores[repeat-1], alternatives[repeat-1]
                 ids = [alt, CLOSE, END]
-                e = dict(event(0, CUE, alt, 'S'), alternative_id=alt, p_S=prob, precommit_hidden=[prob])
-                meta = phases(ids, [6])
+                e = dict(event(0, CUE, alt, 'S'), alternative_id=alt, p_S=prob, precommit_hidden=[prob],
+                         replay_candidate=CUE if repeat != 2 else 7, replay_alternative=9)
+                meta = phases(ids, p['prefix_ids'])
                 for c in meta['calls']:
                     call_observer('start', qid, c['phase'], 'main')
                     call_observer('end', qid, c['phase'], 'main', len(c['ids']))
                 yield dict(question_id=qid, stage=stage, method=method, dataset='math', repeat=repeat, prompt_ids=[10],
-                           prefix_length=1, checkpoint_key=p['checkpoint_key'], output_ids=ids,
+                           prefix_length=repeat-1, checkpoint_key=p['checkpoint_key'], output_ids=ids,
                            **meta,
                            events=[e], alternative_id=alt, p_S=prob, candidate=CUE,
                            G_main=len(ids), G_estimate=0, G_probe=0, visible='x', engine_instance='0'*32)
@@ -189,14 +192,14 @@ class ReuseTests(unittest.TestCase):
             self.make_cell('MATH500', 'Vanilla', r)
         result, generated = self.replay()
         self.assertEqual(generated, [('a', r) for r in REPEATS])
-        self.assertEqual(result, dict(prefixes=1, pairs=3, shortfall=499))
+        self.assertEqual(result, dict(eligible=1, prefixes=3, pairs=3, shortfall=499))
         self.assertEqual(self.replay()[1], [])
         self.assertEqual(self.report()['E5']['complete'], 1)
         out = self.root/'reports/E5'
         pairs = json_rows(out/'pairs.jsonl')
-        self.assertEqual([(p['A_tokens'], p['S_tokens']) for p in pairs], [(4, 3)]*3)
+        self.assertEqual([(p['A_tokens'], p['S_tokens']) for p in pairs], [(5, 3), (4, 3), (3, 3)])
         b = read(out/'summary.json')['complete'][0]['bins'][0]
-        self.assertEqual((b['prefixes'], b['both_correct'], b['both_correct_mean_tokens_saved']), (1, 3, 1))
+        self.assertEqual((b['prefixes'], b['both_correct'], b['both_correct_mean_tokens_saved']), (3, 3, 1))
         self.assertTrue((out/(MODEL+'.svg')).is_file())
         self.install_controller(self.dest)
         bundle = self.work/'bundle'
@@ -209,33 +212,28 @@ class ReuseTests(unittest.TestCase):
         self.assertFalse((out/(MODEL+'.svg')).exists())
         self.assertFalse(json_rows(out/'pairs.jsonl'))
 
-    def test_small_same_bin_variation_survives_sealing_restart_and_report(self):
+    def test_per_phase_score_bins_and_drift_survive_restart(self):
         for rep in REPEATS:
             self.make_cell('MATH500', 'Vanilla', rep)
-        scores = (.35, .35002, .34999)
+        scores = (.25, .25002, .94)
         self.assertEqual(len(self.replay(scores)[1]), 3)
         self.assertFalse(self.replay()[1])
         self.assertEqual(self.report()['E5']['complete'], 1)
         pairs = json_rows(self.root/'reports/E5/pairs.jsonl')
-        self.assertEqual([p['p_S'] for p in pairs], [.35]*3)
-        self.assertEqual([p['replay_p_S'] for p in pairs], list(scores))
+        self.assertEqual([p['p_S'] for p in pairs], list(scores))
+        self.assertEqual([p['phase'] for p in pairs], list(audit.PHASES))
+        summary = read(self.root/'reports/E5/summary.json')['complete'][0]
+        self.assertEqual([b['pairs'] for b in summary['bins']], [1,1,0,1])
+        self.assertEqual(summary['candidate_drift'], 1)
+        self.assertEqual(summary['by_phase']['middle']['candidate_drift'], 1)
 
-    def test_cross_bin_or_large_drift_is_retryable_before_seal(self):
+    def test_wrong_historical_alternative_is_retryable_before_seal(self):
         for rep in REPEATS:
             self.make_cell('MATH500', 'Vanilla', rep)
-        for scores in ((.25, .25002, .25), (.25, .21, .25)):
-            with self.assertRaisesRegex(ValueError, 'replay drift'):
-                self.replay(scores)
-        # Both E5 models have a measured E1 alternative. That check runs before
-        # the cross-round drift check when a replay changes the first token.
         with self.assertRaisesRegex(ValueError, 'original E1 logits'):
             self.replay(alternatives=(9, 10, 9))
-        with self.assertRaisesRegex(ValueError, 'replay drift'):
-            audit._check_replay({'k': (9, .25)}, dict(checkpoint_key='k', question_id='a'),
-                                dict(repeat=2, alternative_id=10), .25)
         base = self.root/'E5_score'/MODEL/audit.S_CONFIG
         self.assertEqual(len(list((base/'r01').rglob('COMPLETE.json'))), 1)
-        self.assertFalse(list((base/'r02').rglob('COMPLETE.json')))
         self.assertFalse(list((base/'r02').rglob('answer.json')))
         self.assertEqual(self.replay()[1], [('a',2),('a',3)])
         self.assertEqual(self.report()['E5']['complete'], 1)
@@ -302,7 +300,7 @@ class ReuseTests(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             self.replay()
         self.make_cell('MATH500', 'Vanilla', REPEATS[-1], trigger=False)
-        self.assertEqual(self.replay(), (dict(prefixes=0, pairs=0, shortfall=500), []))
+        self.assertEqual(self.replay(), (dict(eligible=0, prefixes=0, pairs=0, shortfall=500), []))
         self.assertEqual(self.report()['E5']['complete'], 1)
         self.assertEqual(read(self.root/'reports/E5/summary.json')['complete'][0]['prefixes'], 0)
 
@@ -338,7 +336,7 @@ class InterventionTests(unittest.TestCase):
         worker.paper_actors['frozen'] = N(family='FullHidden',
                                            predict_tensor=lambda h, c: torch.tensor([.125]))
         spec = dict(mode='E5Suppress', call_key='test', prefix_length=9828,
-                    expected_candidate=0, checkpoint='frozen')
+                    expected_candidate=0, source_alternative=2, checkpoint='frozen')
         req = N(num_tokens=9829, prompt_token_ids=[8]*9829, sampling_params=N(extra_args=dict(paper=spec)))
         worker.model_runner = N(input_batch=N(req_ids=['r']), requests={'r': req}, seq_lens=N(np=[9829]))
         logits = torch.tensor([[6., 5., 4., 1., 0., 0.]])
@@ -351,9 +349,9 @@ class InterventionTests(unittest.TestCase):
         self.assertEqual(events[0]['p_S'], .125)
         self.assertEqual(events[0]['precommit_hidden'], logits[0].tolist())
         self.assertFalse(any(e.get('forced_close') for e in events))
-        spec['expected_candidate'] = 1
+        spec['source_alternative'] = 1
         req.num_tokens = worker.model_runner.seq_lens.np[0] = 9829
-        with self.assertRaisesRegex(ValueError, 'candidate drift'):
+        with self.assertRaisesRegex(ValueError, 'Invalid E5 source decision'):
             head.compute_logits(logits)
 
     def test_prefill_subtracts_prefix_and_grades_complete_solution(self):
@@ -362,7 +360,7 @@ class InterventionTests(unittest.TestCase):
         online.seed, online.cgrs_ids, online.model_key = 2026103005, [], MODEL
         online.tok = N(decode=lambda ids, **kwargs: ' '.join(map(str, ids)),
                        encode=lambda text, **kwargs: list(map(int, text.replace('</think>',str(CLOSE)).split())))
-        point = dict(prompt_ids=[10], candidate=CUE, prefix_ids=[7, 6], step=2, checkpoint_key='k')
+        point = dict(prompt_ids=[10], candidate=CUE, prefix_ids=[7, 6], step=2, checkpoint_key='k', repeat=1, source_alternative=9)
         q = dict(PANEL['MATH500'][0], intervention=point)
         calls = []
 
@@ -370,7 +368,7 @@ class InterventionTests(unittest.TestCase):
             calls.append((ids, limit, spec.get('prefix_length'), spec.get('expected_candidate')))
             tokens = [9, CUE, CLOSE] if spec['phase']=='thinking' else [END]
             answer = N(prompt_token_ids=ids, outputs=[N(token_ids=tokens, stop_reason=None, finish_reason='stop')])
-            events = [dict(event(0, CUE, 9, 'S'), alternative_id=9, p_S=.2, precommit_hidden=[.2]),
+            events = [dict(event(0, CUE, 9, 'S'), alternative_id=9, p_S=.2, precommit_hidden=[.2], replay_candidate=CUE, replay_alternative=9),
                       event(1, CUE, CUE, 'A')]
             return answer, dict(tokens=tokens, events=events if len(tokens)>1 else [], rows=[])
 
@@ -391,36 +389,40 @@ class InterventionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'original budget'):
             audit.verify_s(a, point, [dict(call[0], limit=16384),call[1]], a['events'], SOURCE, lambda h: h[0])
 
-    def test_selection_uses_only_shared_events(self):
-        row = dict(question_id='q', prompt=[4], tokens=[2, CUE, 8, CUE, END],
-                   events={1: CUE, 3: CUE}, correct=0, answer_sha256='sha')
-        changed = dict(row, tokens=[2, CUE, 18, CUE, END], correct=1)
-        result = audit.common_point(MODEL, [row, row, changed], 17)
-        self.assertEqual(result['step'], 1)
-        self.assertEqual([a['correct'] for a in result['allow']], [0, 0, 1])
-        self.assertIsNone(audit.common_point(MODEL, [row, row, dict(changed, events={})], 17))
-        two = dict(row, alternatives={1: 8, 3: 7})
-        other = dict(row, alternatives={1: 9, 3: 7})
-        self.assertEqual(audit.common_point(MODEL, [two, two, other],17)['step'], 3)
-        self.assertIsNone(audit.common_point(MODEL, [two, two, changed],17))
-        switched = [dict(r, correct=1-r['correct']) for r in (row, row, changed)]
-        self.assertEqual(audit.common_point(MODEL, switched, 17)['checkpoint_key'], result['checkpoint_key'])
+    def test_strict_thirds_permutation_is_complete_and_outcome_blind(self):
+        def row(*steps):
+            return dict(question_id='q', prompt=[4], tokens=[CUE]*6+[END],
+                        events={i: CUE for i in steps}, alternatives={i: 9 for i in steps},
+                        thinking_content_tokens=6, correct=0, answer_sha256='sha')
+        rows = [row(0,2), row(1), row(4,5)]
+        points, excluded = audit.phase_points(MODEL, rows, 17)
+        self.assertIsNone(excluded)
+        self.assertEqual([p['phase'] for p in points], ['middle','early','late'])
+        self.assertEqual([p['step'] for p in points[:2]], [2,1])
+        self.assertEqual([p['repeat'] for p in points], list(REPEATS))
+        changed = [dict(r, correct=1, answer_sha256='different') for r in rows]
+        again, _ = audit.phase_points(MODEL, changed, 17)
+        self.assertEqual([p['checkpoint_key'] for p in points], [p['checkpoint_key'] for p in again])
+        for last in (row(), row(1,3), dict(row(4),alternatives={4:None})):
+            missing, reason = audit.phase_points(MODEL, rows[:2]+[last], 17)
+            self.assertFalse(missing)
+            self.assertNotIn('late', reason['3'])
 
-    def test_bins_are_right_closed_and_once_per_prefix(self):
-        points = [dict(checkpoint_key=i, p_S=p) for i, p in enumerate([0., .25, .5, .75, 1.])]
-        pairs = [dict(checkpoint_key=i, repeat=r, A_correct=r <= 2, S_correct=r == 2,
-                      A_tokens=15, S_tokens=5) for i in range(5) for r in REPEATS]
+    def test_bins_are_right_closed_and_one_pair_per_phase(self):
+        points = [dict(checkpoint_key=(i,r), question_id=i, repeat=r, phase=phase)
+                  for i in range(5) for r,phase in zip(REPEATS,audit.PHASES)]
+        pairs = [dict(p, p_S=p['question_id']/4, A_correct=p['repeat'] <= 2, S_correct=p['repeat'] == 2,
+                      A_tokens=15, S_tokens=5, candidate_drift=False, alternative_drift=False) for p in points]
         summary = audit.summarize_e5(points, pairs)
-        self.assertEqual([b['prefixes'] for b in summary['bins']], [2, 1, 1, 1])
+        self.assertEqual([b['pairs'] for b in summary['bins']], [6, 3, 3, 3])
         self.assertEqual(summary['bins'][0]['only_A_rate'], 1/3)
         self.assertEqual(summary['bins'][0]['both_correct_mean_tokens_saved'], 10)
-        for invalid in (pairs[:-1], pairs+[pairs[0]], [pairs[1]]+pairs[1:]):
+        for invalid in (pairs[:-1], pairs+[pairs[0]], [pairs[1]]+pairs[1:],
+                        [dict(pairs[0],p_S=float('nan'))]+pairs[1:]):
             with self.assertRaises(ValueError):
                 audit.summarize_e5(points, invalid)
         with self.assertRaises(ValueError):
-            audit.summarize_e5(points+[points[0]], pairs)
-        with self.assertRaises(ValueError):
-            audit.summarize_e5([dict(checkpoint_key=0, p_S=float('nan'))], pairs[:3])
+            audit.summarize_e5(points[:-1], pairs[:-1])
 
 
 class TimingTests(unittest.TestCase):

@@ -1,5 +1,6 @@
 """E5 generates only S from a sealed E1 prefix. Validate both frozen auxiliary panels."""
 from collections import defaultdict
+from itertools import permutations
 from contextlib import ExitStack
 import math
 from pathlib import Path
@@ -16,7 +17,8 @@ from .profiles import PAPER_MODELS, paper_config
 
 E5_MODELS = ('deepseek-r1-distill-qwen-7b', 'deepseek-r1-distill-llama-8b')
 S_CONFIG = 'single_S'
-REPLAY_ATOL = 1e-4  # Only for repeated forward passes in the same right-closed bin.
+PHASES = ('early', 'middle', 'late')
+SELECTION = 'strict-thirds-permutation-v1'
 SCORE_ATOL = 1e-5   # Independent CPU verification of each saved hidden state.
 
 
@@ -30,8 +32,10 @@ def verify_indices(evaluation, spec):
     if (len(set(ordered)) != p5['size'] or p5['target_per_model'] != p5['size'] or
             p5['dataset'] != 'MATH500' or tuple(p5['models']) != E5_MODELS or
             p5['score_bins'] != [0, .25, .5, .75, 1] or
-            p5['source_alternative_if_measured'] is not True or p5['replay_same_bin'] is not True or
-            p5['replay_score_absolute_tolerance'] != REPLAY_ATOL or
+            p5['selection'] != SELECTION or tuple(p5['phases']) != PHASES or
+            p5['phase_denominator'] != 'thinking_content_tokens' or
+            any(p5[k] is not True for k in ('require_all_phases', 'same_prefix_within_pair',
+                'source_alternative_required', 'record_argmax_drift', 'bin_per_pair')) or
             p5['hidden_score_absolute_tolerance'] != SCORE_ATOL or
             csv_rows(p5['file']) != [dict(pool_order=str(i), question_id=q)
                                      for i, q in enumerate(ordered, 1)]):
@@ -135,37 +139,48 @@ def _vanilla_records(loc, answers, grades, source):
         if legal != by_id[qid]:
             raise ValueError('Vanilla event does not match the precommit trace')
         out.append(dict(question_id=qid, prompt=a['prompt_ids'], tokens=tokens,
+                        thinking_content_tokens=a['thinking_content_tokens'],
                         events=legal, alternatives=alternatives[qid], correct=g['correct'], answer_sha256=g['answer_sha256']))
     return out
 
 
-def common_point(model, rows, seed):
-    """Choose by seed alone, without using grades, lengths after the event or scores."""
+def phase_points(model, rows, seed):
+    """One E1 round per third, with no replacement or out-of-phase fallback."""
     first = rows[0]
     if len(rows) != len(REPEATS) or any((r['question_id'], r['prompt']) !=
                                          (first['question_id'], first['prompt']) for r in rows):
         raise ValueError('E5 requires a matched prompt in all three rounds')
     qid = first['question_id']
-    candidates = []
-    for at, tok in first['events'].items():
-        if any(r['events'].get(at) != tok or r['tokens'][:at] != first['tokens'][:at] for r in rows[1:]):
-            continue
-        # Timed Vanilla does not compute S. Else require the same legal alternative
-        # in all source rounds before applying the prespecified, outcome-blind draw.
-        measured = [r['alternatives'][at] for r in rows if at in r.get('alternatives', {})]
-        if measured and (len(measured) != len(rows) or None in measured or len(set(measured)) != 1):
-            continue
-        candidates.append(at)
-    if not candidates:
-        return None
-    at = min(candidates, key=lambda i: (digest([seed, model, qid, i]), i))
-    prefix = first['tokens'][:at]
-    token = first['tokens'][at]
-    return dict(question_id=qid, checkpoint_key=digest([model, qid, first['prompt'], prefix, token]),
-                prompt_ids=first['prompt'], prefix_ids=prefix, step=at, candidate=token,
-                source_alternative=first.get('alternatives', {}).get(at),
-                allow=[dict(repeat=r, answer_sha256=row['answer_sha256'], correct=row['correct'],
-                            tokens=len(row['tokens'])-at) for r, row in zip(REPEATS, rows, strict=True)])
+    slots = []
+    for row in rows:
+        n = row['thinking_content_tokens']
+        phases = {k: [] for k in PHASES}
+        for at in row['events']:
+            if not 0 <= at < n:
+                raise ValueError('E5 trigger outside thinking content')
+            if row['alternatives'].get(at) is not None:
+                phases[PHASES[3 * at // n]].append(at)
+        slots.append(phases)
+    # Match rounds jointly. A greedy assignment could miss a feasible permutation.
+    feasible = [order for order in permutations(PHASES)
+                if all(slot[k] for slot, k in zip(slots, order, strict=True))]
+    if not feasible:
+        return [], {str(r): [k for k in PHASES if slot[k]]
+                    for r, slot in zip(REPEATS, slots, strict=True)}
+    order = min(feasible, key=lambda ks: digest([seed, model, qid, 'assignment', ks]))
+    points = []
+    for r, row, slot, phase in zip(REPEATS, rows, slots, order, strict=True):
+        at = min(slot[phase], key=lambda i: (digest([seed, model, qid, r, phase, i]), i))
+        prefix = row['tokens'][:at]
+        candidate, alt = row['events'][at], row['alternatives'][at]
+        points.append(dict(question_id=qid, repeat=r, phase=phase,
+                           thinking_content_tokens=row['thinking_content_tokens'],
+                           checkpoint_key=digest([model, qid, row['prompt'], prefix, candidate]),
+                           prompt_ids=row['prompt'], prefix_ids=prefix, step=at,
+                           candidate=candidate, source_alternative=alt,
+                           allow=dict(repeat=r, answer_sha256=row['answer_sha256'],
+                                      correct=row['correct'], tokens=len(row['tokens'])-at)))
+    return points, None
 
 
 def select_panel(root, model, campaign, release, questions, checkpoint_sha, conflicts):
@@ -178,7 +193,7 @@ def select_panel(root, model, campaign, release, questions, checkpoint_sha, conf
         raise ValueError('E5 requires the complete E1 MATH500 panel')
     row = resolve_config(model, 'vanilla')
     source = paper_config(dict(revision=PAPER_MODELS[model]['revision']), model)['source']
-    refs, points = {}, {}
+    refs, points, excluded = {}, {}, {}
     for index, group in blocks(questions):
         raw = []
         for rep in REPEATS:
@@ -187,16 +202,20 @@ def select_panel(root, model, campaign, release, questions, checkpoint_sha, conf
             records = _sealed(root, folder, key, index, group, refs, conflicts)
             raw.append(_vanilla_records(*records, source))
         for rows in zip(*raw, strict=True):
-            p = common_point(model, rows, settings['checkpoint_seed'])
-            if p:
-                points[p['question_id']] = p
-    selected = [points[q] for q in order if q in points]
-    # Keep only references in the manifest. Prefixes and A are reconstructed from E1.
+            qid = rows[0]['question_id']
+            matches, missing = phase_points(model, rows, settings['checkpoint_seed'])
+            if matches:
+                points[qid] = matches
+            else:
+                excluded[qid] = missing
+    selected = [p for q in order for p in points.get(q, ())]
+    fields = ('question_id', 'repeat', 'phase', 'thinking_content_tokens',
+              'checkpoint_key', 'step', 'candidate', 'source_alternative')
     manifest = dict(campaign=campaign, model_key=model, release_digest=release,
                     checkpoint_sha256=checkpoint_sha, source_sha256=refs, eligible=len(points),
-                    shortfall=settings['target_per_model']-len(selected),
-                    points=[{k: p[k] for k in ('question_id', 'checkpoint_key', 'step', 'candidate', 'source_alternative')}
-                            for p in selected])
+                    selection=SELECTION, shortfall=settings['target_per_model']-len(points),
+                    excluded_phases_by_repeat=excluded,
+                    points=[{k: p[k] for k in fields} for p in selected])
     return manifest, selected
 
 
@@ -206,19 +225,6 @@ def _e5_key(manifest, repeat, questions):
                 dict(model_key=manifest['model_key'], config_id=S_CONFIG), 'E5', 'MATH500',
                 repeat, questions, manifest['checkpoint_sha256'])
     return dict(key, selection_digest=digest(manifest))
-
-
-def _check_replay(anchors, point, answer, prob):
-    key = point['checkpoint_key']
-    alt = answer['alternative_id']
-    first_alt, first_score = anchors.setdefault(key, (alt, prob))
-    same_bin = all((prob <= b) == (first_score <= b) for b in (.25, .5, .75))
-    if (alt != first_alt or not same_bin
-            or not math.isclose(prob, first_score, rel_tol=0, abs_tol=REPLAY_ATOL)):
-        raise ValueError(f"E5 replay drift for {point['question_id']} r{answer['repeat']}: "
-                         f"alternative {alt} vs {first_alt}, score {prob} vs {first_score}. "
-                         "Resume with --batch-size 1 to retry uncommitted answers.")
-    return first_score
 
 
 def _e5_source(model):
@@ -241,7 +247,9 @@ def _replay_score(actor, point, event, source):
         raise ValueError('E5 context differs from the Vanilla prefix')
     top, alt = torch.tensor([event['candidate_logit'], event['alternative_logit']], dtype=torch.float32)
     gap = top - alt
-    if not gap.isfinite() or gap < 0 or event['logit_gap'] != gap.item():
+    # A historical candidate can rank below the recorded alternative on
+    # re-prefill. Keep the signed diagnostic and use the trained feature transform.
+    if not gap.isfinite() or event['logit_gap'] != gap.item():
         raise ValueError('Invalid E5 precommit logit gap')
     x = features(torch.tensor([at]), gap[None], torch.tensor([recent]), torch.eye(4)[[family]])
     hidden = torch.tensor([event['precommit_hidden']], dtype=torch.float32)
@@ -265,10 +273,8 @@ def run_e5(root, model, campaign, release, tests, runtime, ck, checkpoint_sha, c
         raise ValueError('Resolve E5 delivery conflicts before resuming')
     once(base/'panel'/'selected.json', manifest)
     by_id = {q['question_id']: q for q in questions}
-    selected = [dict(by_id[p['question_id']], intervention={k: v for k, v in p.items() if k != 'allow'})
-                for p in points]
-    anchors, deferred = {}, []
-    if selected:
+    deferred = []
+    if points:
         from .policy import Actor
         score = Actor(ck)
         source = _e5_source(model)
@@ -276,10 +282,11 @@ def run_e5(root, model, campaign, release, tests, runtime, ck, checkpoint_sha, c
     def validate(q, answer):
         point = q['intervention']
         calls = [dict(c, question_id=q['question_id']) for c in pack_calls(answer)]
-        prob = verify_s(answer, point, calls, answer['events'], source, score)
-        _check_replay(anchors, point, answer, prob)
+        verify_s(answer, point, calls, answer['events'], source, score)
 
     for repeat in REPEATS:
+        selected = [dict(by_id[p['question_id']], intervention={k: v for k, v in p.items() if k != 'allow'})
+                    for p in points if p['repeat'] == repeat]
         with ExitStack() as stack:
             engine = None
             grader = stack.enter_context(Grader())
@@ -302,7 +309,8 @@ def run_e5(root, model, campaign, release, tests, runtime, ck, checkpoint_sha, c
                 print(exc, file=sys.stderr, flush=True)
     if deferred:
         raise PendingGrades(f'{len(deferred)} E5 rounds pending. {deferred[0]}')
-    return dict(prefixes=len(selected), pairs=len(selected)*len(REPEATS), shortfall=manifest['shortfall'])
+    return dict(eligible=manifest['eligible'], prefixes=len({p['checkpoint_key'] for p in points}),
+                pairs=len(points), shortfall=manifest['shortfall'])
 
 
 def verify_s(a, point, calls, events, source, score):
@@ -321,7 +329,14 @@ def verify_s(a, point, calls, events, source, score):
             first['alternative_id'] != ids[0] or a['alternative_id'] != ids[0] or
             ids[0] in source['trigger_ids'] or any(e.get('actual_action') == 'S' for e in events[1:])):
         raise ValueError('E5 requires one substitution at the selected trigger')
-    if point.get('source_alternative') is not None and ids[0] != point['source_alternative']:
+    if a['repeat'] != point['repeat']:
+        raise ValueError('E5 source round mismatch')
+    for field in ('replay_candidate', 'replay_alternative'):
+        if type(first.get(field)) is not int or first[field] < 0:
+            raise ValueError('Missing E5 prefill ranking evidence')
+    if first['replay_alternative'] in source['trigger_ids']:
+        raise ValueError('Invalid E5 prefill alternative')
+    if ids[0] != point['source_alternative']:
         raise ValueError(f"E5 alternative differs from original E1 logits for {point['question_id']}")
     prob = a['p_S']
     if (not 0 <= prob <= 1 or first['p_S'] != prob or
@@ -360,16 +375,17 @@ def audit_e5(root, model, campaign, release, questions, checkpoint, conflicts, r
     refs[str(selected.relative_to(root))] = file_hash(selected)
     if not points:
         return dict(model=model, eligible=0, shortfall=manifest['shortfall'],
-                    prefixes=0, pairs=0, reason='no shared trigger', bins=[]), []
+                    prefixes=0, pairs=0, reason='no complete three-phase assignment', bins=[]), []
     source = _e5_source(model)
     score = Actor(path)
-    pairs, anchors = [], {}
+    pairs = []
     for repeat in REPEATS:
+        current = [p for p in points if p['repeat'] == repeat]
         folder = base/S_CONFIG/f'r{repeat:02d}'
         by_id = {q['question_id']: q for q in questions}
-        selected_questions = [by_id[p['question_id']] for p in points]
+        selected_questions = [by_id[p['question_id']] for p in current]
         key = _e5_key(manifest, repeat, selected_questions)
-        for i, group in blocks(points):
+        for i, group in blocks(current):
             loc, answers, grades = _sealed(root, folder, key, i,
                                            [by_id[p['question_id']] for p in group], refs, conflicts)
             events = defaultdict(list)
@@ -378,12 +394,17 @@ def audit_e5(root, model, campaign, release, questions, checkpoint, conflicts, r
             calls = _group_calls(loc, answers)
             for p, a, grade in zip(group, answers, grades, strict=True):
                 prob = verify_s(a, p, calls[p['question_id']], events[p['question_id']], source, score)
-                p['p_S'] = _check_replay(anchors, p, a, prob)
-                allow = p['allow'][REPEATS.index(repeat)]
+                event = events[p['question_id']][0]
+                allow = p['allow']
                 pairs.append(dict(model=model, question_id=p['question_id'], step=p['step'],
-                                  checkpoint_key=p['checkpoint_key'], repeat=repeat, p_S=p['p_S'],
-                                  replay_p_S=prob, alternative_id=a['alternative_id'],
+                                  phase=p['phase'], thinking_content_tokens=p['thinking_content_tokens'],
+                                  checkpoint_key=p['checkpoint_key'], repeat=repeat, p_S=prob,
+                                  candidate=p['candidate'], alternative_id=a['alternative_id'],
                                   source_alternative=p['source_alternative'],
+                                  replay_candidate=event['replay_candidate'],
+                                  replay_alternative=event['replay_alternative'],
+                                  candidate_drift=event['replay_candidate'] != p['candidate'],
+                                  alternative_drift=event['replay_alternative'] != p['source_alternative'],
                                   A_sha256=allow['answer_sha256'], S_sha256=grade['answer_sha256'],
                                   A_tokens=allow['tokens'], S_tokens=len(a['output_ids']),
                                   A_correct=allow['correct'], S_correct=grade['correct']))
@@ -421,18 +442,29 @@ def build_audit_reports(root, *, campaign, lock, checkpoints, evaluation_rows, c
 
 
 def summarize_e5(points, pairs):
-    """Keep the prefix count separate from the three matched outcomes per prefix."""
-    scores = {p['checkpoint_key']: p['p_S'] for p in points}
-    if len(scores) != len(points) or any(not 0 <= p <= 1 for p in scores.values()):
-        raise ValueError('Duplicate prefix or invalid score')
-    expected = {(key, r) for key in scores for r in REPEATS}
-    actual = {(p['checkpoint_key'], p['repeat']) for p in pairs}
-    if actual != expected or len(pairs) != len(expected):
-        raise ValueError(f'E5 requires {len(REPEATS)} matched pairs per frozen prefix')
+    """Each retained question contributes one observation from each phase and repeat."""
+    def key(p):
+        return p['question_id'], p['repeat'], p['phase'], p['checkpoint_key']
+    expected = {key(p) for p in points}
+    if (len(expected) != len(points) or len(pairs) != len(expected) or
+            {key(p) for p in pairs} != expected or any(not 0 <= p['p_S'] <= 1 for p in pairs)):
+        raise ValueError('Incomplete or invalid E5 observations')
+    by_question = defaultdict(list)
+    for p in pairs:
+        by_question[p['question_id']].append(p)
+    for rows in by_question.values():
+        if (sorted(r['repeat'] for r in rows) != list(REPEATS) or
+                sorted(r['phase'] for r in rows) != sorted(PHASES)):
+            raise ValueError('E5 requires one round per phase')
+    return dict(**_summary(pairs), by_phase={phase: _summary([p for p in pairs if p['phase']==phase])
+                                            for phase in PHASES})
+
+
+def _summary(pairs):
     bins = []
     for i in range(4):
-        members = {k for k, s in scores.items() if (i == 0 or s > i/4) and s <= (i+1)/4}
-        group = [p for p in pairs if p['checkpoint_key'] in members]
+        group = [p for p in pairs if (i == 0 or p['p_S'] > i/4) and p['p_S'] <= (i+1)/4]
+        members = {p['checkpoint_key'] for p in group}
         n = len(group)
         a = sum(p['A_correct'] and not p['S_correct'] for p in group)
         s = sum(p['S_correct'] and not p['A_correct'] for p in group)
@@ -442,7 +474,10 @@ def summarize_e5(points, pairs):
                          only_A_rate=a/n if n else None, only_S_rate=s/n if n else None,
                          delta_accuracy_pp=100*(s-a)/n if n else None,
                          both_correct_mean_tokens_saved=sum(diff)/len(diff) if diff else None))
-    return dict(prefixes=len(points), pairs=len(pairs), bins=bins)
+    return dict(prefixes=len({p['checkpoint_key'] for p in pairs}), pairs=len(pairs), bins=bins,
+                candidate_drift=sum(p['candidate_drift'] for p in pairs),
+                alternative_drift=sum(p['alternative_drift'] for p in pairs),
+                any_drift=sum(p['candidate_drift'] or p['alternative_drift'] for p in pairs))
 
 
 def _score_svg(model,summary):
