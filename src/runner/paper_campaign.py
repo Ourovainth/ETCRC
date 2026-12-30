@@ -16,6 +16,7 @@ from .paper_environment import data_location,native_bf16_capability
 from .paper_cells import question_digest,run_stream,validated_grades
 from .paper_review import PendingGrades
 from .paper_latency import MODEL as E6_MODEL
+from .paper_audits import E5_MODELS
 from .paper_store import (campaign_root,contract,csv_rows,digest,file_hash,json_rows,matrix_path,
                          once,put,read,release,resolve_config,select_candidate,verify_weights)
 from .profiles import PAPER_DIR,PAPER_MODELS,ROOT,paper_config
@@ -443,8 +444,8 @@ def main(argv=None):
             resolve_config(a.model, method)
         except ValueError as exc:
             p.error(str(exc))
-    if a.command=='e5' and a.model not in ('qwen3-8b','deepseek-r1-distill-llama-8b'):
-        p.error('E5 needs Qwen3-8B or R1-Distill-Llama-8B')
+    if a.command=='e5' and a.model not in E5_MODELS:
+        p.error('E5 requires one of: '+', '.join(E5_MODELS))
     if a.command=='e6':
         if a.model not in (None,E6_MODEL) or a.batch_size not in (None,1):
             p.error(f'E6 requires {E6_MODEL} and concurrency 1')

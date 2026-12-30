@@ -14,7 +14,7 @@ from .paper_store import (atomic, contract, csv_rows, digest, file_hash, json_ro
                           once, put, put_rows, read, resolve_config)
 from .profiles import PAPER_MODELS, paper_config
 
-E5_MODELS = ('qwen3-8b', 'deepseek-r1-distill-llama-8b')
+E5_MODELS = ('deepseek-r1-distill-qwen-7b', 'deepseek-r1-distill-llama-8b')
 S_CONFIG = 'single_S'
 REPLAY_ATOL = 1e-4  # Only for repeated forward passes in the same right-closed bin.
 SCORE_ATOL = 1e-5   # Independent CPU verification of each saved hidden state.
@@ -27,7 +27,8 @@ def verify_indices(evaluation, spec):
     for q in evaluation:
         ids[spec['dataset_aliases'][q['dataset']]].append(q['question_id'])
     ordered = sorted(ids['MATH500'], key=lambda q: digest([p5['selection_seed'], q]))
-    if (len(set(ordered)) != p5['size'] or tuple(p5['models']) != E5_MODELS or
+    if (len(set(ordered)) != p5['size'] or p5['target_per_model'] != p5['size'] or
+            p5['dataset'] != 'MATH500' or tuple(p5['models']) != E5_MODELS or
             p5['score_bins'] != [0, .25, .5, .75, 1] or
             p5['source_alternative_if_measured'] is not True or p5['replay_same_bin'] is not True or
             p5['replay_score_absolute_tolerance'] != REPLAY_ATOL or
@@ -101,7 +102,7 @@ def _check_phases(a, calls, source, prefix):
     return ids
 
 
-def _vanilla_records(loc, answers, grades, source, model):
+def _vanilla_records(loc, answers, grades, source):
     by_id = {a['question_id']: {} for a in answers}
     alternatives = {qid: {} for qid in by_id}
     for e in json_rows(loc/'events.jsonl'):
@@ -114,8 +115,7 @@ def _vanilla_records(loc, answers, grades, source, model):
                 if alt is not None and (type(alt) is not int or alt < 0 or alt in source['trigger_ids']):
                     raise ValueError('Invalid recorded Vanilla alternative')
                 alternatives[e['question_id']][e['main_step']] = alt
-            # Only legacy Qwen3-8B E1 rows may omit alternatives, regardless of the E6 model.
-            elif measured is not False or alt is not None or model != 'qwen3-8b':
+            else:
                 raise ValueError('Missing or inconsistent Vanilla alternative evidence')
             positions[e['main_step']] = e['candidate']
     calls = _group_calls(loc, answers)
@@ -185,12 +185,12 @@ def select_panel(root, model, campaign, release, questions, checkpoint_sha, conf
             folder = test_folder(root, row, 'MATH500', rep)
             key = ident(release, campaign, row, 'E1', 'MATH500', rep, questions)
             records = _sealed(root, folder, key, index, group, refs, conflicts)
-            raw.append(_vanilla_records(*records, source, model))
+            raw.append(_vanilla_records(*records, source))
         for rows in zip(*raw, strict=True):
             p = common_point(model, rows, settings['checkpoint_seed'])
             if p:
                 points[p['question_id']] = p
-    selected = [points[q] for q in order if q in points][:settings['target_per_model']]
+    selected = [points[q] for q in order if q in points]
     # Keep only references in the manifest. Prefixes and A are reconstructed from E1.
     manifest = dict(campaign=campaign, model_key=model, release_digest=release,
                     checkpoint_sha256=checkpoint_sha, source_sha256=refs, eligible=len(points),

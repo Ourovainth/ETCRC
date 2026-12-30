@@ -14,12 +14,12 @@ python3.11 paper.py status
 先在每个模型上完成主控制器的选择与冻结，并汇齐三轮 E1 Vanilla MATH500 分片（每轮 20 片）。E5 只需要这个模型的主控制器和 Vanilla 数据。可以在其他基线仍在运行时启动。
 
 ```bash
-python3.11 paper.py e5 --campaign "${ETCRC_CAMPAIGN:?请先设置 ETCRC_CAMPAIGN}" --model qwen3-8b --gpu 0
+python3.11 paper.py e5 --campaign "${ETCRC_CAMPAIGN:?请先设置 ETCRC_CAMPAIGN}" --model deepseek-r1-distill-qwen-7b --gpu 0
 python3.11 paper.py e5 --campaign "${ETCRC_CAMPAIGN:?请先设置 ETCRC_CAMPAIGN}" --model deepseek-r1-distill-llama-8b --gpu 0
 ```
 
 1. 读取每道题的三轮 Vanilla 轨迹。只保留三轮提示、已生成前缀和下一候选词均一致的合法触发位置。扫描在思考自然结束或第 9,830 步预算边界前停止。测试题只用于分析已冻结的控制器。
-2. 按 [MATH500 固定题序](../configs/paper/panels/e5_pool.csv)取前 100 道合格题，不足 100 道时全取并报告缺口。题序种子为 `2026121105`，题内位置种子为 `2026121115`。取每个候选位置对应的稳定摘要并选最小者。筛选不依赖答案正误、控制器分数或后续长度。
+2. 按 [MATH500 固定题序](../configs/paper/panels/e5_pool.csv)检查全部 500 题，纳入全部合格题并报告无共同合法触发位置的题数。每个模型最多生成 1,500 条 S 续写。题序种子为 `2026121105`，题内位置种子为 `2026121115`。取每个候选位置对应的稳定摘要并选最小者。筛选不依赖答案正误、控制器分数或后续长度。
 3. 原轨迹从该位置起的续写和评分直接作为 A。S 用相同提示和前缀做一次预填充，在候选词提交前用冻结的 K3 控制器计算分数。无论分数高低，都屏蔽触发词集合一次，再恢复 Vanilla。若前缀已有 `t` 个生成词元，S 最多生成 `16384 − t` 个，思考边界也减去 `t`。两支均按完整作答评分，长度从本次决策算起。
 4. 每个前缀得到三对结果。相同前缀仍只计一个观测位置。汇总时重建选点并复核分数、实际动作、剩余预算、后续动作及 A、S 评分来源。两支都正确时，正的 `A_tokens − S_tokens` 表示抑制节省了词元。
 

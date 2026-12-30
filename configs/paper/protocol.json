@@ -121,7 +121,7 @@
       "size": 500,
       "selection_seed": 2026121105,
       "checkpoint_seed": 2026121115,
-      "target_per_model": 100,
+      "target_per_model": 500,
       "score_bins": [
         0,
         0.25,
@@ -131,7 +131,7 @@
       ],
       "dataset": "MATH500",
       "models": [
-        "qwen3-8b",
+        "deepseek-r1-distill-qwen-7b",
         "deepseek-r1-distill-llama-8b"
       ],
       "source": "E1 Vanilla",
@@ -221,14 +221,14 @@
     "official_answers": 143640,
     "controllers": 21,
     "validation_answers": 18900,
-    "e5_target_pairs": 600,
-    "e5_max_new_continuations": 600,
+    "e5_target_pairs": 3000,
+    "e5_max_new_continuations": 3000,
     "e6_reused_answers": 0,
     "e6_extra_test_answers": 420
   },
   "artifacts": {
     "RUN_MATRIX.csv": "ad59cd56a6a44a87e9dced806a2bc0bd2f7d81ca107ca6bb78da608f87fe319f",
-    "AUXILIARY_MATRIX.csv": "4f463d4a50288fe6f6c14f92046af5413dcd46f0ea424fecd008f41f1e233803",
+    "AUXILIARY_MATRIX.csv": "39f4bff1753be6418c2386899ee594172dff0a3ec711244dc85784ae8de15688",
     "references/sr18_trigger_map_2026-12-11.csv": "aefee65fdab127556d83ef1427c4324b0d1cd005b1d4595bb0a6cd712ee2635f",
     "references/tokenizer_audit_2026-12-11.json": "52e22c0342d97271a7998fdd02e51d40b96236eb85f91b5d092c4dc30a0b5612",
     "panels/gpqa_option_strata.csv": "f200c23f6a1f8da8fa95930f9f4c19298b66ead0b7abf5d31bee5a8c80c9ff77"

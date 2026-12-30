@@ -18,7 +18,7 @@ from runner.paper_transfer import export_bundle, import_bundle
 from runner.paper_worker import PaperWorker
 from runner.profiles import PAPER_MODELS, paper_config
 
-MODEL = 'qwen3-8b'  # E5 fixture
+MODEL = 'deepseek-r1-distill-qwen-7b'  # E5 fixture
 GPU = 'GPU-unit, test'
 DEV = 'GPU-unit'
 CAMPAIGN = 'cpu-test'
@@ -49,6 +49,32 @@ def event(step, candidate, chosen, action):
                 requested_action=action, actual_action=action, committed_id=chosen)
 
 
+class E5ProtocolTests(unittest.TestCase):
+    def test_full_math_both_models_and_cli(self):
+        from runner import paper_campaign as campaign
+        from runner.paper_store import contract, csv_rows
+        spec = contract()
+        panel = spec['panels']['e5_candidate_pool']
+        models = [MODEL, 'deepseek-r1-distill-llama-8b']
+        self.assertEqual(panel['models'], models)
+        self.assertEqual((panel['size'], panel['target_per_model']), (500, 500))
+        self.assertEqual(len({q['question_id'] for q in csv_rows(panel['file'])}), 500)
+        for key in ('e5_target_pairs', 'e5_max_new_continuations'):
+            self.assertEqual(spec['expected'][key], 3000)
+        rows = [r for r in csv_rows('AUXILIARY_MATRIX.csv') if r['task_kind'] == 'E5']
+        self.assertEqual([r['model_key'] for r in rows], models)
+        for row in rows:
+            self.assertEqual((row['repeat_count'], row['planned_units'], row['stage_profile']),
+                             ('3', '1500', 'eval_ratio06_b16384'))
+            self.assertIn('/E5_score/'+row['model_key']+'/', row['output_dir'])
+        with patch.object(campaign, 'run', return_value={}) as run, patch('builtins.print'):
+            for model in models:
+                campaign.main(['e5', '--model', model])
+            with self.assertRaises(SystemExit):
+                campaign.main(['e5', '--model', 'qwen3-8b'])
+            self.assertEqual([c.args[0].model for c in run.call_args_list], models)
+
+
 class ReuseTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -75,8 +101,8 @@ class ReuseTests(unittest.TestCase):
                                      checkpoint=dict(file=file.name, sha256=file_hash(file))))
         return file
 
-    def make_cell(self, ds, method, rep, trigger=True, source_alt=None, *, standalone=False, model=MODEL):
-        qs = (TIMING_PANEL if model == latency.MODEL else PANEL)[ds]
+    def make_cell(self, ds, method, rep, trigger=True, source_alt=9, *, standalone=False, model=MODEL):
+        qs = (TIMING_PANEL if standalone or ds == 'AIME24' else PANEL)[ds]
         row = resolve_config(model, method)
         source = paper_config(dict(revision=PAPER_MODELS[model]['revision']), model)['source']
         cue, close, end = source['trigger_ids'][0], source['close_think_id'], source['eos_ids'][0]
@@ -95,8 +121,8 @@ class ReuseTests(unittest.TestCase):
                 qid = q['question_id']
                 hit = trigger and method == 'Vanilla' and qid == 'a'
                 ids = [6, cue, 8, close, end] if hit else [6, close, end]
-                trace = [dict(event(1, cue, cue, 'A'), alternative_measured=source_alt is not None,
-                              alternative_id=source_alt)] if hit else []
+                trace = [dict(event(1, cue, cue, 'A'), alternative_measured=not standalone and source_alt is not None,
+                              alternative_id=None if standalone else source_alt)] if hit else []
                 self.cursor += 20_000_000_000
                 clock = self.cursor
                 duration = ((2 if standalone else rep) if method == 'Vanilla' else 1) * 1_000_000_000
@@ -152,12 +178,18 @@ class ReuseTests(unittest.TestCase):
                                   self.rt, self.ck, self.sha, 1)
         return result, generated
 
+    def test_missing_e1_alternative_evidence_is_rejected(self):
+        for rep in REPEATS:
+            self.make_cell('MATH500', 'Vanilla', rep, source_alt=None)
+        with self.assertRaisesRegex(ValueError, 'Vanilla alternative evidence'):
+            self.replay()
+
     def test_only_s_is_generated_resume_and_portable_delivery(self):
         for r in REPEATS:
             self.make_cell('MATH500', 'Vanilla', r)
         result, generated = self.replay()
         self.assertEqual(generated, [('a', r) for r in REPEATS])
-        self.assertEqual(result, dict(prefixes=1, pairs=3, shortfall=99))
+        self.assertEqual(result, dict(prefixes=1, pairs=3, shortfall=499))
         self.assertEqual(self.replay()[1], [])
         self.assertEqual(self.report()['E5']['complete'], 1)
         out = self.root/'reports/E5'
@@ -194,8 +226,13 @@ class ReuseTests(unittest.TestCase):
         for scores in ((.25, .25002, .25), (.25, .21, .25)):
             with self.assertRaisesRegex(ValueError, 'replay drift'):
                 self.replay(scores)
-        with self.assertRaisesRegex(ValueError, 'replay drift'):
+        # Both E5 models have a measured E1 alternative. That check runs before
+        # the cross-round drift check when a replay changes the first token.
+        with self.assertRaisesRegex(ValueError, 'original E1 logits'):
             self.replay(alternatives=(9, 10, 9))
+        with self.assertRaisesRegex(ValueError, 'replay drift'):
+            audit._check_replay({'k': (9, .25)}, dict(checkpoint_key='k', question_id='a'),
+                                dict(repeat=2, alternative_id=10), .25)
         base = self.root/'E5_score'/MODEL/audit.S_CONFIG
         self.assertEqual(len(list((base/'r01').rglob('COMPLETE.json'))), 1)
         self.assertFalse(list((base/'r02').rglob('COMPLETE.json')))
@@ -225,7 +262,8 @@ class ReuseTests(unittest.TestCase):
                     (root/'conflicts'/f'{i}.json').unlink()
 
     def test_serial_e1_cannot_populate_or_overwrite_independent_timing(self):
-        self.install_controller(self.root, latency.MODEL)
+        if MODEL != latency.MODEL:
+            self.install_controller(self.root, latency.MODEL)
         for ds in latency.DATASETS:
             for method in latency.METHODS:
                 for r in REPEATS:
@@ -237,7 +275,8 @@ class ReuseTests(unittest.TestCase):
         self.assertEqual(read(legacy),['archived'])
 
     def make_timing_panel(self):
-        self.install_controller(self.root, latency.MODEL)
+        if MODEL != latency.MODEL:
+            self.install_controller(self.root, latency.MODEL)
         for repeat in REPEATS:
             for method in latency.METHODS:
                 for ds in latency.DATASETS:
@@ -263,7 +302,7 @@ class ReuseTests(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             self.replay()
         self.make_cell('MATH500', 'Vanilla', REPEATS[-1], trigger=False)
-        self.assertEqual(self.replay(), (dict(prefixes=0, pairs=0, shortfall=100), []))
+        self.assertEqual(self.replay(), (dict(prefixes=0, pairs=0, shortfall=500), []))
         self.assertEqual(self.report()['E5']['complete'], 1)
         self.assertEqual(read(self.root/'reports/E5/summary.json')['complete'][0]['prefixes'], 0)
 
