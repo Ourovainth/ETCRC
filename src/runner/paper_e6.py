@@ -28,7 +28,7 @@ def _inputs(root, campaign, release, valid):
     row = resolve_config(timing.MODEL, 'tree')
     fit = controller(root, row)/'fit'
     if not (fit/'selected.json').is_file():
-        raise ValueError('E6 needs the frozen Qwen3-8B full_hidden K3 controller. Complete selection first.')
+        raise ValueError(f'E6 needs the frozen {timing.MODEL} full_hidden K3 controller. Complete selection first.')
     winner, _, _ = verified_controller(root, row, release, campaign, valid, {}, conflicts)
     return (fit/winner['file'], winner['sha256']), conflicts
 
@@ -59,7 +59,7 @@ def measure(root, campaign, release, questions, checkpoint, rt):
         engine = None
         prepared = {}
         for method, ck, ds, qs, key, cell in _cells(root, campaign, release, questions, checkpoint):
-            if method in ('Vanilla', 'CGRS') and ds == timing.DATASETS[0]:
+            if method == 'Vanilla' and ds == timing.DATASETS[0]:
                 ensure_fidelity(root, rt, timing.MODEL, method, release)
 
             def generate(todo, observer):

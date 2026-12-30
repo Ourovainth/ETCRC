@@ -9,8 +9,8 @@ from runner.paper_latency import (DATASETS, METHODS, PROTOCOL, COUNTS, REPEAT, S
                                   aggregate, panel_ids)
 from runner.paper_store import json_rows, read
 
-COLORS = dict(Vanilla='#647489', CGRS='#BD632D', ETCRC='#007D76')
-NAMES = ('MATH-500 (n=100)', 'AMC 2023 (n=40)')
+COLORS = dict(Vanilla='#647489', ETCRC='#007D76')
+NAMES = ('AIME 2024 (n=30)', 'AMC 2023 (n=40)')
 
 
 def load_report(folder):
@@ -22,7 +22,7 @@ def load_report(folder):
         raise ValueError('Expected a complete standalone E6 report. Run paper.py e6 to verify it.')
     panel = panel_ids()
     if {d: len(panel[d]) for d in DATASETS} != COUNTS:
-        raise ValueError('Expected the fixed 100 MATH500 and 40 AMC23 questions')
+        raise ValueError('Expected the fixed 30 AIME24 and 40 AMC23 questions')
     means, paired = aggregate(json_rows(folder/'requests.jsonl'), panel)
     if (means != status['complete'] or means != read(folder/'means.json') or
             paired != json_rows(folder/'paired_speedups.jsonl')):
@@ -50,13 +50,13 @@ def plot(output, means, paired):
         ax.tick_params(length=2.2, width=.6, pad=3)
         ax.set_axisbelow(True)
     labels = [Patch(color=COLORS[m], label=m) for m in METHODS]
-    left.legend(handles=labels, loc='lower center', bbox_to_anchor=(.5, 1.035), ncol=3, frameon=False,
+    left.legend(handles=labels, loc='lower center', bbox_to_anchor=(.5, 1.035), ncol=2, frameon=False,
                 handlelength=1, handleheight=.72, columnspacing=1.2, handletextpad=.42,
                 fontsize=8.2, borderaxespad=0)
     left.set_ylabel('Mean latency (s)')
     left.set_xlim(-.55, 1.55)
     left.set_xticks([0, 1], NAMES)
-    offsets = [-.25, 0., .25]
+    offsets = [-.125, .125]
     if means:
         by_cell = {(r['method'], r['dataset']): r['mean_seconds'] for r in means}
         left.set_ylim(0, max(by_cell.values())*1.21)
@@ -72,12 +72,12 @@ def plot(output, means, paired):
             for x in (off, 1+off):
                 left.text(x, .42, '–', color=COLORS[m], fontsize=16, weight='bold',
                           ha='center', va='center', transform=left.get_xaxis_transform())
-    markers = {'CGRS': '^', 'ETCRC': 'o'}
+    markers = {'ETCRC': 'o'}
     legend = [Line2D([], [], ls='', marker=markers[m], color=COLORS[m], markersize=4.7,
                      label=m) for m in METHODS[1:]]
     line = dict(color='#737983', linewidth=.9, linestyle=(0, (4, 3)))
     legend.append(Line2D([], [], **line, label=r'$y=x$'))
-    right.legend(handles=legend, loc='lower center', bbox_to_anchor=(.5, 1.035), ncol=3, frameon=False,
+    right.legend(handles=legend, loc='lower center', bbox_to_anchor=(.5, 1.035), ncol=2, frameon=False,
                  handlelength=1.45, columnspacing=1, handletextpad=.35, fontsize=8.2, borderaxespad=0)
     right.set_xlabel('Token speedup (×)', labelpad=2.6)
     right.set_ylabel('Time speedup (×)')
@@ -98,7 +98,7 @@ def plot(output, means, paired):
     end = min(xmax, ymax)
     right.plot([0, end], [0, end], **line, zorder=1)
     right.set(xlim=(0, xmax), ylim=(0, ymax))
-    for ax, title in zip((left, right), ('(a) Generation latency', '(b) Speedups on MATH-500')):
+    for ax, title in zip((left, right), ('(a) Generation latency', '(b) Speedups on AIME 2024')):
         pos = ax.get_position()
         fig.text((pos.x0+pos.x1)/2, .026, title, ha='center', va='bottom', weight='bold', fontsize=9)
     output.parent.mkdir(parents=True, exist_ok=True)

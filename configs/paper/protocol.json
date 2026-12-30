@@ -144,17 +144,16 @@
     },
     "e6_timing": {
       "file": "panels/e6_timing.csv",
-      "sha256": "60d3f6144e07cb25dc6296bfca7e96302eeb663be4d2d9cb94c2f773f0347602",
+      "sha256": "649819939a7a79a9b746b0f0bcce2fb55c3556e6f9f190b6bef110cabaf6c60c",
       "source": "standalone",
-      "model": "qwen3-8b",
+      "model": "deepseek-r1-distill-qwen-7b",
       "datasets": [
-        "MATH500",
+        "AIME24",
         "AMC23"
       ],
-      "questions": 140,
+      "questions": 70,
       "methods": [
         "Vanilla",
-        "CGRS",
         "ETCRC"
       ],
       "concurrency": 1,
@@ -162,11 +161,11 @@
       "metric": "mean_request_seconds",
       "timing_protocol": "E6-serial-v1",
       "first_request_cached_tokens": 0,
-      "scatter": "MATH500, paired Vanilla / method per question",
+      "scatter": "AIME24, paired Vanilla / method per question",
       "include": "G_main + G_estimate + G_probe",
       "selection_seed": 2026103005,
       "repeat_id": 1,
-      "math_sample_size": 100,
+      "aime24_sample_size": 30,
       "amc_sample_size": 40
     },
     "gpqa_options_revision": {
@@ -221,11 +220,11 @@
     "e5_target_pairs": 600,
     "e5_max_new_continuations": 600,
     "e6_reused_answers": 0,
-    "e6_extra_test_answers": 420
+    "e6_extra_test_answers": 140
   },
   "artifacts": {
     "RUN_MATRIX.csv": "ad59cd56a6a44a87e9dced806a2bc0bd2f7d81ca107ca6bb78da608f87fe319f",
-    "AUXILIARY_MATRIX.csv": "b0650528be3e97fdf685563a94839ddc6d3a156c7c5c256c0efb86b2a8b044c6",
+    "AUXILIARY_MATRIX.csv": "87a230401595dde099b9c6b81eae79cc1465d1af878d09075aa2b91184d795ab",
     "references/sr18_trigger_map_2026-12-11.csv": "aefee65fdab127556d83ef1427c4324b0d1cd005b1d4595bb0a6cd712ee2635f",
     "references/tokenizer_audit_2026-12-11.json": "52e22c0342d97271a7998fdd02e51d40b96236eb85f91b5d092c4dc30a0b5612",
     "panels/gpqa_option_strata.csv": "f200c23f6a1f8da8fa95930f9f4c19298b66ead0b7abf5d31bee5a8c80c9ff77"

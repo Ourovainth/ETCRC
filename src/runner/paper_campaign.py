@@ -15,6 +15,7 @@ from .paper_repeats import REPEATS, SEEDS, seed_for_repeat
 from .paper_environment import data_location,native_bf16_capability
 from .paper_cells import question_digest,run_stream,validated_grades
 from .paper_review import PendingGrades
+from .paper_latency import MODEL as E6_MODEL
 from .paper_store import (campaign_root,contract,csv_rows,digest,file_hash,json_rows,matrix_path,
                          once,put,read,release,resolve_config,select_candidate,verify_weights)
 from .profiles import PAPER_DIR,PAPER_MODELS,ROOT,paper_config
@@ -342,7 +343,7 @@ def run(a):
         if a.command=='import':return import_bundle(a.bundle,root,**args)
         if not a.include:raise ValueError('Supply one or more --include campaign-relative paths')
         return export_bundle(root,a.bundle,a.include,**args)
-    if a.command=='e6':a.model='qwen3-8b'
+    if a.command=='e6':a.model=E6_MODEL
     rtpath=a.runtime or (ROOT/'configs'/f'runtime.paper.{a.model}.local.json' if a.model else None)
     if a.runtime and not a.runtime.is_file():raise FileNotFoundError(a.runtime)
     if a.command in ('report','e6'):
@@ -445,9 +446,9 @@ def main(argv=None):
     if a.command=='e5' and a.model not in ('qwen3-8b','deepseek-r1-distill-llama-8b'):
         p.error('E5 needs Qwen3-8B or R1-Distill-Llama-8B')
     if a.command=='e6':
-        if a.model not in (None,'qwen3-8b') or a.batch_size not in (None,1):
-            p.error('E6 requires Qwen3-8B and concurrency 1')
-        a.model='qwen3-8b'
+        if a.model not in (None,E6_MODEL) or a.batch_size not in (None,1):
+            p.error(f'E6 requires {E6_MODEL} and concurrency 1')
+        a.model=E6_MODEL
         if a.gpu == '' or (a.background and a.gpu is None):
             p.error('Supply --gpu ID for an E6 run, or omit both --gpu and --background for verification')
     if a.command not in METHODS+('collect','validate') and (a.shard is not None or a.shards):p.error('This stage does not accept shards')

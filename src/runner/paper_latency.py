@@ -4,7 +4,6 @@ import json
 import math
 import os
 from pathlib import Path
-from random import Random
 from statistics import fmean
 import subprocess
 import time
@@ -14,28 +13,26 @@ from .paper_store import check_host, contract, csv_rows, json_rows, once
 PROTOCOL = 'E6-serial-v1'
 REPEAT = 1
 SELECTION_SEED = 2026103005
-COUNTS = {'MATH500': 100, 'AMC23': 40}
-MODEL = 'qwen3-8b'
-METHODS = ('Vanilla', 'CGRS', 'ETCRC')
-DATASETS = ('MATH500', 'AMC23')
+COUNTS = {'AIME24': 30, 'AMC23': 40}
+MODEL = 'deepseek-r1-distill-qwen-7b'
+METHODS = ('Vanilla', 'ETCRC')
+DATASETS = tuple(COUNTS)
 WARMUP = dict(question_id='synthetic-warmup', dataset='math',
               question='Calculate the sum of the integers from 1 through 12.', reference='78')
 
 
 def verify_index(ids, spec):
-    """Replay the published draw without touching training or model RNG state."""
-    chosen = {'MATH500': Random(SELECTION_SEED).sample(ids['MATH500'], COUNTS['MATH500']),
-              'AMC23': ids['AMC23']}
-    rows = [dict(dataset=d, question_id=q) for d in DATASETS for q in chosen[d]]
+    """Both datasets are complete and retain their frozen E1 question order."""
+    rows = [dict(dataset=d, question_id=q) for d in DATASETS for q in ids[d]]
     if (spec['model'] != MODEL or tuple(spec['methods']) != METHODS or
             tuple(spec['datasets']) != DATASETS or spec['concurrency'] != 1 or
             spec['timing_protocol'] != PROTOCOL or spec['first_request_cached_tokens'] != 0 or
             spec['source'] != 'standalone' or spec['repeats'] != 1 or spec['repeat_id'] != REPEAT or
-            spec['selection_seed'] != SELECTION_SEED or len(ids['MATH500']) != 500 or
-            (spec['math_sample_size'], spec['amc_sample_size']) != tuple(COUNTS.values()) or
+            spec['selection_seed'] != SELECTION_SEED or any(len(ids[d]) != COUNTS[d] for d in DATASETS) or
+            (spec['aime24_sample_size'], spec['amc_sample_size']) != tuple(COUNTS.values()) or
             spec['questions'] != len(rows) or len({r['question_id'] for r in rows}) != sum(COUNTS.values()) or
             csv_rows(spec['file']) != rows):
-        raise ValueError('E6 must use the frozen 100 MATH500 and 40 AMC23 questions in order')
+        raise ValueError('E6 must use the frozen 30 AIME24 and 40 AMC23 questions in order')
 
 
 def panel_ids():
@@ -176,7 +173,6 @@ def latency_records(root, folder, answers, method, dataset, repeat, release):
                 t.get('warmup') != WARMUP['question_id'] or
                 t.get('prepared', {}).get('method') != method or
                 (method == 'ETCRC' and not t['prepared'].get('actor_preloaded')) or
-                (method == 'CGRS' and not t['prepared'].get('author_precompiled')) or
                 not t.get('before_pids') or not t.get('after_pids')):
             raise ValueError(f'Missing or incompatible serial timing evidence for {qid}')
         begin, end = a['started_ns'], a['finished_ns']
@@ -231,7 +227,7 @@ def aggregate(records, panel):
             means.append(dict(dataset=ds, method=method, questions=len(per_question),
                               rounds=1, mean_seconds=avg['seconds'], mean_tokens=avg['tokens'],
                               latency_reduction_pct=100*(1-avg['seconds']/baseline)))
-        if ds == 'MATH500':
+        if ds == 'AIME24':
             for q in panel[ds]:
                 v = by_method['Vanilla'][q]
                 for method in METHODS[1:]:

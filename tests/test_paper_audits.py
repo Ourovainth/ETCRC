@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import torch
 
-from paper_test_host import fixture_shard
+from paper_test_host import fixture_online_host, fixture_shard
 from runner import paper_audits as audit, paper_latency as latency, paper_e6 as e6
 from runner.paper_campaign import controller, ident, test_folder as cell_path
 from runner.paper_online import Online
@@ -18,7 +18,7 @@ from runner.paper_transfer import export_bundle, import_bundle
 from runner.paper_worker import PaperWorker
 from runner.profiles import PAPER_MODELS, paper_config
 
-MODEL = latency.MODEL
+MODEL = 'qwen3-8b'  # E5 fixture
 GPU = 'GPU-unit, test'
 DEV = 'GPU-unit'
 CAMPAIGN = 'cpu-test'
@@ -29,12 +29,13 @@ CUE, END, CLOSE = SOURCE['trigger_ids'][0], SOURCE['eos_ids'][0], SOURCE['close_
 HOST = digest(dict(model=MODEL, release=LOCK, revision=REV, environment=dict(fixture=True, gpu=GPU)))
 PANEL = {'MATH500': [dict(question_id=q, question=q, dataset='math', reference='x') for q in ('a', 'b')],
          'AMC23': [dict(question_id='c', question='c', dataset='amc', reference='x')]}
+TIMING_PANEL = {'AIME24': [dict(q, dataset='aime') for q in PANEL['MATH500']], 'AMC23': PANEL['AMC23']}
 
 
 def phases(ids, prefix=()):
     n = len(ids)-1+len(prefix)
     calls = [dict(role='main', phase='thinking', ids=ids[:-1], prompt_ids=[10]+list(prefix), limit=9830-len(prefix)),
-             dict(role='main', phase='answer', ids=ids[-1:], prompt_ids=[10]+list(prefix)+ids[:-2]+[198,CLOSE,271], limit=16384-n)]
+             dict(role='main', phase='answer', ids=ids[-1:], prompt_ids=[10]+list(prefix)+ids[:-2]+[198,ids[-2],271], limit=16384-n)]
     return dict(calls=calls, transition_reason='natural', forced_close=False, thinking_tokens=n,
                 thinking_content_tokens=n-1, answer_limit=16384-n, answer_tokens=1, termination='EOS')
 
@@ -65,8 +66,8 @@ class ReuseTests(unittest.TestCase):
         self.addCleanup(index.stop)
         self.cursor = 0
 
-    def install_controller(self, root):
-        fit = controller(root, resolve_config(MODEL, 'tree'))/'fit'
+    def install_controller(self, root, model=MODEL):
+        fit = controller(root, resolve_config(model, 'tree'))/'fit'
         fit.mkdir(parents=True)
         file = fit/'e40.pt'
         file.write_bytes(b'test-controller')
@@ -74,14 +75,17 @@ class ReuseTests(unittest.TestCase):
                                      checkpoint=dict(file=file.name, sha256=file_hash(file))))
         return file
 
-    def make_cell(self, ds, method, rep, trigger=True, source_alt=None, *, standalone=False):
-        qs = PANEL[ds]
-        row = resolve_config(MODEL, method)
+    def make_cell(self, ds, method, rep, trigger=True, source_alt=None, *, standalone=False, model=MODEL):
+        qs = (TIMING_PANEL if model == latency.MODEL else PANEL)[ds]
+        row = resolve_config(model, method)
+        source = paper_config(dict(revision=PAPER_MODELS[model]['revision']), model)['source']
+        cue, close, end = source['trigger_ids'][0], source['close_think_id'], source['eos_ids'][0]
         stage = 'E6' if standalone else 'E1'
         key = ident(LOCK, CAMPAIGN, row, stage, ds, rep, qs, self.sha if method == 'ETCRC' else None)
+        host, _ = fixture_online_host(self.root, key, gpu=GPU)
         if standalone:
             key['timing_protocol'] = latency.PROTOCOL
-            put(latency.base(self.root)/'device.json', dict(protocol=latency.PROTOCOL,host_digest=HOST,gpu_uuid=DEV))
+            put(latency.base(self.root)/'device.json', dict(protocol=latency.PROTOCOL,host_digest=host,gpu_uuid=DEV))
             loc = latency.cell(self.root, row, ds)/'shards/s0000'
         else:
             loc = cell_path(self.root, row, ds, rep)/'shards/s0000'
@@ -90,15 +94,14 @@ class ReuseTests(unittest.TestCase):
             for q in questions:
                 qid = q['question_id']
                 hit = trigger and method == 'Vanilla' and qid == 'a'
-                ids = [6, CUE, 8, CLOSE, END] if hit else [6, CLOSE, END]
-                trace = [dict(event(1, CUE, CUE, 'A'), alternative_measured=source_alt is not None,
+                ids = [6, cue, 8, close, end] if hit else [6, close, end]
+                trace = [dict(event(1, cue, cue, 'A'), alternative_measured=source_alt is not None,
                               alternative_id=source_alt)] if hit else []
                 self.cursor += 20_000_000_000
                 clock = self.cursor
                 duration = ((2 if standalone else rep) if method == 'Vanilla' else 1) * 1_000_000_000
-                prepared = dict(method=method, actor_preloaded=method == 'ETCRC',
-                                author_precompiled=method == 'CGRS')
-                timing = dict(protocol=latency.PROTOCOL if standalone else 'E1-serial-v2', host_digest=HOST, gpu_uuid=DEV, reset_requested=True,
+                prepared = dict(method=method, actor_preloaded=method == 'ETCRC')
+                timing = dict(protocol=latency.PROTOCOL if standalone else 'E1-serial-v2', host_digest=host, gpu_uuid=DEV, reset_requested=True,
                               first_cached_tokens=0,
                               engine_instance='0'*32, before_pids=[2], after_pids=[2], prepared=prepared,
                               warmup='synthetic-warmup', utc_start_ns=clock, utc_end_ns=clock+duration+40)
@@ -106,12 +109,9 @@ class ReuseTests(unittest.TestCase):
                 calls = meta['calls']
                 calls[0].update(num_cached_tokens=0, started_ns=clock+1, finished_ns=clock+100)
                 calls[1].update(num_cached_tokens=1, started_ns=clock+200, finished_ns=clock+275)
-                if method == 'CGRS':
-                    calls.insert(1,dict(role='probe', ids=[100, 101], prompt_ids=[10, 6], num_cached_tokens=1,
-                                      started_ns=clock+120, finished_ns=clock+175))
                 yield dict(question_id=qid, method=method, stage=stage, repeat=rep, prompt_ids=[10],
                            output_ids=ids, **meta, events=trace, visible='x', G_main=len(ids),
-                           G_probe=2 if method == 'CGRS' else 0, G_estimate=0, max_active=1,
+                           G_probe=0, G_estimate=0, max_active=1,
                            prefill_requests=len(calls), seconds=duration/1e9,
                            started_ns=clock, finished_ns=clock+duration, timing=timing)
         fixture_shard(self.root, loc, key, 0, qs, generate, grade, gpu=GPU)
@@ -219,16 +219,17 @@ class ReuseTests(unittest.TestCase):
             for i,rel in enumerate(conflicts):
                 put(root/'conflicts'/f'{i}.json', dict(conflicts=[rel]))
             try:
-                return e6.report(root, CAMPAIGN, LOCK, [], PANEL)
+                return e6.report(root, CAMPAIGN, LOCK, [], TIMING_PANEL)
             finally:
                 for i in range(len(conflicts)):
                     (root/'conflicts'/f'{i}.json').unlink()
 
     def test_serial_e1_cannot_populate_or_overwrite_independent_timing(self):
+        self.install_controller(self.root, latency.MODEL)
         for ds in latency.DATASETS:
             for method in latency.METHODS:
                 for r in REPEATS:
-                    self.make_cell(ds, method, r)
+                    self.make_cell(ds, method, r, model=latency.MODEL)
         legacy = self.root/'reports/E6/means.json'
         put(legacy, ['archived'])
         self.assertEqual(self.timing_report()['complete'], 0)
@@ -236,9 +237,10 @@ class ReuseTests(unittest.TestCase):
         self.assertEqual(read(legacy),['archived'])
 
     def test_e6_rereads_the_first_call_not_just_the_timing_claim(self):
+        self.install_controller(self.root, latency.MODEL)
         for ds in latency.DATASETS:
             for method in latency.METHODS:
-                loc = self.make_cell(ds, method, 1, standalone=True)
+                loc = self.make_cell(ds, method, 1, standalone=True, model=latency.MODEL)
         calls = json_rows(loc/'calls.jsonl')
         for bad in (None, 1, False):
             calls[0]['num_cached_tokens'] = bad
@@ -261,20 +263,21 @@ class ReuseTests(unittest.TestCase):
         self.assertEqual(read(self.root/'reports/E5/summary.json')['complete'][0]['prefixes'], 0)
 
     def test_no_partial_or_stale_e6_results(self):
+        self.install_controller(self.root, latency.MODEL)
         for ds in latency.DATASETS:
             for method in latency.METHODS:
-                loc = self.make_cell(ds, method, 1, standalone=True)
-        self.assertEqual(self.timing_report()['complete'], 6)
+                loc = self.make_cell(ds, method, 1, standalone=True, model=latency.MODEL)
+        self.assertEqual(self.timing_report()['complete'], 4)
         out = self.root/'reports/E6/standalone'
         means = read(out/'means.json')
-        self.assertEqual([m['mean_seconds'] for m in means], [2, 1, 1]*2)
-        self.assertEqual(means[1]['mean_tokens'], 5)  # includes both trial tokens
+        self.assertEqual([m['mean_seconds'] for m in means], [2, 1]*2)
+        self.assertEqual(means[1]['mean_tokens'], 3)
         rows = json_rows(out/'paired_speedups.jsonl')
-        self.assertEqual(len(rows), 4)
+        self.assertEqual(len(rows), 2)
         self.assertEqual(rows[0]['time_speedup'], 2)
-        self.assertEqual(rows[0]['token_speedup'], 1)
-        self.assertEqual(rows[1]['token_speedup'], 5/3)
-        self.assertEqual(len(json_rows(out/'requests.jsonl')), 9)
+        self.assertEqual(rows[0]['token_speedup'], 5/3)
+        self.assertEqual(rows[1]['token_speedup'], 1)
+        self.assertEqual(len(json_rows(out/'requests.jsonl')), 6)
         self.assertEqual(self.timing_report([str(loc.relative_to(self.root))])['complete'], 0)
         self.assertEqual(read(out/'means.json'), [])
         self.assertFalse(json_rows(out/'paired_speedups.jsonl'))
@@ -380,13 +383,13 @@ class InterventionTests(unittest.TestCase):
 
 
 class TimingTests(unittest.TestCase):
-    def test_warmup_reset_and_auxiliary_calls_do_not_spawn_test_repeats(self):
+    def test_warmup_reset_and_followup_calls_do_not_spawn_test_repeats(self):
         log = []
 
         class Engine:
             def prepare_timing(self, method, ck):
                 log.append('prepare')
-                return dict(method=method, author_precompiled=True)
+                return dict(method=method, actor_preloaded=False)
 
             def reset_prefix_cache(self):
                 log.append('reset')
@@ -397,23 +400,23 @@ class TimingTests(unittest.TestCase):
                 if stage == 'E6':
                     assert q['measure_latency']
                     call_observer('main')
-                    call_observer('probe')
+                    call_observer('answer')
                     log.append('finish')
                 yield dict(question_id=q['question_id'], engine_instance='abc', max_active=1,
-                           calls=[dict(role='main',num_cached_tokens=0),dict(role='probe',num_cached_tokens=6)])
+                           calls=[dict(role='main',num_cached_tokens=0),dict(role='main',phase='answer',num_cached_tokens=6)])
         engine = Engine()
         with tempfile.TemporaryDirectory() as tmp, \
              patch.object(latency, 'check_host', return_value=dict(environment=dict(gpu=GPU))), \
              patch.object(latency, 'check_exclusive', return_value=[1]) as guard:
-            rec = latency.prepare(engine, 'CGRS', 1, None, Path(tmp), HOST, LOCK)
-            rows = list(latency.timed_answers(engine, 'CGRS', PANEL['MATH500'], 1, None, rec, log.append))
+            rec = latency.prepare(engine, 'Vanilla', 1, None, Path(tmp), HOST, LOCK)
+            rows = list(latency.timed_answers(engine, 'Vanilla', TIMING_PANEL['AIME24'], 1, None, rec, log.append))
             self.assertEqual(guard.call_count, 4)
             self.assertEqual(len(rows), 2)
             self.assertEqual(log, ['prepare', ('warmup', 'synthetic-warmup', 1),
-                                   'reset', ('E6', 'a', 1), 'finish', 'main', 'probe',
-                                   'reset', ('E6', 'b', 1), 'finish', 'main', 'probe'])
+                                   'reset', ('E6', 'a', 1), 'finish', 'main', 'answer',
+                                   'reset', ('E6', 'b', 1), 'finish', 'main', 'answer'])
             with self.assertRaises(ValueError):
-                latency.prepare(engine, 'CGRS', 2, None, Path(tmp), 'other', LOCK)
+                latency.prepare(engine, 'Vanilla', 2, None, Path(tmp), 'other', LOCK)
             original = engine.run
             for cached in (None, 48, -1, False):
                 def contaminated(*args, value=cached, **kwargs):
@@ -422,13 +425,13 @@ class TimingTests(unittest.TestCase):
                     yield row
                 engine.run = contaminated
                 with self.assertRaisesRegex(ValueError, 'cold first'):
-                    list(latency.timed_answers(engine, 'CGRS', PANEL['MATH500'], 1, None, rec, log.append))
+                    list(latency.timed_answers(engine, 'Vanilla', TIMING_PANEL['AIME24'], 1, None, rec, log.append))
             engine.reset_prefix_cache = lambda: False
             with self.assertRaisesRegex(RuntimeError, 'reset'):
-                list(latency.timed_answers(engine, 'CGRS', PANEL['MATH500'], 1, None, rec, log.append))
+                list(latency.timed_answers(engine, 'Vanilla', TIMING_PANEL['AIME24'], 1, None, rec, log.append))
 
     def test_speedup_uses_single_matched_round_and_rejects_legacy_records(self):
-        panel = {'AMC23': ['amc'], 'MATH500': ['math']}
+        panel = {'AMC23': ['amc'], 'AIME24': ['aime']}
         records = []
         for ds in latency.DATASETS:
             for method in latency.METHODS:
@@ -438,8 +441,8 @@ class TimingTests(unittest.TestCase):
                     method=method, repeat=1, tokens=12 if v else 2, seconds=6 if v else 2,
                     host=HOST, gpu_uuid=DEV, start=start, end=start+1, first_cached_tokens=0))
         means, paired = latency.aggregate(records, panel)
-        self.assertEqual(len(means), 6)
-        self.assertEqual([r['question_id'] for r in paired], ['math', 'math'])
+        self.assertEqual(len(means), 4)
+        self.assertEqual([r['question_id'] for r in paired], ['aime'])
         self.assertEqual((paired[0]['token_speedup'], paired[0]['time_speedup']), (6., 3.))
         for changes in (dict(gpu_uuid='GPU-other'), dict(host='elsewhere'), dict(start=1),
                         dict(first_cached_tokens=1), dict(first_cached_tokens=False),

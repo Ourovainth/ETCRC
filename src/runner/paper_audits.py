@@ -114,7 +114,8 @@ def _vanilla_records(loc, answers, grades, source, model):
                 if alt is not None and (type(alt) is not int or alt < 0 or alt in source['trigger_ids']):
                     raise ValueError('Invalid recorded Vanilla alternative')
                 alternatives[e['question_id']][e['main_step']] = alt
-            elif measured is not False or alt is not None or model != latency.MODEL:
+            # Only legacy Qwen3-8B E1 rows may omit alternatives, regardless of the E6 model.
+            elif measured is not False or alt is not None or model != 'qwen3-8b':
                 raise ValueError('Missing or inconsistent Vanilla alternative evidence')
             positions[e['main_step']] = e['candidate']
     calls = _group_calls(loc, answers)

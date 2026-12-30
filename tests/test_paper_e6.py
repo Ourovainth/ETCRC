@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from paper_test_host import fixture_online_host
 from runner import paper_campaign as cli, paper_e6 as e6, paper_latency as timing
-from runner.paper_store import csv_rows, file_hash, json_rows, lock, matrix_path, put, read, resolve_config
+from runner.paper_store import contract, csv_rows, file_hash, json_rows, lock, matrix_path, put, read, resolve_config
 from runner.paper_transfer import export_bundle, import_bundle
 
 
@@ -27,7 +27,7 @@ class TimingTests(unittest.TestCase):
         ck.write_bytes(b'CPU test')
         winner = dict(file=ck.name, sha256=file_hash(ck))
         put(self.fit/'selected.json', dict(selected_epoch=40, release_digest='freeze', checkpoint=winner))
-        self.questions = [dict(question_id=q, dataset={'MATH500':'math','AMC23':'amc'}[ds],
+        self.questions = [dict(question_id=q, dataset={'AIME24':'aime','AMC23':'amc'}[ds],
                                question='What is two plus two?', reference='4')
                           for ds, ids in timing.panel_ids().items() for q in ids]
         for m in timing.METHODS:
@@ -49,7 +49,7 @@ class TimingTests(unittest.TestCase):
 
     def prepare_timing(self, method, checkpoint):
         self.assertEqual(checkpoint is not None, method == 'ETCRC')
-        return dict(method=method, actor_preloaded=method=='ETCRC', author_precompiled=method=='CGRS')
+        return dict(method=method, actor_preloaded=method=='ETCRC')
 
     def reset_prefix_cache(self):
         self.resets += 1
@@ -99,17 +99,19 @@ class TimingTests(unittest.TestCase):
         self.assertEqual(len(list(timing.base(self.root).rglob('answer.json'))), 3)
         self.fail_after = None
         status = self.execute(self.rt)
-        self.assertEqual((status['complete'], status['requests'], status['missing']), (6, 420, []))
+        self.assertEqual((status['complete'], status['requests'], status['missing']), (4, 140, []))
         self.assertEqual(self.seen, [(m,q['question_id']) for m in timing.METHODS for q in self.questions])
         self.assertEqual(self.warm, ['Vanilla', *timing.METHODS])
-        self.assertEqual(self.resets, 421)  # includes one interrupted question
+        self.assertEqual(self.resets, 141)  # includes one interrupted question
         out = Path(status['path'])
-        self.assertEqual(len(json_rows(out/'paired_speedups.jsonl')), 200)
-        self.assertEqual(len(list(timing.base(self.root).rglob('COMPLETE.json'))), 18)
+        pairs = json_rows(out/'paired_speedups.jsonl')
+        self.assertEqual([(p['method'], p['question_id']) for p in pairs],
+                         [('ETCRC', q) for q in timing.panel_ids()['AIME24']])
+        self.assertEqual(len(list(timing.base(self.root).rglob('COMPLETE.json'))), 8)
         self.assertEqual(self.execute(self.rt), status)
         self.assertEqual(self.execute(), status)
         self.assertEqual(self.online.call_count, 2)
-        self.assertEqual(len(self.seen), 420)
+        self.assertEqual(len(self.seen), 140)
         self.assertFalse((self.root/'E1_main').exists())
         target, bundle = self.work/'target', self.work/'bundle'
         args = dict(campaign_id='cpu-test', release_digest='freeze')
@@ -127,10 +129,27 @@ class TimingTests(unittest.TestCase):
         self.assertEqual(json_rows(copy/'requests.jsonl'), [])
 
 
+    def test_frozen_full_panels_and_e1_controller(self):
+        self.assertEqual(timing.MODEL, 'deepseek-r1-distill-qwen-7b')
+        self.assertEqual(timing.METHODS, ('Vanilla', 'ETCRC'))
+        self.assertEqual(timing.DATASETS, ('AIME24', 'AMC23'))
+        self.assertEqual(timing.COUNTS, {'AIME24': 30, 'AMC23': 40})
+        spec = contract()
+        self.assertEqual(spec['expected']['e6_extra_test_answers'], 140)
+        panel = timing.panel_ids()
+        timing.verify_index(panel, spec['panels']['e6_timing'])
+        for ds in timing.DATASETS:
+            with self.assertRaises(ValueError):
+                timing.verify_index({**panel, ds: panel[ds][::-1]}, spec['panels']['e6_timing'])
+        row = resolve_config(timing.MODEL, 'tree')
+        self.assertEqual((row['experiment_owner'], row['feature_family'], row['train_depth']),
+                         ('E1', 'full_hidden', '3'))
+        self.assertNotEqual(row['config_id'], resolve_config(timing.MODEL, 'tree', e4=True)['config_id'])
+
     def test_job_matrix_and_cli_split_run_from_cpu_check(self):
         jobs = [r for r in csv_rows('AUXILIARY_MATRIX.csv') if r['task_kind']=='E6']
-        self.assertEqual(len(jobs), 6)
-        self.assertEqual(sum(int(r['planned_units']) for r in jobs), 420)
+        self.assertEqual(len(jobs), 4)
+        self.assertEqual(sum(int(r['planned_units']) for r in jobs), 140)
         self.assertEqual({r['variant'] for r in jobs},
                          {m+'__'+d for m in timing.METHODS for d in timing.DATASETS})
         for r in jobs:
@@ -138,6 +157,7 @@ class TimingTests(unittest.TestCase):
             self.assertEqual((r['model_key'], r['repeat_count'], int(r['planned_units'])),
                              (timing.MODEL, '1', timing.COUNTS[ds]))
             row = resolve_config(timing.MODEL, m)
+            self.assertEqual((row['experiment_owner'], r['stage_profile']), ('E1', row['online_profile']))
             self.assertEqual(matrix_path(self.root, r['output_dir']), timing.cell(self.root, row, ds))
         with (patch.object(cli, 'panels', return_value=([], [], self.questions)),
               patch.object(cli, 'runtime', return_value=self.rt) as runtime,
@@ -154,7 +174,8 @@ class TimingTests(unittest.TestCase):
             self.assertIs(dispatch.call_args.args[-1], self.rt)
 
     def test_cli_rejects_modified_timing_protocol(self):
-        for opts in (['--model','qwen3-4b'], ['--batch-size','2'], ['--repeat','1'],
+        for opts in (['--model','qwen3-8b'], ['--model',timing.MODEL,'--e4'],
+                     ['--model','qwen3-4b'], ['--batch-size','2'], ['--repeat','1'],
                      ['--dataset','AMC23'], ['--shards','0,1'], ['--background']):
             with self.subTest(opts=opts), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 cli.main(['e6', *opts])
