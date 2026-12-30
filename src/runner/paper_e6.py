@@ -33,32 +33,42 @@ def _inputs(root, campaign, release, valid):
     return (fit/winner['file'], winner['sha256']), conflicts
 
 
-def _cells(root, campaign, release, questions, checkpoint):
+def _cells(root, campaign, release, questions, checkpoint, repeat):
     for method in timing.METHODS:
         row = resolve_config(timing.MODEL, method)
         ck, checksum = checkpoint if method == 'ETCRC' else (None, None)
         for ds in timing.DATASETS:
             qs = questions[ds]
-            key = ident(release, campaign, row, 'E6', ds, timing.REPEAT, qs, checksum)
+            key = ident(release, campaign, row, 'E6', ds, repeat, qs, checksum)
             key['timing_protocol'] = timing.PROTOCOL
-            yield method, ck, ds, qs, key, timing.cell(root, row, ds)
+            yield method, ck, ds, qs, key, timing.cell(root, row, ds, repeat)
 
 
 def measure(root, campaign, release, questions, checkpoint, rt):
-    """Use one lazy engine. Warm each method separately on every process restart."""
+    """Run the E1 seed schedule serially on one device with one frozen controller."""
     host = rt['_host_digest']
     uuid = timing.gpu_uuid(check_host(root, host, release, timing.MODEL)['environment'])
     device = timing.base(root)/'device.json'
     if device.exists() and read(device) != dict(protocol=timing.PROTOCOL, host_digest=host, gpu_uuid=uuid):
         raise ValueError('Resume E6 on its original host and physical GPU')
-    seed = seed_for_repeat(timing.REPEAT)
+    deferred = []
+    for repeat in timing.REPEATS:
+        deferred.extend(_measure_round(root, campaign, release, questions, checkpoint, rt, repeat, uuid))
+    if deferred:
+        raise PendingGrades(f'{len(deferred)} E6 shards pending. {deferred[0]}')
+
+
+def _measure_round(root, campaign, release, questions, checkpoint, rt, repeat, uuid):
+    """Only load an engine when this round has missing answers. Warm each method separately."""
+    host = rt['_host_digest']
+    seed = seed_for_repeat(repeat)
     execution = dict(host_digest=host, command=list(sys.argv), concurrency=1, gpu=rt['gpu'],
                      seed=seed, chunked_prefill=True, prefix_caching=True, tp=1)
     deferred = []
     with Grader() as grader, ExitStack() as stack:
         engine = None
         prepared = {}
-        for method, ck, ds, qs, key, cell in _cells(root, campaign, release, questions, checkpoint):
+        for method, ck, ds, qs, key, cell in _cells(root, campaign, release, questions, checkpoint, repeat):
             if method == 'Vanilla' and ds == timing.DATASETS[0]:
                 ensure_fidelity(root, rt, timing.MODEL, method, release)
 
@@ -69,8 +79,8 @@ def measure(root, campaign, release, questions, checkpoint, rt):
                     engine = stack.enter_context(Online(rt, timing.MODEL, concurrency=1, seed=seed))
                 if method not in prepared:
                     timing.check_exclusive(uuid)
-                    prepared[method] = timing.prepare(engine, method, timing.REPEAT, ck, root, host, release)
-                yield from timing.timed_answers(engine, method, todo, timing.REPEAT, ck,
+                    prepared[method] = timing.prepare(engine, method, repeat, ck, root, host, release)
+                yield from timing.timed_answers(engine, method, todo, repeat, ck,
                                                 prepared[method], observer)
 
             for index, group in blocks(qs):
@@ -81,16 +91,16 @@ def measure(root, campaign, release, questions, checkpoint, rt):
                     deferred.append(str(exc))
                     print(exc, file=sys.stderr, flush=True)
                 else:
-                    print(f'E6 {method} {ds} s{index:04d} sealed', flush=True)
-    if deferred:
-        raise PendingGrades(f'{len(deferred)} E6 shards pending. {deferred[0]}')
+                    print(f'E6 r{repeat:02d} {method} {ds} s{index:04d} sealed', flush=True)
+    return deferred
 
 
 def audit(root, campaign, release, questions, checkpoint, conflicts, refs):
     device_file = timing.base(root)/'device.json'
     device = read(device_file)
     refs[str(device_file.relative_to(root))] = file_hash(device_file)
-    cells = list(_cells(root, campaign, release, questions, checkpoint))
+    cells = [cell for repeat in timing.REPEATS
+             for cell in _cells(root, campaign, release, questions, checkpoint, repeat)]
     expected = {cell/'shards'/f's{i:04d}'/'COMPLETE.json'
                 for _, _, _, qs, _, cell in cells for i, _ in blocks(qs)}
     extras = set(timing.base(root).glob('**/shards/*/COMPLETE.json')) - expected
@@ -100,7 +110,7 @@ def audit(root, campaign, release, questions, checkpoint, conflicts, refs):
     for method, _, ds, qs, key, cell in cells:
         for index, group in blocks(qs):
             loc, answers, _ = _sealed(root, cell, key, index, group, refs, conflicts)
-            records.extend(timing.latency_records(root, loc, answers, method, ds, timing.REPEAT, release))
+            records.extend(timing.latency_records(root, loc, answers, method, ds, key['repeat'], release))
     ids = {ds: [q['question_id'] for q in questions[ds]] for ds in timing.DATASETS}
     means, paired = timing.aggregate(records, ids)
     if device != dict(protocol=timing.PROTOCOL, host_digest=records[0]['host'], gpu_uuid=records[0]['gpu_uuid']):
@@ -125,7 +135,8 @@ def report(root, campaign, release, valid, questions):
     put_rows(out/'paired_speedups.jsonl', paired)
     put(out/'means.json', means)
     put(out/'summary.json', dict(campaign=campaign, release_digest=release, protocol=timing.PROTOCOL,
-                                  selection_seed=timing.SELECTION_SEED, repeat=timing.REPEAT,
+                                  selection_seed=timing.SELECTION_SEED, repeat_ids=timing.REPEATS,
+                                  engine_seeds=timing.SEEDS,
                                   complete=means, missing=missing))
     return dict(complete=len(means), requests=len(records), missing=missing, path=str(out))
 

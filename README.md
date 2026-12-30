@@ -6,7 +6,7 @@
 
 **统一判分**　训练树叶、验证选轮、五集测试、E5 的 S 续写和 E6 都通过同一个 [DEER 判分入口](src/runner/paper_grade.py) 调用独立的 `.venv-grade` 环境。E5 的 A 直接沿用本版 E1 的评分。训练按 MATH 规则读取完整可见作答，直接用判分结果作为路径奖励中的正确性标签。
 
-**三轮平均**　验证选轮、五集测试和 E5 配对共用第 1、2、3 轮，引擎种子依次为 `2026103005`、`2026103006`、`2026103007`。默认命令自动跑齐三轮，单独指定 `--repeat` 时只可选 1、2、3（E5 自动执行全部三轮）。逐集平均要求三轮齐全，五集平均给每个数据集相同权重。采树和拟合次数不变。 E6 单独运行一轮。
+**三轮平均**　验证选轮、五集测试、E5 配对和 E6 计时共用第 1、2、3 轮，引擎种子依次为 `2026103005`、`2026103006`、`2026103007`。默认命令自动跑齐三轮，单独指定 `--repeat` 时只可选 1、2、3（E5 和 E6 自动执行全部三轮，不接受 `--repeat`）。逐集平均要求三轮齐全，五集平均给每个数据集相同权重。采树和拟合次数不变。
 
 **[新终端与续跑](#paper-shell)** · **[63 条生成命令](#paper-commands)** · [E5 只补跑抑制分支](#paper-e5) · [E6 独立计时](#paper-e6) · [旧任务如何续跑](#paper-resume)
 
@@ -126,7 +126,7 @@ python3.11 paper.py fidelity --model qwen3-8b --method deer --gpu 0
 | E3 输入消融 | Qwen3-8B、Distill-Qwen-7B、Distill-Llama-8B。分别运行 `tree --feature cheap`、`pca32_hidden`、`pca32_hidden_plus_cheap`；全维 Hidden 引用 E1 | `E3_features/` |
 | E4 训练深度 | DeepSeek-R1-Distill-Qwen-7B，`tree --e4 --depth 1` 至 `5`。五组均使用全维 Hidden，无 h 输入，在线决策次数不限 | `E4_depth/` |
 | E5 单步干预 | Qwen3-8B 和 Distill-Llama-8B 各取至多 100 个 MATH500 前缀。A 直接沿用 E1 Vanilla，S 只干预一次，随后恢复 Vanilla | `E5_score/`、`reports/E5/` |
-| E6 推理效率 | DeepSeek-R1-Distill-Qwen-7B 的 Vanilla、ETCRC 在同一张独占卡上各跑全部 30 道 AIME24 和 40 道 AMC23，共一轮 | `E6_timing/`、`reports/E6/standalone/` |
+| E6 推理效率 | DeepSeek-R1-Distill-Qwen-7B 的 Vanilla、ETCRC 在同一张独占卡上各跑全部 30 道 AIME24 和 40 道 AMC23，共三轮取平均 | `E6_timing/`、`reports/E6/standalone/` |
 
 采集和事件策略默认最多同时处理 8 题，DEER/CGRS 默认 4 题。可以用 `--batch-size` 调整普通评测。E6 固定并发为 1。分片大小只决定归档和分工粒度，普通任务的并发上限由 `--batch-size` 决定。不同批次可能有浮点差异。公开协议及全部任务组合见[科学配置](configs/paper/protocol.json)、[主矩阵](configs/paper/RUN_MATRIX.csv)、[辅助矩阵](configs/paper/AUXILIARY_MATRIX.csv)。
 
@@ -159,7 +159,7 @@ python3.11 paper.py status --campaign paper02_etcrc_dynamic_v1
 
 ## 全部正式实验命令
 
-下列 **63 条**生成命令覆盖 60 个五集配置、两个 E5 模型和一项独立 E6 计时。E1–E4 每条命令完成五集三轮。E5 每条命令最多新增 300 条 S 续写。E6 新增 140 条计时作答。请先在[当前终端设置同一组实验的 `ETCRC_CAMPAIGN`](#paper-shell)，再按分工复制对应行。示例中的 `--gpu` 可替换成实际卡号。同一卡上逐条执行。
+下列 **63 条**生成命令覆盖 60 个五集配置、两个 E5 模型和一项独立 E6 计时。E1–E4 每条命令完成五集三轮。E5 每条命令最多新增 300 条 S 续写。E6 新增 420 条计时作答。请先在[当前终端设置同一组实验的 `ETCRC_CAMPAIGN`](#paper-shell)，再按分工复制对应行。示例中的 `--gpu` 可替换成实际卡号。同一卡上逐条执行。
 
 [E1 主实验（42）](#paper-e1) · [E2 动作消融（4）](#paper-e2) · [E3 决策前输入消融（9）](#paper-e3) · [E4 训练树深度消融（5）](#paper-e4) · [E5 抑制分数与单步反事实（2）](#paper-e5) · [E6 独立计时（1）](#paper-e6)
 
@@ -309,14 +309,14 @@ python3.11 paper.py e5 --model deepseek-r1-distill-llama-8b --gpu 0
 
 ### E6　推理效率（独立运行 1 条）
 
-先在同一版本的 campaign 中冻结 DeepSeek-R1-Distill-Qwen-7B 的 E1 `full_hidden` K3 主控制器，随后选择一张空闲 GPU。无需等 E1 五集测试完成。Vanilla、ETCRC 使用相同的[固定题单](configs/paper/panels/e6_timing.csv)，按 E1 冻结题序先跑全部 30 道 AIME24，再跑全部 40 道 AMC23。两种方法都使用第一轮引擎种子 `2026103005`，各跑一轮，共 `(30 + 40) × 2 × 1 = 140` 条计时作答。预热题不计入这 140 条。
+先在同一版本的 campaign 中冻结 DeepSeek-R1-Distill-Qwen-7B 的 E1 `full_hidden` K3 主控制器，随后选择一张空闲 GPU。无需等 E1 五集测试完成。Vanilla、ETCRC 使用相同的[固定题单](configs/paper/panels/e6_timing.csv)，按 E1 冻结题序先跑全部 30 道 AIME24，再跑全部 40 道 AMC23。一条命令自动跑完三轮，依次使用 E1 引擎种子 `2026103005`、`2026103006`、`2026103007`。每轮先跑 Vanilla，再跑 ETCRC，三轮共用同一份冻结控制器。共 `(30 + 40) × 2 × 3 = 420` 条计时作答，不含预热题。
 
 ```bash
 # 仅在 GPU 4 空闲且可独占时运行。中断后在原主机、原物理卡上重复该命令
 python3.11 paper.py e6 --gpu 4
 ```
 
-E6 固定单卡、单请求，加载前检查 GPU 是否空闲，每种方法先准备并预热。每道题先清空前缀缓存，核对首个主请求的 `num_cached_tokens` 为整数 0，并在计时前后检查 GPU 进程。计时包含策略、主回答和全部辅助调用，模型加载、预热、写盘和判分在计时区间外。同题内的后续调用可复用缓存。重启后会重新预热需要补题的方法。
+E6 在同一张独占卡上以并发 1 运行。每轮用对应种子新建引擎，加载前检查 GPU 是否空闲，每种方法在该轮首次计时前单独预热。每道题先清空前缀缓存，核对首个主请求的 `num_cached_tokens` 为整数 0，并在计时前后检查 GPU 进程。计时包含策略、主回答和全部辅助调用，模型加载、预热、写盘和判分在计时区间外。同题内的后续调用可复用缓存。重启后会重新预热需要补题的方法。
 
 `E6_timing/deepseek-r1-distill-qwen-7b/` 独立保存原始作答和设备记录。执行成功后自动生成 `reports/E6/standalone/`。以下两条命令用于 CPU 复核和绘图，第一条不会启动推理，缺件时返回失败。绘图需要 Matplotlib 3.8 或更新版本。
 
@@ -325,7 +325,7 @@ python3.11 paper.py e6
 python3.11 scripts/plot_inference_efficiency.py --report "${ETCRC_WORKSPACE:-.}/results/paper-v0.2/${ETCRC_CAMPAIGN:?请先设置 ETCRC_CAMPAIGN}/reports/E6/standalone" --output etcrc-efficiency.pdf
 ```
 
-`means.json` 给出 4 组平均秒数。`paired_speedups.jsonl` 在 30 道 AIME24 上将 ETCRC 与同题 Vanilla 作答配对，共 30 个点。横轴为 Vanilla 总生成 token 数除以对应方法的总生成 token 数，纵轴为相同方向的耗时比。两个轴均大于 1 时表示生成更短且更快。散点低于虚线表示实际时间收益小于 token 数所预示的收益。仅排版时，可用 `--placeholder` 代替 `--report 路径` 生成空图。
+`requests.jsonl` 保留每题、每轮的原始记录和引擎种子。三轮齐全后，先对同一方法、同一道题的耗时和总生成 token 数分别取三轮算术平均，再对每个数据集内的题目等权平均。`means.json` 给出 4 组均值。`paired_speedups.jsonl` 在 AIME24 上按题配对，共 30 个点。横轴为 Vanilla 的三轮平均 token 数除以 ETCRC 的三轮平均 token 数，纵轴为同方向的三轮平均耗时之比。两个轴均大于 1 时表示生成更短且更快。散点低于虚线表示实际时间收益小于 token 数所预示的收益。仅排版时，可用 `--placeholder` 代替 `--report 路径` 生成空图。
 
 ### 汇总结果
 
@@ -370,7 +370,7 @@ python3.11 scripts/paper_assign.py --campaign "${ETCRC_CAMPAIGN:?请先设置 ET
 
 示例在 `$ETCRC_CAMPAIGN/test/all-models/attempt-0001/` 下同时生成逐片清单 `site_a.jsonl` 和合并清单 `streams/site_a.jsonl`。推荐执行后者的 `argv`，按本机资源指定 `--gpu` 和 `--batch-size`。每行只包含本站同一任务的分片及对应的 `lease_ids`。两份清单覆盖同一批题，**只执行其中一份**。旧清单继续按原站点分工执行。重新分配前先确认原租约已结束，使用新的 `--attempt` 编号，避免覆盖旧清单。
 
-五集规模依次为 MATH500 500、AMC23 40、AIME24 30、AIME25 30、GPQA_D 198。验收目标是 60 个唯一配置，正式五集共 143,640 条作答，另有 18,900 条验证作答。E2、E3 的引用不增加作答数。E5 最多另生成 600 条续写，E6 另生成 140 条计时作答。
+五集规模依次为 MATH500 500、AMC23 40、AIME24 30、AIME25 30、GPQA_D 198。验收目标是 60 个唯一配置，正式五集共 143,640 条作答，另有 18,900 条验证作答。E2、E3 的引用不增加作答数。E5 最多另生成 600 条续写，E6 另生成 420 条计时作答。
 
 外机将已封存分片导出成目录，保留原样传到获授权的存储。下面的例子使用 Vanilla 的 MATH500 第一片。多片可重复传入 `--include`。程序自动携带该分片实际使用的引擎与基线现场验收凭据。来自多台机器的分片可在同一 campaign 内按来源核验。交付一个获选控制器时可单独指定矩阵中的 `<controller_dir>/fit/selected.json`（路径相对 campaign 根目录）。导出会按训练矩阵补齐 500 题的训练视图、采树回执及所引用的原始轨迹与 Hidden，并包含权重、预处理、共享 PCA 变换（如适用）和验证分片。包可能接近整份物理采树归档。建议同一归档的多个控制器在同一包中导出，避免跨包重复复制。不要用 `git add -f results` 公开上传题面、参考答案或模型轨迹。
 

@@ -5,7 +5,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'src'))
-from runner.paper_latency import (DATASETS, METHODS, PROTOCOL, COUNTS, REPEAT, SELECTION_SEED,
+from runner.paper_latency import (DATASETS, METHODS, PROTOCOL, COUNTS, REPEATS, SEEDS, SELECTION_SEED,
                                   aggregate, panel_ids)
 from runner.paper_store import json_rows, read
 
@@ -17,7 +17,8 @@ def load_report(folder):
     """Reject partial tables, stale scatter points and accidental mixing of campaigns."""
     status = read(folder/'summary.json')
     if (status.get('protocol') != PROTOCOL or status['missing']
-            or status.get('repeat') != REPEAT or status.get('selection_seed') != SELECTION_SEED
+            or status.get('repeat_ids') != list(REPEATS) or status.get('engine_seeds') != list(SEEDS)
+            or status.get('selection_seed') != SELECTION_SEED
             or not status['release_digest'] or not status['campaign']):
         raise ValueError('Expected a complete standalone E6 report. Run paper.py e6 to verify it.')
     panel = panel_ids()

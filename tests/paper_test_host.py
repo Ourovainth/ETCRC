@@ -51,7 +51,9 @@ def fixture_shard(root,folder,ident,idx,questions,generate,grade,*,host_name=Non
             route=dict(stage=ident.get('stage'), repeat=ident.get('repeat'), method=shard_method(ident),
                        dataset=dataset.get(ident.get('dataset')))
             yield {**route, **a, 'engine_instance':instance}
-    return run_shard(folder,ident,idx,questions,wrapped,grade,execution=dict(host_digest=h,command=['test'],concurrency=1))
+    execution=dict(host_digest=h,command=['test'],concurrency=1)
+    if ident.get('stage')=='E6':execution['seed']=ident['engine_seed']
+    return run_shard(folder,ident,idx,questions,wrapped,grade,execution=execution)
 
 
 def fixture_collection(root, model='toy', revision='abc', campaign='campaign', release='freeze', host_name=None):

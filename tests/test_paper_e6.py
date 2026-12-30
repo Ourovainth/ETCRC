@@ -58,16 +58,18 @@ class TimingTests(unittest.TestCase):
     def run_engine(self, method, questions, *, stage, repeat, checkpoint, concurrency, call_observer=None):
         q, = questions
         qid = q['question_id']
-        self.assertEqual((concurrency, repeat), (1, 1))
+        self.assertEqual(concurrency, 1)
+        self.assertIn(repeat, timing.REPEATS)
+        self.assertEqual(self.online.call_args.kwargs['seed'], timing.seed_for_repeat(repeat))
         if stage == 'warmup':
-            self.warm.append(method)
+            self.warm.append((repeat, method))
             yield dict(question_id=qid, engine_instance=self.instance)
             return
         self.assertEqual(stage, 'E6')
         self.assertTrue(q['measure_latency'])
         if self.fail_after == len(self.seen):
             raise RuntimeError('simulated interruption')
-        self.seen.append((method, qid))
+        self.seen.append((repeat, method, qid))
         rid = f'{method}-{qid}'
         call_observer('start', qid, rid, 'main')
         call_observer('end', qid, rid, 'main', 1)
@@ -92,26 +94,35 @@ class TimingTests(unittest.TestCase):
         self.assertFalse((timing.base(self.root)/'device.json').exists())
 
     def test_restart_complete_panel_transfer_and_rebuild(self):
-        self.fail_after = 28
+        self.fail_after = 140 + 28  # interrupt the second round after one full shard
         with self.assertRaisesRegex(RuntimeError, 'simulated interruption'):
             self.execute(self.rt)
-        self.assertEqual(len(list(timing.base(self.root).rglob('COMPLETE.json'))), 1)
+        self.assertEqual(len(list(timing.base(self.root).rglob('COMPLETE.json'))), 9)
         self.assertEqual(len(list(timing.base(self.root).rglob('answer.json'))), 3)
+        with self.assertRaisesRegex(ValueError, 'Incomplete standalone'):
+            self.execute()
+        self.assertEqual(read(self.root/'reports/E6/standalone/means.json'), [])
         self.fail_after = None
         status = self.execute(self.rt)
-        self.assertEqual((status['complete'], status['requests'], status['missing']), (4, 140, []))
-        self.assertEqual(self.seen, [(m,q['question_id']) for m in timing.METHODS for q in self.questions])
-        self.assertEqual(self.warm, ['Vanilla', *timing.METHODS])
-        self.assertEqual(self.resets, 141)  # includes one interrupted question
+        self.assertEqual((status['complete'], status['requests'], status['missing']), (4, 420, []))
+        self.assertEqual(self.seen, [(r, m, q['question_id']) for r in timing.REPEATS
+                                     for m in timing.METHODS for q in self.questions])
+        self.assertEqual(self.warm, [(1, 'Vanilla'), (1, 'ETCRC'), (2, 'Vanilla'),
+                                     (2, 'Vanilla'), (2, 'ETCRC'), (3, 'Vanilla'), (3, 'ETCRC')])
+        self.assertEqual(self.resets, 421)  # includes one interrupted question
         out = Path(status['path'])
         pairs = json_rows(out/'paired_speedups.jsonl')
         self.assertEqual([(p['method'], p['question_id']) for p in pairs],
                          [('ETCRC', q) for q in timing.panel_ids()['AIME24']])
-        self.assertEqual(len(list(timing.base(self.root).rglob('COMPLETE.json'))), 8)
+        self.assertEqual(len(list(timing.base(self.root).rglob('COMPLETE.json'))), 24)
         self.assertEqual(self.execute(self.rt), status)
         self.assertEqual(self.execute(), status)
-        self.assertEqual(self.online.call_count, 2)
-        self.assertEqual(len(self.seen), 140)
+        self.assertEqual([c.kwargs['seed'] for c in self.online.call_args_list],
+                         [2026103005, 2026103006, 2026103006, 2026103007])
+        self.assertEqual(read(out/'summary.json')['repeat_ids'], [1, 2, 3])
+        self.assertEqual(read(out/'summary.json')['engine_seeds'], list(timing.SEEDS))
+        self.assertEqual([m['rounds'] for m in read(out/'means.json')], [3]*4)
+        self.assertEqual(len(self.seen), 420)
         self.assertFalse((self.root/'E1_main').exists())
         target, bundle = self.work/'target', self.work/'bundle'
         args = dict(campaign_id='cpu-test', release_digest='freeze')
@@ -135,7 +146,7 @@ class TimingTests(unittest.TestCase):
         self.assertEqual(timing.DATASETS, ('AIME24', 'AMC23'))
         self.assertEqual(timing.COUNTS, {'AIME24': 30, 'AMC23': 40})
         spec = contract()
-        self.assertEqual(spec['expected']['e6_extra_test_answers'], 140)
+        self.assertEqual(spec['expected']['e6_extra_test_answers'], 420)
         panel = timing.panel_ids()
         timing.verify_index(panel, spec['panels']['e6_timing'])
         for ds in timing.DATASETS:
@@ -149,16 +160,18 @@ class TimingTests(unittest.TestCase):
     def test_job_matrix_and_cli_split_run_from_cpu_check(self):
         jobs = [r for r in csv_rows('AUXILIARY_MATRIX.csv') if r['task_kind']=='E6']
         self.assertEqual(len(jobs), 4)
-        self.assertEqual(sum(int(r['planned_units']) for r in jobs), 140)
+        self.assertEqual(sum(int(r['planned_units']) for r in jobs), 420)
         self.assertEqual({r['variant'] for r in jobs},
                          {m+'__'+d for m in timing.METHODS for d in timing.DATASETS})
         for r in jobs:
             m, ds = r['variant'].split('__')
             self.assertEqual((r['model_key'], r['repeat_count'], int(r['planned_units'])),
-                             (timing.MODEL, '1', timing.COUNTS[ds]))
+                             (timing.MODEL, '3', 3*timing.COUNTS[ds]))
             row = resolve_config(timing.MODEL, m)
             self.assertEqual((row['experiment_owner'], r['stage_profile']), ('E1', row['online_profile']))
-            self.assertEqual(matrix_path(self.root, r['output_dir']), timing.cell(self.root, row, ds))
+            for repeat in (1, 2, 3):
+                self.assertEqual(matrix_path(self.root, r['output_dir'])/f'r{repeat:02d}',
+                                 timing.cell(self.root, row, ds, repeat))
         with (patch.object(cli, 'panels', return_value=([], [], self.questions)),
               patch.object(cli, 'runtime', return_value=self.rt) as runtime,
               patch.object(cli, 'preflight') as preflight,

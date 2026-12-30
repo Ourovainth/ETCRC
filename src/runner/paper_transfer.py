@@ -321,12 +321,12 @@ def _verify_e6_unit(root, parts, seal, expected):
     ident = seal['identity']
     method, ds = shard_method(ident), ident['dataset']
     if (parts[0] != 'E6_timing' or ident['stage'] != 'E6' or ident['model_key'] != latency.MODEL
-            or ident.get('timing_protocol') != latency.PROTOCOL or ident['repeat'] != latency.REPEAT
+            or ident.get('timing_protocol') != latency.PROTOCOL or ident['repeat'] not in latency.REPEATS
             or method not in latency.METHODS or ds not in latency.DATASETS
             or bool(ident['checkpoint_sha256']) != (method == 'ETCRC')):
         raise ValueError('Incorrect independent E6 identity')
     row = resolve_config(latency.MODEL, method)
-    folder = latency.cell(root, row, ds)/'shards'/f"s{seal['shard_id']:04d}"
+    folder = latency.cell(root, row, ds, ident['repeat'])/'shards'/f"s{seal['shard_id']:04d}"
     start = 25*seal['shard_id']
     ids = latency.panel_ids()[ds][start:start+25]
     if (root.joinpath(*parts[:-1]) != folder or not ids
@@ -334,7 +334,7 @@ def _verify_e6_unit(root, parts, seal, expected):
         raise ValueError('Wrong E6 placement or question slice')
     device = _read(latency.base(root)/'device.json')
     answers = _items(folder/'answers.jsonl')
-    for r in latency.latency_records(root, folder, answers, method, ds, latency.REPEAT, ident['release_digest']):
+    for r in latency.latency_records(root, folder, answers, method, ds, ident['repeat'], ident['release_digest']):
         if device != dict(protocol=latency.PROTOCOL, host_digest=r['host'], gpu_uuid=r['gpu_uuid']):
             raise ValueError('Incompatible E6 timing device')
 

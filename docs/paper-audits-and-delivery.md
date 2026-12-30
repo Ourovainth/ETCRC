@@ -27,7 +27,7 @@ python3.11 paper.py e5 --campaign "${ETCRC_CAMPAIGN:?请先设置 ETCRC_CAMPAIGN
 
 ## E6 独立测量单请求延迟
 
-完成 DeepSeek-R1-Distill-Qwen-7B 的 E1 全维 Hidden K3 控制器选轮后，单独安排一张空闲 GPU。[固定题单](../configs/paper/panels/e6_timing.csv) 按 E1 冻结题序使用全部 30 道 AIME24 和全部 40 道 AMC23。Vanilla、ETCRC 各跑一轮，共 140 条计时作答。主实验的同名配置可正常并发。
+完成 DeepSeek-R1-Distill-Qwen-7B 的 E1 全维 Hidden K3 控制器选轮后，单独安排一张空闲 GPU。[固定题单](../configs/paper/panels/e6_timing.csv) 按 E1 冻结题序使用全部 30 道 AIME24 和全部 40 道 AMC23。Vanilla、ETCRC 各跑三轮，共 420 条计时作答。三轮沿用同一份冻结控制器和 E1 的三组引擎种子，每轮分别为两种方法预热。主实验的同名配置可正常并发。
 
 ```bash
 # 生成或续跑，自动核验。需要同一台主机和同一张独占卡
@@ -64,11 +64,11 @@ python3.11 paper.py report --campaign "${ETCRC_CAMPAIGN:?请先设置 ETCRC_CAMP
 - 自然采树的 `manifest.json` 固定原 campaign 和 release。各条物理轨迹在 `outcome.json` 中指向产生它的主机、引擎实例、并发数和预填充回执哈希。一次中断前后可以有不同的产生者；恢复时保留每条已完成轨迹的原始记录。题目回执汇总产生者，训练绑定每题汇总的哈希。验证、测试和报表复查这些小回执与引擎凭据，不逐分片重读全部物理轨迹。
 - 每份现场基线方法验收存于 `release/fidelity/<model>/<method>/<host_digest>/`。同一主机配置在该 campaign 内只做一次 CPU 样例验收。两个站点共同完成的分片会带上实际产生作答的各站点凭据。仓库里的同名参考样例用于逐项比对，不能代替站点的现场记录。
 - 分片判分缓存绑定原作答、参考答案和判分版本。作答完整时只重判缺失或不匹配的评分。E5 从 E1 读取 A，续跑只补尚未完成的 S。
-- E6 要求两种方法、两个数据集、同一轮的全部 140 条计时作答齐全。计时主机或物理 GPU 不同、时间区间重叠、同一键重复或凭据缺失均会阻止发布。核对 `reports/E6/standalone/summary.json` 中的 `missing`，在相同版本和指定设备上补齐源任务后重新汇总。
+- E6 要求两种方法、两个数据集、三轮的全部 420 条计时作答齐全，各轮种子必须与 E1 对应。计时主机或物理 GPU 不同、时间区间重叠、同一键重复或凭据缺失均会阻止发布。核对 `reports/E6/standalone/summary.json` 中的 `missing`，在相同版本和指定设备上补齐源任务后重新汇总。
 
 ## 报告
 
 `reports/E1/` 至 `E4/` 各有 `rounds.jsonl`、`datasets.jsonl`、`macro.jsonl`、`controllers.jsonl`、`missing.jsonl` 和 `refs.jsonl`。逐集准确率以百分数表示，宏平均对五个数据集等权。E4 的 `collection_cost.json` 记录物理采树与各深度视图的开销。
 
 - `reports/E5/` 包括 `pairs.jsonl`、`summary.json`、`refs.jsonl` 和每个有完整配对的模型的 SVG。分箱左端仅在首箱闭合，右端均闭合。A only 和 S only 的分母为箱内全部配对，Both 为双正确配对数，Saved 仅在双正确配对上取平均。分箱无观测时比例或均值为 `null`。
-- `reports/E6/standalone/` 中，`requests.jsonl` 含单题时间，`means.json` 含四组均值，`paired_speedups.jsonl` 含 AIME24 上的 30 个配对点。`summary.json` 和 `refs.jsonl` 记录完整性与来源。`reports/E6/offline_cost.json` 另列七个骨干的一次性训练与选轮成本，不计入在线延迟。验证分片的原始耗时分别保留。汇总 GPU 小时时，同一次连续调度内重叠的时间区间只计一次，旧版串行记录仍按原值累计。
+- `reports/E6/standalone/` 中，`requests.jsonl` 含单题逐轮耗时和种子，`means.json` 含四组均值，先按题平均三轮，再按数据集平均各题。`paired_speedups.jsonl` 含 AIME24 上的 30 个配对点，分别按同题 Vanilla 和 ETCRC 的三轮平均 token 数、平均耗时计算比值。`summary.json` 和 `refs.jsonl` 记录完整性与来源。`reports/E6/offline_cost.json` 另列七个骨干的一次性训练与选轮成本，不计入在线延迟。验证分片的原始耗时分别保留。汇总 GPU 小时时，同一次连续调度内重叠的时间区间只计一次，旧版串行记录仍按原值累计。

@@ -98,7 +98,8 @@ def contract():
             or spec['grading']['training_dataset'] != 'math'):
         raise ValueError('Inconsistent paper grading policy')
     if (tuple(spec['repeats']['ids']) != REPEATS or tuple(spec['repeats']['engine_seeds']) != SEEDS
-            or spec['panels']['e6_timing']['repeats'] != 1):
+            or spec['panels']['e6_timing']['repeats'] != len(REPEATS)
+            or tuple(spec['panels']['e6_timing']['repeat_ids']) != REPEATS):
         raise ValueError('Inconsistent paper repeat schedule')
     for path,expected in spec['artifacts'].items():
         if file_hash(PAPER_DIR/path)!=expected: raise ValueError(f'Protocol input changed: {path}')

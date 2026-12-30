@@ -86,7 +86,7 @@ class ReuseTests(unittest.TestCase):
         if standalone:
             key['timing_protocol'] = latency.PROTOCOL
             put(latency.base(self.root)/'device.json', dict(protocol=latency.PROTOCOL,host_digest=host,gpu_uuid=DEV))
-            loc = latency.cell(self.root, row, ds)/'shards/s0000'
+            loc = latency.cell(self.root, row, ds, rep)/'shards/s0000'
         else:
             loc = cell_path(self.root, row, ds, rep)/'shards/s0000'
 
@@ -236,11 +236,16 @@ class ReuseTests(unittest.TestCase):
         self.assertNotIn('E6',self.report())
         self.assertEqual(read(legacy),['archived'])
 
-    def test_e6_rereads_the_first_call_not_just_the_timing_claim(self):
+    def make_timing_panel(self):
         self.install_controller(self.root, latency.MODEL)
-        for ds in latency.DATASETS:
+        for repeat in REPEATS:
             for method in latency.METHODS:
-                loc = self.make_cell(ds, method, 1, standalone=True, model=latency.MODEL)
+                for ds in latency.DATASETS:
+                    loc = self.make_cell(ds, method, repeat, standalone=True, model=latency.MODEL)
+        return loc
+
+    def test_e6_rereads_the_first_call_not_just_the_timing_claim(self):
+        loc = self.make_timing_panel()
         calls = json_rows(loc/'calls.jsonl')
         for bad in (None, 1, False):
             calls[0]['num_cached_tokens'] = bad
@@ -263,10 +268,7 @@ class ReuseTests(unittest.TestCase):
         self.assertEqual(read(self.root/'reports/E5/summary.json')['complete'][0]['prefixes'], 0)
 
     def test_no_partial_or_stale_e6_results(self):
-        self.install_controller(self.root, latency.MODEL)
-        for ds in latency.DATASETS:
-            for method in latency.METHODS:
-                loc = self.make_cell(ds, method, 1, standalone=True, model=latency.MODEL)
+        loc = self.make_timing_panel()
         self.assertEqual(self.timing_report()['complete'], 4)
         out = self.root/'reports/E6/standalone'
         means = read(out/'means.json')
@@ -277,7 +279,7 @@ class ReuseTests(unittest.TestCase):
         self.assertEqual(rows[0]['time_speedup'], 2)
         self.assertEqual(rows[0]['token_speedup'], 5/3)
         self.assertEqual(rows[1]['token_speedup'], 1)
-        self.assertEqual(len(json_rows(out/'requests.jsonl')), 6)
+        self.assertEqual(len(json_rows(out/'requests.jsonl')), 18)
         self.assertEqual(self.timing_report([str(loc.relative_to(self.root))])['complete'], 0)
         self.assertEqual(read(out/'means.json'), [])
         self.assertFalse(json_rows(out/'paired_speedups.jsonl'))
@@ -416,7 +418,7 @@ class TimingTests(unittest.TestCase):
                                    'reset', ('E6', 'a', 1), 'finish', 'main', 'answer',
                                    'reset', ('E6', 'b', 1), 'finish', 'main', 'answer'])
             with self.assertRaises(ValueError):
-                latency.prepare(engine, 'Vanilla', 2, None, Path(tmp), 'other', LOCK)
+                latency.prepare(engine, 'Vanilla', 4, None, Path(tmp), 'other', LOCK)
             original = engine.run
             for cached in (None, 48, -1, False):
                 def contaminated(*args, value=cached, **kwargs):
@@ -430,23 +432,33 @@ class TimingTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'reset'):
                 list(latency.timed_answers(engine, 'Vanilla', TIMING_PANEL['AIME24'], 1, None, rec, log.append))
 
-    def test_speedup_uses_single_matched_round_and_rejects_legacy_records(self):
+    def test_speedup_uses_matched_round_means_and_rejects_bad_seeds_and_partial_records(self):
         panel = {'AMC23': ['amc'], 'AIME24': ['aime']}
         records = []
-        for ds in latency.DATASETS:
-            for method in latency.METHODS:
-                v = method == 'Vanilla'
-                start = 2*len(records)+1
-                records.append(dict(protocol=latency.PROTOCOL, dataset=ds, question_id=panel[ds][0],
-                    method=method, repeat=1, tokens=12 if v else 2, seconds=6 if v else 2,
-                    host=HOST, gpu_uuid=DEV, start=start, end=start+1, first_cached_tokens=0))
+        for repeat in REPEATS:
+            for ds in latency.DATASETS:
+                for method in latency.METHODS:
+                    v = method == 'Vanilla'
+                    start = 2*len(records)+1
+                    records.append(dict(protocol=latency.PROTOCOL, dataset=ds, question_id=panel[ds][0],
+                        method=method, repeat=repeat, engine_seed=latency.seed_for_repeat(repeat),
+                        tokens=12 if v else repeat, seconds=6 if v else repeat,
+                        host=HOST, gpu_uuid=DEV, start=start, end=start+1, first_cached_tokens=0))
         means, paired = latency.aggregate(records, panel)
         self.assertEqual(len(means), 4)
+        self.assertEqual([m['rounds'] for m in means], [3]*4)
+        self.assertEqual([m['mean_seconds'] for m in means], [6, 2, 6, 2])
+        self.assertEqual([m['mean_tokens'] for m in means], [12, 2, 12, 2])
         self.assertEqual([r['question_id'] for r in paired], ['aime'])
+        with self.assertRaises(ValueError):
+            latency.aggregate([r for r in records if r['repeat']==1], panel)
+        with self.assertRaises(ValueError):
+            latency.aggregate(records+[dict(records[-1],start=50,end=51)], panel)
         self.assertEqual((paired[0]['token_speedup'], paired[0]['time_speedup']), (6., 3.))
         for changes in (dict(gpu_uuid='GPU-other'), dict(host='elsewhere'), dict(start=1),
                         dict(first_cached_tokens=1), dict(first_cached_tokens=False),
-                        dict(seconds=float('nan')), dict(seconds=0), dict(tokens=0), dict(repeat=2), dict(protocol='E1-serial-v2')):
+                        dict(seconds=float('nan')), dict(seconds=0), dict(tokens=0), dict(repeat=4),
+                        dict(engine_seed=2026103005), dict(protocol='E6-serial-v1')):
             with self.assertRaises(ValueError):
                 latency.aggregate(records[:-1]+[dict(records[-1], **changes)], panel)
         with self.assertRaises(ValueError):

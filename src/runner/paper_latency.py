@@ -1,4 +1,4 @@
-"""Independent E6 latency on a frozen, paired, single-round panel."""
+"""Independent E6 latency on a frozen panel paired across all E1 rounds."""
 from collections import defaultdict
 import json
 import math
@@ -8,10 +8,10 @@ from statistics import fmean
 import subprocess
 import time
 
+from .paper_repeats import REPEATS, SEEDS, seed_for_repeat
 from .paper_store import check_host, contract, csv_rows, json_rows, once
 
-PROTOCOL = 'E6-serial-v1'
-REPEAT = 1
+PROTOCOL = 'E6-serial-v2'
 SELECTION_SEED = 2026103005
 COUNTS = {'AIME24': 30, 'AMC23': 40}
 MODEL = 'deepseek-r1-distill-qwen-7b'
@@ -27,7 +27,8 @@ def verify_index(ids, spec):
     if (spec['model'] != MODEL or tuple(spec['methods']) != METHODS or
             tuple(spec['datasets']) != DATASETS or spec['concurrency'] != 1 or
             spec['timing_protocol'] != PROTOCOL or spec['first_request_cached_tokens'] != 0 or
-            spec['source'] != 'standalone' or spec['repeats'] != 1 or spec['repeat_id'] != REPEAT or
+            spec['source'] != 'standalone' or spec['repeats'] != len(REPEATS) or
+            tuple(spec['repeat_ids']) != REPEATS or
             spec['selection_seed'] != SELECTION_SEED or any(len(ids[d]) != COUNTS[d] for d in DATASETS) or
             (spec['aime24_sample_size'], spec['amc_sample_size']) != tuple(COUNTS.values()) or
             spec['questions'] != len(rows) or len({r['question_id'] for r in rows}) != sum(COUNTS.values()) or
@@ -44,8 +45,8 @@ def base(root):
     return Path(root)/'E6_timing'/MODEL
 
 
-def cell(root, row, dataset):
-    return base(root)/row['config_id']/dataset/f'r{REPEAT:02d}'
+def cell(root, row, dataset, repeat):
+    return base(root)/row['config_id']/dataset/f'r{repeat:02d}'
 
 
 def gpu_uuid(environment):
@@ -92,7 +93,7 @@ def check_exclusive(uuid):
 
 
 def prepare(engine, method, repeat, checkpoint, root, host, release):
-    if repeat != REPEAT: raise ValueError('E6 uses one round only')
+    seed_for_repeat(repeat)  # Reject out-of-schedule rounds before warm-up.
     env = check_host(root, host, release, MODEL)['environment']
     uuid = gpu_uuid(env)
     once(base(root)/'device.json', dict(protocol=PROTOCOL, host_digest=host, gpu_uuid=uuid))
@@ -145,6 +146,7 @@ def timed_answers(engine, method, questions, repeat, checkpoint, receipt, observ
 
 def latency_records(root, folder, answers, method, dataset, repeat, release):
     """Validate raw request clocks, including the serial auxiliary calls, on sealed E6 data."""
+    seed = seed_for_repeat(repeat)
     executions = {r['attempt_id']: r['execution'] for r in json_rows(folder/'executions.jsonl')}
     windows = defaultdict(list)
     with (folder/'calls.jsonl').open() as stream:
@@ -164,7 +166,8 @@ def latency_records(root, folder, answers, method, dataset, repeat, release):
         if h not in hosts:
             hosts[h] = gpu_uuid(check_host(root, h, release, MODEL)['environment'])
         t = a.get('timing', {})
-        if (repeat != REPEAT or a.get('stage') != 'E6' or a['method'] != method or
+        if (a.get('repeat') != repeat or execution.get('seed') != seed or
+                a.get('stage') != 'E6' or a['method'] != method or
                 execution['concurrency'] != 1 or a['max_active'] != 1 or
                 t.get('protocol') != PROTOCOL or t.get('host_digest') != h or
                 t.get('gpu_uuid') != hosts[h] or t.get('reset_requested') is not True or
@@ -185,13 +188,13 @@ def latency_records(root, folder, answers, method, dataset, repeat, release):
                 or not math.isclose(a['seconds'], (end-begin)/1e9, rel_tol=1e-9)
                 or not 0 < t['utc_start_ns'] < t['utc_end_ns']):
             raise ValueError(f'Invalid request interval for {qid}')
-        yield dict(protocol=PROTOCOL, dataset=dataset, question_id=qid, method=method, repeat=repeat,
+        yield dict(protocol=PROTOCOL, dataset=dataset, question_id=qid, method=method, repeat=repeat, engine_seed=seed,
                    first_cached_tokens=t['first_cached_tokens'], tokens=a['total_tokens'], seconds=(end-begin)/1e9, host=h, gpu_uuid=hosts[h],
                    start=t['utc_start_ns'], end=t['utc_end_ns'])
 
 
 def aggregate(records, panel):
-    """Pair the single measurement per method on each identical question."""
+    """Average matched rounds within each question before computing means and speedups."""
     devices = {(r['host'], r['gpu_uuid']) for r in records}
     if len(devices) != 1:
         raise ValueError('E6 needs a single host and GPU across all methods')
@@ -203,12 +206,14 @@ def aggregate(records, panel):
         last = r['end']
         key = (r['dataset'], r['question_id'], r['method'], r['repeat'])
         if (r.get('protocol') != PROTOCOL or key in rows
+                or r.get('engine_seed') != seed_for_repeat(r['repeat'])
                 or type(r.get('first_cached_tokens')) is not int or r['first_cached_tokens'] != 0
                 or type(r['tokens']) is not int or r['tokens'] <= 0
                 or r['seconds'] <= 0 or not math.isfinite(r['seconds'])):
             raise ValueError('Invalid or duplicated timed answer')
         rows[key] = r
-    expected = {(ds, q, method, REPEAT) for ds in DATASETS for q in panel[ds] for method in METHODS}
+    expected = {(ds, q, method, repeat) for ds in DATASETS for q in panel[ds]
+                for method in METHODS for repeat in REPEATS}
     if (any(not panel[ds] or len(set(panel[ds])) != len(panel[ds]) for ds in DATASETS)
             or set(rows) != expected):
         raise ValueError('Incomplete E6 timing panel or unmatched question IDs')
@@ -218,14 +223,14 @@ def aggregate(records, panel):
         for method in METHODS:
             per_question = {}
             for q in panel[ds]:
-                answer = rows[ds, q, method, REPEAT]
-                per_question[q] = {k: answer[k] for k in ('tokens', 'seconds')}
+                matched = [rows[ds, q, method, repeat] for repeat in REPEATS]
+                per_question[q] = {k: fmean(a[k] for a in matched) for k in ('tokens', 'seconds')}
             by_method[method] = per_question
             avg = {k: fmean(x[k] for x in per_question.values()) for k in ('tokens', 'seconds')}
             if method == 'Vanilla':
                 baseline = avg['seconds']
             means.append(dict(dataset=ds, method=method, questions=len(per_question),
-                              rounds=1, mean_seconds=avg['seconds'], mean_tokens=avg['tokens'],
+                              rounds=len(REPEATS), mean_seconds=avg['seconds'], mean_tokens=avg['tokens'],
                               latency_reduction_pct=100*(1-avg['seconds']/baseline)))
         if ds == 'AIME24':
             for q in panel[ds]:
